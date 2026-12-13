@@ -47,128 +47,149 @@ func SanitizeComposeConfig(composeJSON []byte, repoRoot, runID string) ([]byte, 
 	if doc == nil {
 		return nil, fmt.Errorf("COMPOSESANITIZE_ERROR: empty compose document")
 	}
-
-	// Reject external networks or external top-level volumes.
-	if nets, ok := doc["networks"].(map[string]any); ok {
-		for name, raw := range nets {
-			if nm, ok := raw.(map[string]any); ok {
-				if ext, _ := nm["external"].(bool); ext {
-					return nil, fmt.Errorf("COMPOSE_REJECTED: external network %q is disallowed", name)
-				}
-			}
-		}
+	if err := rejectExternalComposeResources(doc); err != nil {
+		return nil, err
 	}
-	if vols, ok := doc["volumes"].(map[string]any); ok {
-		for name, raw := range vols {
-			if vm, ok := raw.(map[string]any); ok {
-				if ext, _ := vm["external"].(bool); ext {
-					return nil, fmt.Errorf("COMPOSE_REJECTED: external volume %q is disallowed", name)
-				}
-			}
-		}
-	}
-
 	services, ok := doc["services"].(map[string]any)
 	if !ok || len(services) == 0 {
 		return nil, fmt.Errorf("COMPOSE_REJECTED: compose file defines no services")
 	}
-
-	netName := "rtam-net-" + runID
 	sanitizedServices := map[string]any{}
-
 	for svcName, rawSvc := range services {
 		svc, ok := rawSvc.(map[string]any)
 		if !ok {
 			continue
 		}
-		if nm, _ := svc["network_mode"].(string); strings.TrimSpace(nm) != "" {
-			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): network_mode %q is disallowed", svcName, nm)
-		}
-		if pid, _ := svc["pid"].(string); strings.TrimSpace(pid) == "host" {
-			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): pid: host is disallowed", svcName)
-		}
-		if ipc, _ := svc["ipc"].(string); strings.TrimSpace(ipc) == "host" {
-			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): ipc: host is disallowed", svcName)
-		}
-		if priv, _ := svc["privileged"].(bool); priv {
-			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): privileged: true is disallowed", svcName)
-		}
-		if devs, ok := svc["devices"].([]any); ok && len(devs) > 0 {
-			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host devices are disallowed", svcName)
-		}
-		if ports, ok := svc["ports"].([]any); ok && len(ports) > 0 {
-			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host-published ports are disallowed", svcName)
-		}
-		if caps, ok := svc["cap_add"].([]any); ok {
-			for _, c := range caps {
-				cs := strings.ToUpper(strings.TrimPrefix(fmt.Sprint(c), "CAP_"))
-				if dangerousCapabilities[cs] {
-					return nil, fmt.Errorf("COMPOSE_REJECTED (%s): dangerous cap_add %q is disallowed", svcName, cs)
-				}
-			}
-		}
-		if hosts, ok := svc["extra_hosts"].([]any); ok {
-			for _, h := range hosts {
-				if strings.Contains(fmt.Sprint(h), "host-gateway") {
-					return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host-gateway in extra_hosts is disallowed", svcName)
-				}
-			}
-		} else if hostsMap, ok := svc["extra_hosts"].(map[string]any); ok {
-			for _, v := range hostsMap {
-				if strings.Contains(fmt.Sprint(v), "host-gateway") {
-					return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host-gateway in extra_hosts is disallowed", svcName)
-				}
-			}
-		}
-		if err := validateComposeVolumes(svcName, svc["volumes"], repoRoot); err != nil {
+		sCopy, err := sanitizeComposeService(svcName, svc, repoRoot, runID)
+		if err != nil {
 			return nil, err
 		}
-
-		// Attach exclusively to internal rtam_net and inject rtam-run-id label.
-		svcCopy := map[string]any{}
-		for k, v := range svc {
-			if k == "networks" || k == "ports" {
-				continue
-			}
-			svcCopy[k] = v
-		}
-		svcCopy["networks"] = []string{"rtam_net"}
-		labels := map[string]any{}
-		if existing, ok := svc["labels"].(map[string]any); ok {
-			for lk, lv := range existing {
-				labels[lk] = lv
-			}
-		}
-		labels["rtam-run-id"] = runID
-		svcCopy["labels"] = labels
-		sanitizedServices[svcName] = svcCopy
+		sanitizedServices[svcName] = sCopy
 	}
-
 	resolved := map[string]any{
 		"services": sanitizedServices,
 		"networks": map[string]any{
 			"rtam_net": map[string]any{
 				"external": true,
-				"name":     netName,
+				"name":     "rtam-net-" + runID,
 			},
 		},
 	}
 	if vols, ok := doc["volumes"].(map[string]any); ok {
-		labeledVols := map[string]any{}
-		for vn, vraw := range vols {
-			vm := map[string]any{}
-			if m, ok := vraw.(map[string]any); ok {
-				for k, v := range m {
-					vm[k] = v
+		resolved["volumes"] = labelComposeVolumes(vols, runID)
+	}
+	return yaml.Marshal(resolved)
+}
+
+func rejectExternalComposeResources(doc map[string]any) error {
+	for _, pair := range []struct {
+		key, kind string
+	}{{"networks", "network"}, {"volumes", "volume"}} {
+		items, ok := doc[pair.key].(map[string]any)
+		if !ok {
+			continue
+		}
+		for name, raw := range items {
+			if m, ok := raw.(map[string]any); ok {
+				if ext, _ := m["external"].(bool); ext {
+					return fmt.Errorf("COMPOSE_REJECTED: external %s %q is disallowed", pair.kind, name)
 				}
 			}
-			vm["labels"] = map[string]any{"rtam-run-id": runID}
-			labeledVols[vn] = vm
 		}
-		resolved["volumes"] = labeledVols
 	}
+	return nil
+}
 
-	return yaml.Marshal(resolved)
+func sanitizeComposeService(svcName string, svc map[string]any, repoRoot, runID string) (map[string]any, error) {
+	if err := checkComposeServiceHostSafety(svcName, svc); err != nil {
+		return nil, err
+	}
+	if err := checkComposeExtraHosts(svcName, svc["extra_hosts"]); err != nil {
+		return nil, err
+	}
+	if err := validateComposeVolumes(svcName, svc["volumes"], repoRoot); err != nil {
+		return nil, err
+	}
+	svcCopy := map[string]any{}
+	for k, v := range svc {
+		if k == "networks" || k == "ports" {
+			continue
+		}
+		svcCopy[k] = v
+	}
+	svcCopy["networks"] = []string{"rtam_net"}
+	labels := map[string]any{}
+	if existing, ok := svc["labels"].(map[string]any); ok {
+		for lk, lv := range existing {
+			labels[lk] = lv
+		}
+	}
+	labels["rtam-run-id"] = runID
+	svcCopy["labels"] = labels
+	return svcCopy, nil
+}
+
+func checkComposeServiceHostSafety(svcName string, svc map[string]any) error {
+	if nm, _ := svc["network_mode"].(string); strings.TrimSpace(nm) != "" {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): network_mode %q is disallowed", svcName, nm)
+	}
+	if pid, _ := svc["pid"].(string); strings.TrimSpace(pid) == "host" {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): pid: host is disallowed", svcName)
+	}
+	if ipc, _ := svc["ipc"].(string); strings.TrimSpace(ipc) == "host" {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): ipc: host is disallowed", svcName)
+	}
+	if priv, _ := svc["privileged"].(bool); priv {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): privileged: true is disallowed", svcName)
+	}
+	if devs, ok := svc["devices"].([]any); ok && len(devs) > 0 {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): host devices are disallowed", svcName)
+	}
+	if ports, ok := svc["ports"].([]any); ok && len(ports) > 0 {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): host-published ports are disallowed", svcName)
+	}
+	if caps, ok := svc["cap_add"].([]any); ok {
+		for _, c := range caps {
+			cs := strings.ToUpper(strings.TrimPrefix(fmt.Sprint(c), "CAP_"))
+			if dangerousCapabilities[cs] {
+				return fmt.Errorf("COMPOSE_REJECTED (%s): dangerous cap_add %q is disallowed", svcName, cs)
+			}
+		}
+	}
+	return nil
+}
+
+func checkComposeExtraHosts(svcName string, raw any) error {
+	switch h := raw.(type) {
+	case []any:
+		for _, item := range h {
+			if strings.Contains(fmt.Sprint(item), "host-gateway") {
+				return fmt.Errorf("COMPOSE_REJECTED (%s): host-gateway in extra_hosts is disallowed", svcName)
+			}
+		}
+	case map[string]any:
+		for _, v := range h {
+			if strings.Contains(fmt.Sprint(v), "host-gateway") {
+				return fmt.Errorf("COMPOSE_REJECTED (%s): host-gateway in extra_hosts is disallowed", svcName)
+			}
+		}
+	}
+	return nil
+}
+
+func labelComposeVolumes(vols map[string]any, runID string) map[string]any {
+	labeled := map[string]any{}
+	for vn, vraw := range vols {
+		vm := map[string]any{}
+		if m, ok := vraw.(map[string]any); ok {
+			for k, v := range m {
+				vm[k] = v
+			}
+		}
+		vm["labels"] = map[string]any{"rtam-run-id": runID}
+		labeled[vn] = vm
+	}
+	return labeled
 }
 
 func validateComposeVolumes(svcName string, rawVols any, repoRoot string) error {
@@ -178,30 +199,41 @@ func validateComposeVolumes(svcName string, rawVols any, repoRoot string) error 
 	}
 	cleanRoot := filepath.Clean(repoRoot)
 	for _, v := range vols {
-		var src, vtype string
-		switch item := v.(type) {
-		case string:
-			parts := strings.Split(item, ":")
-			if len(parts) >= 2 && (strings.HasPrefix(parts[0], "/") || strings.HasPrefix(parts[0], ".")) {
-				src = parts[0]
-				vtype = "bind"
-			}
-		case map[string]any:
-			vtype, _ = item["type"].(string)
-			src, _ = item["source"].(string)
-		}
+		src, vtype := extractVolumeSource(v)
 		if vtype == "bind" || strings.HasPrefix(src, "/") {
-			for _, bad := range forbiddenMountPrefixes {
-				if strings.HasPrefix(src, bad) || strings.Contains(src, "podman.sock") {
-					return fmt.Errorf("COMPOSE_REJECTED (%s): forbidden host mount %q", svcName, src)
-				}
+			if err := validateBindMountSource(svcName, src, cleanRoot); err != nil {
+				return err
 			}
-			if filepath.IsAbs(src) && cleanRoot != "" {
-				rel, err := filepath.Rel(cleanRoot, filepath.Clean(src))
-				if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-					return fmt.Errorf("COMPOSE_REJECTED (%s): host bind mount %q escapes repository root", svcName, src)
-				}
-			}
+		}
+	}
+	return nil
+}
+
+func extractVolumeSource(v any) (string, string) {
+	switch item := v.(type) {
+	case string:
+		parts := strings.Split(item, ":")
+		if len(parts) >= 2 && (strings.HasPrefix(parts[0], "/") || strings.HasPrefix(parts[0], ".")) {
+			return parts[0], "bind"
+		}
+	case map[string]any:
+		vt, _ := item["type"].(string)
+		src, _ := item["source"].(string)
+		return src, vt
+	}
+	return "", ""
+}
+
+func validateBindMountSource(svcName, src, cleanRoot string) error {
+	for _, bad := range forbiddenMountPrefixes {
+		if strings.HasPrefix(src, bad) || strings.Contains(src, "podman.sock") {
+			return fmt.Errorf("COMPOSE_REJECTED (%s): forbidden host mount %q", svcName, src)
+		}
+	}
+	if filepath.IsAbs(src) && cleanRoot != "" {
+		rel, err := filepath.Rel(cleanRoot, filepath.Clean(src))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("COMPOSE_REJECTED (%s): host bind mount %q escapes repository root", svcName, src)
 		}
 	}
 	return nil

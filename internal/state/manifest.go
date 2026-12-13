@@ -52,211 +52,189 @@ type ManifestResult struct {
 	VerifiedFiles []string       `json:"verified_files"`
 }
 
+// ManifestReq specifies inputs for BuildSourceManifest and BuildCommittedNetManifest.
+type ManifestReq struct {
+	Git               *GitClient
+	ServiceRelDir     string
+	BaseSHA           string
+	CommitSHA         string
+	AllowedRepoGlobs  []string
+	ProtectedPaths    []string
+	ExcludedBuildDirs []string
+}
+
 // BuildSourceManifest inspects the working tree vs baseSHA using strictly read-only Git queries
 // and enforces allowed_paths, protected_paths, ignored-source, symlink, submodule, and LFS policies.
-func BuildSourceManifest(
-	ctx context.Context,
-	git *GitClient,
-	serviceRelDir string,
-	baseSHA string,
-	allowedRepoGlobs []string,
-	protectedPaths []string,
-	excludedBuildDirs []string,
-) (*ManifestResult, error) {
-	statusEntries, err := git.StatusPorcelain(ctx)
+func BuildSourceManifest(ctx context.Context, req ManifestReq) (*ManifestResult, error) {
+	statusEntries, err := req.Git.StatusPorcelain(ctx)
 	if err != nil {
 		return nil, err
 	}
-	diffEntries, err := git.DiffNameStatus(ctx, baseSHA, "")
+	diffEntries, err := req.Git.DiffNameStatus(ctx, req.BaseSHA, "")
 	if err != nil {
 		return nil, err
 	}
+	merged := mergeWorkingDiffAndStatus(diffEntries, statusEntries)
+	entries, exposedProtected, outOfScope := filterWorkingManifestEntries(merged, req)
+	if len(outOfScope) > 0 {
+		sort.Strings(outOfScope)
+		return nil, &ManifestError{Code: "OUT_OF_SCOPE_EDIT", Details: outOfScope}
+	}
+	if err := checkProtectedTracked(ctx, req.Git, req.ServiceRelDir, req.ProtectedPaths, exposedProtected); err != nil {
+		return nil, err
+	}
+	if err := checkSubmodulesAndLFS(ctx, req.Git, entries, req.AllowedRepoGlobs); err != nil {
+		return nil, err
+	}
+	if err := checkIgnoredSources(ctx, req.Git, req.ServiceRelDir, req.AllowedRepoGlobs, req.ProtectedPaths, req.ExcludedBuildDirs); err != nil {
+		return nil, err
+	}
+	records, verifiedFiles, err := hashWorkingEntries(req.Git.RepoRoot, entries)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	sort.Strings(verifiedFiles)
+	canonicalHash, err := hashRecordsErr(records)
+	if err != nil {
+		return nil, err
+	}
+	return &ManifestResult{CanonicalHash: canonicalHash, Records: records, Entries: entries, VerifiedFiles: verifiedFiles}, nil
+}
 
-	// Merge tracked diffs against baseSHA with uncommitted/untracked working-tree changes.
+func mergeWorkingDiffAndStatus(diffEntries []DiffEntry, statusEntries []PorcelainEntry) map[string]ChangedEntry {
 	merged := map[string]ChangedEntry{}
 	for _, d := range diffEntries {
 		merged[d.Path] = ChangedEntry{Path: d.Path, OldPath: d.OldPath, Status: d.Status}
 	}
 	for _, s := range statusEntries {
-		p := filepath.ToSlash(s.Path)
-		oldP := filepath.ToSlash(s.OldPath)
-		st := normalizePorcelainStatus(s.XY)
-		if st == "D" {
-			if prev, ok := merged[p]; ok && prev.Status == "U" {
-				merged[p] = ChangedEntry{Path: p, Status: "M"}
-			} else {
-				merged[p] = ChangedEntry{Path: p, Status: "D"}
-			}
-		} else if st == "R" && oldP != "" {
-			if prev, ok := merged[oldP]; !ok || prev.Status != "U" {
-				delete(merged, oldP)
-			}
-			merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: "R"}
-		} else {
-			if prev, exists := merged[p]; !exists || st == "U" {
-				if exists && prev.Status == "D" && st == "U" {
-					merged[p] = ChangedEntry{Path: p, Status: "M"}
-				} else {
-					merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: st}
-				}
-			}
-		}
+		applyPorcelainEntry(merged, s)
 	}
+	return merged
+}
 
-	var outOfScope []string
-	var exposedProtected []string
-	var entries []ChangedEntry
+func applyPorcelainEntry(merged map[string]ChangedEntry, s PorcelainEntry) {
+	p := filepath.ToSlash(s.Path)
+	oldP := filepath.ToSlash(s.OldPath)
+	st := normalizePorcelainStatus(s.XY)
+	if st == "D" {
+		if prev, ok := merged[p]; ok && prev.Status == "U" {
+			merged[p] = ChangedEntry{Path: p, Status: "M"}
+			return
+		}
+		merged[p] = ChangedEntry{Path: p, Status: "D"}
+		return
+	}
+	if st == "R" && oldP != "" {
+		if prev, ok := merged[oldP]; !ok || prev.Status != "U" {
+			delete(merged, oldP)
+		}
+		merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: "R"}
+		return
+	}
+	if prev, exists := merged[p]; !exists || st == "U" {
+		if exists && prev.Status == "D" && st == "U" {
+			merged[p] = ChangedEntry{Path: p, Status: "M"}
+			return
+		}
+		merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: st}
+	}
+}
 
+func filterWorkingManifestEntries(merged map[string]ChangedEntry, req ManifestReq) (entries []ChangedEntry, exposedProtected, outOfScope []string) {
 	for _, e := range merged {
-		if isExcludedBuildPath(e.Path, serviceRelDir, excludedBuildDirs) {
+		if isExcludedBuildPath(e.Path, req.ServiceRelDir, req.ExcludedBuildDirs) {
 			continue
 		}
-		if e.OldPath != "" && !config.MatchesAny(allowedRepoGlobs, e.OldPath) {
+		if e.OldPath != "" && !config.MatchesAny(req.AllowedRepoGlobs, e.OldPath) {
 			outOfScope = append(outOfScope, e.OldPath)
 		}
-		if !config.MatchesAny(allowedRepoGlobs, e.Path) {
+		if !config.MatchesAny(req.AllowedRepoGlobs, e.Path) {
 			outOfScope = append(outOfScope, e.Path)
 		}
-		if isProtectedPath(e.Path, serviceRelDir, protectedPaths) || (e.OldPath != "" && isProtectedPath(e.OldPath, serviceRelDir, protectedPaths)) {
+		if isProtectedPath(e.Path, req.ServiceRelDir, req.ProtectedPaths) ||
+			(e.OldPath != "" && isProtectedPath(e.OldPath, req.ServiceRelDir, req.ProtectedPaths)) {
 			exposedProtected = append(exposedProtected, e.Path)
 		}
 		entries = append(entries, e)
 	}
-
-	if len(outOfScope) > 0 {
-		sort.Strings(outOfScope)
-		return nil, &ManifestError{Code: "OUT_OF_SCOPE_EDIT", Details: outOfScope}
-	}
-
-	// Also verify no protected_paths file is tracked in the Git index/HEAD.
-	if err := checkProtectedTracked(ctx, git, serviceRelDir, protectedPaths, exposedProtected); err != nil {
-		return nil, err
-	}
-
-	// Check submodules / Git LFS inside allowed_paths.
-	if err := checkSubmodulesAndLFS(ctx, git, entries, allowedRepoGlobs); err != nil {
-		return nil, err
-	}
-
-	// Check ignored files inside allowed_paths outside excluded_build_dirs & protected_paths.
-	if err := checkIgnoredSources(ctx, git, serviceRelDir, allowedRepoGlobs, protectedPaths, excludedBuildDirs); err != nil {
-		return nil, err
-	}
-
-	records, verifiedFiles, err := hashWorkingEntries(git.RepoRoot, entries)
-	if err != nil {
-		return nil, err
-	}
-
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
-	sort.Strings(verifiedFiles)
-
-	return &ManifestResult{
-		CanonicalHash: hashRecords(records),
-		Records:       records,
-		Entries:       entries,
-		VerifiedFiles: verifiedFiles,
-	}, nil
+	return entries, exposedProtected, outOfScope
 }
 
 // BuildCommittedNetManifest computes the canonical net manifest from baseSHA to commitSHA.
-func BuildCommittedNetManifest(
-	ctx context.Context,
-	git *GitClient,
-	serviceRelDir string,
-	baseSHA string,
-	commitSHA string,
-	allowedRepoGlobs []string,
-	protectedPaths []string,
-) (*ManifestResult, error) {
-	rawEntries, err := git.DiffRaw(ctx, baseSHA, commitSHA)
+func BuildCommittedNetManifest(ctx context.Context, req ManifestReq) (*ManifestResult, error) {
+	rawEntries, err := req.Git.DiffRaw(ctx, req.BaseSHA, req.CommitSHA)
 	if err != nil {
 		return nil, err
 	}
-
-	var outOfScope []string
-	var exposedProtected []string
+	var outOfScope, exposedProtected, verifiedFiles []string
 	var records []FileRecord
 	var entries []ChangedEntry
-	var verifiedFiles []string
 
 	for _, d := range rawEntries {
-		p := filepath.ToSlash(d.Path)
-		oldP := filepath.ToSlash(d.OldPath)
-		if !config.MatchesAny(allowedRepoGlobs, p) {
+		p, oldP := filepath.ToSlash(d.Path), filepath.ToSlash(d.OldPath)
+		if !config.MatchesAny(req.AllowedRepoGlobs, p) {
 			outOfScope = append(outOfScope, p)
 		}
-		if oldP != "" && !config.MatchesAny(allowedRepoGlobs, oldP) {
+		if oldP != "" && !config.MatchesAny(req.AllowedRepoGlobs, oldP) {
 			outOfScope = append(outOfScope, oldP)
 		}
-		if isProtectedPath(p, serviceRelDir, protectedPaths) || (oldP != "" && isProtectedPath(oldP, serviceRelDir, protectedPaths)) {
+		if isProtectedPath(p, req.ServiceRelDir, req.ProtectedPaths) ||
+			(oldP != "" && isProtectedPath(oldP, req.ServiceRelDir, req.ProtectedPaths)) {
 			exposedProtected = append(exposedProtected, p)
 		}
-
 		entries = append(entries, ChangedEntry{Path: p, OldPath: oldP, Status: d.Status})
-		if d.Status == "R" && oldP != "" {
-			records = append(records, FileRecord{
-				Path:              oldP,
-				ExistsInCandidate: false,
-				FileMode:          "000000",
-				ContentSHA256:     "",
-			})
+		recs, vf, rerr := buildCommittedRecordsForEntry(ctx, req.Git, req.CommitSHA, d, p, oldP)
+		if rerr != nil {
+			return nil, rerr
 		}
-		if d.Status == "D" {
-			records = append(records, FileRecord{
-				Path:              p,
-				ExistsInCandidate: false,
-				FileMode:          "000000",
-				ContentSHA256:     "",
-			})
-			verifiedFiles = append(verifiedFiles, p)
-			continue
-		}
-
-		blob, err := git.ShowFile(ctx, commitSHA, p)
-		if err != nil {
-			return nil, err
-		}
-		mode := normalizeMode(d.NewMode)
-		digest := sha256Hex(blob)
-		if mode == "120000" {
-			target := strings.TrimSpace(string(blob))
-			resolved, targetBlob, err := resolveCommittedSymlinkChain(ctx, git, commitSHA, p, target)
-			if err != nil {
-				return nil, err
-			}
-			if targetBlob == nil {
-				digest = sha256Hex([]byte("symlink:" + resolved + ":MISSING"))
-			} else {
-				digest = sha256Hex([]byte("symlink:" + resolved + ":" + sha256Hex(targetBlob)))
-			}
-		}
-		records = append(records, FileRecord{
-			Path:              p,
-			ExistsInCandidate: true,
-			FileMode:          mode,
-			ContentSHA256:     digest,
-		})
-		verifiedFiles = append(verifiedFiles, p)
+		records = append(records, recs...)
+		verifiedFiles = append(verifiedFiles, vf)
 	}
-
 	if len(outOfScope) > 0 {
 		return nil, &ManifestError{Code: "OUT_OF_SCOPE_EDIT", Details: outOfScope}
 	}
 	if len(exposedProtected) > 0 {
 		return nil, &ManifestError{Code: "PROTECTED_FILE_EXPOSED", Details: exposedProtected}
 	}
-
 	sort.Slice(records, func(i, j int) bool { return records[i].Path < records[j].Path })
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	sort.Strings(verifiedFiles)
+	canonicalHash, err := hashRecordsErr(records)
+	if err != nil {
+		return nil, err
+	}
+	return &ManifestResult{CanonicalHash: canonicalHash, Records: records, Entries: entries, VerifiedFiles: verifiedFiles}, nil
+}
 
-	return &ManifestResult{
-		CanonicalHash: hashRecords(records),
-		Records:       records,
-		Entries:       entries,
-		VerifiedFiles: verifiedFiles,
-	}, nil
+func buildCommittedRecordsForEntry(ctx context.Context, git *GitClient, commitSHA string, d DiffEntry, p, oldP string) ([]FileRecord, string, error) {
+	var records []FileRecord
+	if d.Status == "R" && oldP != "" {
+		records = append(records, FileRecord{Path: oldP, ExistsInCandidate: false, FileMode: "000000"})
+	}
+	if d.Status == "D" {
+		records = append(records, FileRecord{Path: p, ExistsInCandidate: false, FileMode: "000000"})
+		return records, p, nil
+	}
+	blob, err := git.ShowFile(ctx, commitSHA, p)
+	if err != nil {
+		return nil, "", err
+	}
+	mode := normalizeMode(d.NewMode)
+	digest := sha256Hex(blob)
+	if mode == "120000" {
+		resolved, targetBlob, serr := resolveCommittedSymlinkChain(ctx, git, commitSHA, p, strings.TrimSpace(string(blob)))
+		if serr != nil {
+			return nil, "", serr
+		}
+		targetDigest := "MISSING"
+		if targetBlob != nil {
+			targetDigest = sha256Hex(targetBlob)
+		}
+		digest = sha256Hex([]byte("symlink:" + resolved + ":" + targetDigest))
+	}
+	records = append(records, FileRecord{Path: p, ExistsInCandidate: true, FileMode: mode, ContentSHA256: digest})
+	return records, p, nil
 }
 
 // BuildProtectedInputsManifest hashes protected local files (never storing secret values).
@@ -297,7 +275,10 @@ func BuildProtectedInputsManifest(repoRoot, serviceRelDir string, protectedPaths
 			items[repoRel] = sha256Hex(data)
 		}
 	}
-	raw, _ := json.Marshal(items)
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
 	return sha256Hex(raw), nil
 }
 
@@ -344,35 +325,9 @@ func hashWorkingEntries(repoRoot string, entries []ChangedEntry) ([]FileRecord, 
 			continue
 		}
 
-		var mode, digest string
-		if info.Mode()&os.ModeSymlink != 0 {
-			resolvedAbs, err := resolveSymlinkInRepo(repoRoot, full)
-			if err != nil {
-				return nil, nil, err
-			}
-			rootEval := filepath.Clean(repoRoot)
-			if realRoot, eerr := filepath.EvalSymlinks(rootEval); eerr == nil {
-				rootEval = realRoot
-			}
-			resolvedRel, _ := filepath.Rel(rootEval, resolvedAbs)
-			targetBytes, err := os.ReadFile(resolvedAbs)
-			targetHash := "MISSING"
-			if err == nil {
-				targetHash = sha256Hex(targetBytes)
-			}
-			mode = "120000"
-			digest = sha256Hex([]byte("symlink:" + filepath.ToSlash(resolvedRel) + ":" + targetHash))
-		} else {
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return nil, nil, err
-			}
-			if info.Mode()&0o111 != 0 {
-				mode = "100755"
-			} else {
-				mode = "100644"
-			}
-			digest = sha256Hex(data)
+		mode, digest, ferr := hashWorkingFileOrSymlink(repoRoot, full, info)
+		if ferr != nil {
+			return nil, nil, ferr
 		}
 
 		records = append(records, FileRecord{
@@ -386,6 +341,37 @@ func hashWorkingEntries(repoRoot string, entries []ChangedEntry) ([]FileRecord, 
 
 	sort.Slice(records, func(i, j int) bool { return records[i].Path < records[j].Path })
 	return records, verifiedFiles, nil
+}
+
+func hashWorkingFileOrSymlink(repoRoot, full string, info os.FileInfo) (string, string, error) {
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolvedAbs, err := resolveSymlinkInRepo(repoRoot, full)
+		if err != nil {
+			return "", "", err
+		}
+		rootEval := filepath.Clean(repoRoot)
+		if realRoot, eerr := filepath.EvalSymlinks(rootEval); eerr == nil {
+			rootEval = realRoot
+		}
+		resolvedRel, rerr := filepath.Rel(rootEval, resolvedAbs)
+		if rerr != nil {
+			return "", "", rerr
+		}
+		targetHash := "MISSING"
+		if targetBytes, rerr := os.ReadFile(resolvedAbs); rerr == nil {
+			targetHash = sha256Hex(targetBytes)
+		}
+		return "120000", sha256Hex([]byte("symlink:" + filepath.ToSlash(resolvedRel) + ":" + targetHash)), nil
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return "", "", err
+	}
+	mode := "100644"
+	if info.Mode()&0o111 != 0 {
+		mode = "100755"
+	}
+	return mode, sha256Hex(data), nil
 }
 
 func checkProtectedTracked(ctx context.Context, git *GitClient, serviceRelDir string, protectedPaths, alreadyExposed []string) error {
@@ -678,17 +664,24 @@ func normalizeMode(m string) string {
 	return m
 }
 
-func hashRecords(records []FileRecord) string {
+func hashRecordsErr(records []FileRecord) (string, error) {
 	if len(records) == 0 {
 		records = []FileRecord{}
 	}
-	raw, _ := json.Marshal(records)
-	return sha256Hex(raw)
+	raw, err := json.Marshal(records)
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex(raw), nil
 }
 
 // EmptyManifestHash returns the canonical SHA-256 hash of an empty source manifest.
 func EmptyManifestHash() string {
-	return hashRecords(nil)
+	h, err := hashRecordsErr(nil)
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 func sha256Hex(data []byte) string {
@@ -743,7 +736,10 @@ func ComputePolicyManifestDigest(ctx context.Context, git *GitClient, serviceRel
 			files[rtamRel] = sha256Hex(data)
 		}
 	}
-	raw, _ := json.Marshal(files)
+	raw, err := json.Marshal(files)
+	if err != nil {
+		return "", err
+	}
 	return sha256Hex(raw), nil
 }
 

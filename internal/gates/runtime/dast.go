@@ -48,20 +48,7 @@ func MapZAPExitCode(code int, output string) (string, error) {
 
 // EvaluateDASTApplicability enforces explicit service.exposed_surfaces gating (never inferred from missing config).
 func EvaluateDASTApplicability(cfg *config.RepoConfig, tier int, ciMode bool) (run bool, status string, note string, err error) {
-	hasHTTP := false
-	hasGRPC := false
-	hasNone := false
-	for _, s := range cfg.Service.ExposedSurfaces {
-		switch s {
-		case "http":
-			hasHTTP = true
-		case "grpc":
-			hasGRPC = true
-		case "none":
-			hasNone = true
-		}
-	}
-
+	hasHTTP, hasGRPC, hasNone := classifyExposedSurfaces(cfg.Service.ExposedSurfaces)
 	if hasNone && !hasHTTP && !hasGRPC {
 		return false, "NOT_APPLICABLE", "service.exposed_surfaces=[none]", nil
 	}
@@ -77,12 +64,24 @@ func EvaluateDASTApplicability(cfg *config.RepoConfig, tier int, ciMode bool) (r
 	if tier == 1 && !ciMode {
 		return false, "SKIPPED", "Tier 1 local skips DAST (enforced in CI or with --tier 2)", nil
 	}
-
-	// Mandatory HTTP DAST: fail closed if startup configuration is incomplete.
 	if strings.TrimSpace(cfg.DAST.HealthURL) == "" || (strings.TrimSpace(cfg.DAST.ComposeFile) == "" && strings.TrimSpace(cfg.DAST.Dockerfile) == "") {
 		return false, "FAIL", "", errors.New("DAST_MISCONFIGURED: http surface requires dast.health_url and dast.compose_file (or dast.dockerfile)")
 	}
 	return true, "RUN", "", nil
+}
+
+func classifyExposedSurfaces(surfaces []string) (hasHTTP, hasGRPC, hasNone bool) {
+	for _, s := range surfaces {
+		switch s {
+		case "http":
+			hasHTTP = true
+		case "grpc":
+			hasGRPC = true
+		case "none":
+			hasNone = true
+		}
+	}
+	return hasHTTP, hasGRPC, hasNone
 }
 
 // ExecuteAuthSeed runs dast.auth_seed_cmd on the host or inside rtam-net-<run_id> and parses JSON headers/cookies.
@@ -132,197 +131,235 @@ func (a *AuthSeedPayload) ExtractSecretValues() []string {
 	return secrets
 }
 
+// DASTContext bundles target repository, run, tier, and config for RunTieredDAST.
+type DASTContext struct {
+	RepoRoot   string
+	ServiceDir string
+	RunDir     string
+	RunID      string
+	Tier       int
+	CIMode     bool
+	Config     *config.RepoConfig
+}
+
 // RunTieredDAST executes sanitized Compose/Dockerfile startup, in-network health polling, and Tier 1/2 scanners.
-func RunTieredDAST(
-	ctx context.Context,
-	repoRoot, serviceDir, runDir, runID string,
-	tier int,
-	ciMode bool,
-	cfg *config.RepoConfig,
-) (*DASTOutcome, error) {
-	shouldRun, st, note, err := EvaluateDASTApplicability(cfg, tier, ciMode)
+func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) {
+	shouldRun, st, note, err := EvaluateDASTApplicability(dctx.Config, dctx.Tier, dctx.CIMode)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	if !shouldRun {
 		return &DASTOutcome{Status: st, Notes: []string{note}}, nil
 	}
-
 	env, err := DetectContainerEnv(ctx)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("MISSING_TOOL (container runtime): %w", err)
 	}
-
-	netName, err := CreateIsolatedNetwork(ctx, env, runID)
+	netName, err := CreateIsolatedNetwork(ctx, env, dctx.RunID)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	var resolvedCompose string
 	var resolvedComposePtr atomic.Pointer[string]
-	stopTrap := RegisterSignalCleanup(env, runID, &resolvedComposePtr)
+	stopTrap := RegisterSignalCleanup(env, dctx.RunID, &resolvedComposePtr)
 	defer func() {
 		stopTrap()
-		CleanupRunResources(context.Background(), env, runID, resolvedCompose)
+		CleanupRunResources(context.Background(), env, dctx.RunID, resolvedCompose)
 	}()
 
-	if cfg.DAST.ComposeFile != "" {
-		composePath := cfg.DAST.ComposeFile
-		if !filepath.IsAbs(composePath) {
-			composePath = filepath.Join(serviceDir, composePath)
-		}
-		cfgCmd := exec.CommandContext(ctx, env.Binary, "compose", "-f", composePath, "config", "--format", "json")
-		cfgCmd.Dir = serviceDir
-		cfgCmd.Env = env.SubprocessEnv()
-		cfgJSON, cerr := cfgCmd.Output()
-		if cerr != nil {
-			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("compose config failed: %w", cerr)
-		}
-		sanitizedYAML, serr := SanitizeComposeConfig(cfgJSON, repoRoot, runID)
-		if serr != nil {
-			return &DASTOutcome{Status: "FAIL"}, serr
-		}
-		resolvedCompose, err = WriteResolvedCompose(runDir, sanitizedYAML)
-		if err != nil {
-			return &DASTOutcome{Status: "FAIL"}, err
-		}
-		resolvedComposePtr.Store(&resolvedCompose)
-		upCmd := exec.CommandContext(ctx, env.Binary, "compose", "-f", resolvedCompose, "-p", "rtam-"+runID, "up", "-d")
-		upCmd.Env = env.SubprocessEnv()
-		if out, uerr := upCmd.CombinedOutput(); uerr != nil {
-			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("compose up failed: %w\n%s", uerr, string(out))
-		}
-	} else if cfg.DAST.Dockerfile != "" {
-		dfPath := cfg.DAST.Dockerfile
-		if !filepath.IsAbs(dfPath) {
-			dfPath = filepath.Join(serviceDir, filepath.FromSlash(dfPath))
-		}
-		ctxDir := serviceDir
-		if strings.TrimSpace(cfg.DAST.BuildContext) != "" {
-			if filepath.IsAbs(cfg.DAST.BuildContext) {
-				ctxDir = cfg.DAST.BuildContext
-			} else {
-				ctxDir = filepath.Join(serviceDir, filepath.FromSlash(cfg.DAST.BuildContext))
-			}
-		}
-		appTag := "rtam-dast-" + runID
-		bCmd := exec.CommandContext(ctx, env.Binary, "build", "-f", dfPath, "-t", appTag, ctxDir)
-		bCmd.Env = env.SubprocessEnv()
-		if out, berr := bCmd.CombinedOutput(); berr != nil {
-			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("dast dockerfile build failed: %w\n%s", berr, string(out))
-		}
-		rCmd := exec.CommandContext(ctx, env.Binary, "run", "-d", "--rm", "--name", "rtam-dast-app-"+runID,
-			"--network", netName, "--label", "rtam-run-id="+runID, appTag)
-		rCmd.Env = env.SubprocessEnv()
-		if out, rerr := rCmd.CombinedOutput(); rerr != nil {
-			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
-		}
-	}
-
-	// Poll dast.health_url from INSIDE rtam-net-<run_id> via rtam-gates curl.
-	if err := pollInNetworkHealth(ctx, env, netName, runID, cfg.GateImage, cfg.DAST.HealthURL, cfg.DAST.StartupTimeoutSeconds); err != nil {
+	if resolvedCompose, err = launchDASTTarget(ctx, env, dctx, netName, &resolvedComposePtr); err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
-
-	authSeed, err := ExecuteAuthSeed(ctx, env, serviceDir, runID, netName, cfg)
+	if err := pollInNetworkHealth(ctx, env, dctx, netName); err != nil {
+		return &DASTOutcome{Status: "FAIL"}, err
+	}
+	authSeed, err := ExecuteAuthSeed(ctx, env, dctx.ServiceDir, dctx.RunID, netName, dctx.Config)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
-	outcome := &DASTOutcome{
-		Status:       "PASS",
-		SecretValues: authSeed.ExtractSecretValues(),
+	outcome := &DASTOutcome{Status: "PASS", SecretValues: authSeed.ExtractSecretValues()}
+	if err := runZAPScan(ctx, env, dctx, netName, authSeed, outcome); err != nil {
+		return outcome, err
 	}
+	if dctx.Tier >= 2 {
+		if err := runNucleiScan(ctx, env, dctx, netName, authSeed); err != nil {
+			return outcome, err
+		}
+	}
+	return outcome, nil
+}
 
-	// Run ZAP (zap-baseline.py on Tier 1 or when no OpenAPI spec; zap-api-scan.py with OpenAPI spec on Tier 2).
-	zapArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + runID}
-	zapScript := "zap-baseline.py"
-	zapTarget := cfg.DAST.HealthURL
-	var extraZAPFlags []string
-	if tier >= 2 && strings.TrimSpace(cfg.Contracts.OpenAPI) != "" {
-		specPath := filepath.Join(serviceDir, filepath.FromSlash(cfg.Contracts.OpenAPI))
-		if _, serr := os.Stat(specPath); serr == nil {
-			zapScript = "zap-api-scan.py"
-			zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/openapi-spec:ro%s", specPath, env.SELinuxSuffix))
-			zapTarget = "/openapi-spec"
-			extraZAPFlags = append(extraZAPFlags, "-f", "openapi")
-			if u, uerr := url.Parse(cfg.DAST.HealthURL); uerr == nil && u.Scheme != "" && u.Host != "" {
-				extraZAPFlags = append(extraZAPFlags, "-O", u.Scheme+"://"+u.Host)
-			}
+func launchDASTTarget(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, resolvedPtr *atomic.Pointer[string]) (string, error) {
+	if dctx.Config.DAST.ComposeFile != "" {
+		return startDASTCompose(ctx, env, dctx, resolvedPtr)
+	}
+	if dctx.Config.DAST.Dockerfile != "" {
+		return "", startDASTDockerfile(ctx, env, dctx, netName)
+	}
+	return "", nil
+}
+
+func startDASTCompose(ctx context.Context, env *ContainerEnv, dctx DASTContext, resolvedPtr *atomic.Pointer[string]) (string, error) {
+	composePath := dctx.Config.DAST.ComposeFile
+	if !filepath.IsAbs(composePath) {
+		composePath = filepath.Join(dctx.ServiceDir, composePath)
+	}
+	cfgCmd := exec.CommandContext(ctx, env.Binary, "compose", "-f", composePath, "config", "--format", "json")
+	cfgCmd.Dir = dctx.ServiceDir
+	cfgCmd.Env = env.SubprocessEnv()
+	cfgJSON, err := cfgCmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("compose config failed: %w", err)
+	}
+	sanitizedYAML, err := SanitizeComposeConfig(cfgJSON, dctx.RepoRoot, dctx.RunID)
+	if err != nil {
+		return "", err
+	}
+	resolvedCompose, err := WriteResolvedCompose(dctx.RunDir, sanitizedYAML)
+	if err != nil {
+		return "", err
+	}
+	resolvedPtr.Store(&resolvedCompose)
+	upCmd := exec.CommandContext(ctx, env.Binary, "compose", "-f", resolvedCompose, "-p", "rtam-"+dctx.RunID, "up", "-d")
+	upCmd.Env = env.SubprocessEnv()
+	if out, uerr := upCmd.CombinedOutput(); uerr != nil {
+		return resolvedCompose, fmt.Errorf("compose up failed: %w\n%s", uerr, string(out))
+	}
+	return resolvedCompose, nil
+}
+
+func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string) error {
+	dfPath := dctx.Config.DAST.Dockerfile
+	if !filepath.IsAbs(dfPath) {
+		dfPath = filepath.Join(dctx.ServiceDir, filepath.FromSlash(dfPath))
+	}
+	ctxDir := dctx.ServiceDir
+	if strings.TrimSpace(dctx.Config.DAST.BuildContext) != "" {
+		if filepath.IsAbs(dctx.Config.DAST.BuildContext) {
+			ctxDir = dctx.Config.DAST.BuildContext
+		} else {
+			ctxDir = filepath.Join(dctx.ServiceDir, filepath.FromSlash(dctx.Config.DAST.BuildContext))
 		}
 	}
-	if cfg.DAST.ZapRules != "" {
-		rulesArg := cfg.DAST.ZapRules
-		if !strings.HasPrefix(rulesArg, "/opt/rtam/") {
-			hostRules := rulesArg
-			if !filepath.IsAbs(hostRules) {
-				hostRules = filepath.Join(serviceDir, filepath.FromSlash(hostRules))
-			}
-			if _, rerr := os.Stat(hostRules); rerr == nil {
-				zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/zap-rules.conf:ro%s", hostRules, env.SELinuxSuffix))
-				rulesArg = "/zap-rules.conf"
-			}
-		}
-		extraZAPFlags = append(extraZAPFlags, "-c", rulesArg)
+	appTag := "rtam-dast-" + dctx.RunID
+	bCmd := exec.CommandContext(ctx, env.Binary, "build", "-f", dfPath, "-t", appTag, ctxDir)
+	bCmd.Env = env.SubprocessEnv()
+	if out, berr := bCmd.CombinedOutput(); berr != nil {
+		return fmt.Errorf("dast dockerfile build failed: %w\n%s", berr, string(out))
 	}
-	for _, replFlag := range buildZAPAuthReplacerFlags(authSeed) {
-		extraZAPFlags = append(extraZAPFlags, "-z", replFlag)
+	rCmd := exec.CommandContext(ctx, env.Binary, "run", "-d", "--rm", "--name", "rtam-dast-app-"+dctx.RunID,
+		"--network", netName, "--label", "rtam-run-id="+dctx.RunID, appTag)
+	rCmd.Env = env.SubprocessEnv()
+	if out, rerr := rCmd.CombinedOutput(); rerr != nil {
+		return fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
 	}
-	zapArgs = append(zapArgs, cfg.GateImage, zapScript, "-t", zapTarget)
+	return nil
+}
+
+func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
+	zapArgs, zapScript, zapTarget, extraZAPFlags := buildZAPCommandSpec(env, dctx, netName, authSeed)
+	zapArgs = append(zapArgs, dctx.Config.GateImage, zapScript, "-t", zapTarget)
 	zapArgs = append(zapArgs, extraZAPFlags...)
 	zapCmd := exec.CommandContext(ctx, env.Binary, zapArgs...)
 	zapCmd.Env = env.SubprocessEnv()
 	var zapOut bytes.Buffer
 	zapCmd.Stdout = &zapOut
 	zapCmd.Stderr = &zapOut
-	zerr := zapCmd.Run()
-	exitCode := 0
-	if zerr != nil {
-		var ee *exec.ExitError
-		if errors.As(zerr, &ee) {
-			exitCode = ee.ExitCode()
-		} else {
-			exitCode = 3
-		}
-	}
+	exitCode := exitCodeFromErr(zapCmd.Run())
 	zStatus, zMappedErr := MapZAPExitCode(exitCode, zapOut.String())
 	if zMappedErr != nil {
-		return outcome, zMappedErr
+		return zMappedErr
 	}
 	if zStatus == "WARN" {
 		outcome.Notes = append(outcome.Notes, "ZAP exited with code 2 (warnings logged)")
 	}
-
-	// Tier 2 targeted Nuclei (-jsonl so findings fail closed even when exit code is 0).
-	if tier >= 2 {
-		nucArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + runID,
-			cfg.GateImage, "nuclei", "-u", cfg.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
-		for _, hdr := range buildAuthHeaderList(authSeed) {
-			nucArgs = append(nucArgs, "-H", hdr)
-		}
-		nucCmd := exec.CommandContext(ctx, env.Binary, nucArgs...)
-		nucCmd.Env = env.SubprocessEnv()
-		out, nerr := nucCmd.CombinedOutput()
-		if nerr != nil {
-			return outcome, fmt.Errorf("DAST_NUCLEI_FAIL: %w\n%s", nerr, string(out))
-		}
-		if matches := countNucleiJSONLFindings(out); matches > 0 {
-			return outcome, fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, string(out))
-		}
-	}
-
-	return outcome, nil
+	return nil
 }
 
-func pollInNetworkHealth(ctx context.Context, env *ContainerEnv, netName, runID, gateImage, healthURL string, timeoutSec int) error {
-	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
+func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) ([]string, string, string, []string) {
+	zapArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID}
+	zapScript := "zap-baseline.py"
+	zapTarget := dctx.Config.DAST.HealthURL
+	var extra []string
+	if dctx.Tier >= 2 && strings.TrimSpace(dctx.Config.Contracts.OpenAPI) != "" {
+		specPath := filepath.Join(dctx.ServiceDir, filepath.FromSlash(dctx.Config.Contracts.OpenAPI))
+		if _, serr := os.Stat(specPath); serr == nil {
+			zapScript = "zap-api-scan.py"
+			zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/openapi-spec:ro%s", specPath, env.SELinuxSuffix))
+			zapTarget = "/openapi-spec"
+			extra = append(extra, "-f", "openapi")
+			if u, uerr := url.Parse(dctx.Config.DAST.HealthURL); uerr == nil && u.Scheme != "" && u.Host != "" {
+				extra = append(extra, "-O", u.Scheme+"://"+u.Host)
+			}
+		}
+	}
+	if dctx.Config.DAST.ZapRules != "" {
+		rulesArg := resolveZAPRulesArg(env, dctx, &zapArgs)
+		extra = append(extra, "-c", rulesArg)
+	}
+	for _, replFlag := range buildZAPAuthReplacerFlags(authSeed) {
+		extra = append(extra, "-z", replFlag)
+	}
+	return zapArgs, zapScript, zapTarget, extra
+}
+
+func resolveZAPRulesArg(env *ContainerEnv, dctx DASTContext, zapArgs *[]string) string {
+	rulesArg := dctx.Config.DAST.ZapRules
+	if strings.HasPrefix(rulesArg, "/opt/rtam/") {
+		return rulesArg
+	}
+	hostRules := rulesArg
+	if !filepath.IsAbs(hostRules) {
+		hostRules = filepath.Join(dctx.ServiceDir, filepath.FromSlash(hostRules))
+	}
+	if _, rerr := os.Stat(hostRules); rerr == nil {
+		*zapArgs = append(*zapArgs, "-v", fmt.Sprintf("%s:/zap-rules.conf:ro%s", hostRules, env.SELinuxSuffix))
+		return "/zap-rules.conf"
+	}
+	return rulesArg
+}
+
+func exitCodeFromErr(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return 3
+}
+
+func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) error {
+	nucArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID,
+		dctx.Config.GateImage, "nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
+	for _, hdr := range buildAuthHeaderList(authSeed) {
+		nucArgs = append(nucArgs, "-H", hdr)
+	}
+	nucCmd := exec.CommandContext(ctx, env.Binary, nucArgs...)
+	nucCmd.Env = env.SubprocessEnv()
+	out, nerr := nucCmd.CombinedOutput()
+	if nerr != nil {
+		return fmt.Errorf("DAST_NUCLEI_FAIL: %w\n%s", nerr, string(out))
+	}
+	if matches := countNucleiJSONLFindings(out); matches > 0 {
+		return fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, string(out))
+	}
+	return nil
+}
+
+func pollInNetworkHealth(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string) error {
+	deadline := time.Now().Add(time.Duration(dctx.Config.DAST.StartupTimeoutSeconds) * time.Second)
 	for {
-		cmd := exec.CommandContext(ctx, env.Binary, "run", "--rm", "--network", netName, "--label", "rtam-run-id="+runID,
-			gateImage, "curl", "-fsS", "--max-time", "3", healthURL)
+		cmd := exec.CommandContext(ctx, env.Binary, "run", "--rm", "--network", netName, "--label", "rtam-run-id="+dctx.RunID,
+			dctx.Config.GateImage, "curl", "-fsS", "--max-time", "3", dctx.Config.DAST.HealthURL)
 		cmd.Env = env.SubprocessEnv()
 		if err := cmd.Run(); err == nil {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("DAST_HEALTH_TIMEOUT: %s did not become healthy within %ds inside %s", healthURL, timeoutSec, netName)
+			return fmt.Errorf("DAST_HEALTH_TIMEOUT: %s did not become healthy within %ds inside %s",
+				dctx.Config.DAST.HealthURL, dctx.Config.DAST.StartupTimeoutSeconds, netName)
 		}
 		select {
 		case <-ctx.Done():

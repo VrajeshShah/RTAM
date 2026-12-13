@@ -53,8 +53,7 @@ func (e *MissingToolError) Error() string {
 // ResolveTool applies the 3-tier fail-closed resolver:
 // Tier A (~/.rtam/cache/tools/ -> PATH with version check) -> Tier B (pinned container) -> Tier C (fail closed).
 func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bool) (*ResolvedTool, error) {
-	rtamHome, _ := state.RTAMHome()
-	if rtamHome != "" {
+	if rtamHome, herr := state.RTAMHome(); herr == nil && rtamHome != "" {
 		cached := filepath.Join(rtamHome, "cache", "tools", spec.Name)
 		if info, err := os.Stat(cached); err == nil && !info.IsDir() {
 			if verifyToolVersion(ctx, cached, spec.VersionArgs, spec.ExpectedVersion) {

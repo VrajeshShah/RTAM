@@ -51,8 +51,7 @@ func (DotnetPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (U
 		covPath = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, "")
 	}
 	if covPath == "" {
-		matches, _ := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "coverage.cobertura.xml"))
-		if len(matches) > 0 {
+		if matches, gerr := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "coverage.cobertura.xml")); gerr == nil && len(matches) > 0 {
 			covPath = matches[0]
 		}
 	}
@@ -89,7 +88,7 @@ func (DotnetPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	}
 	mutReport := firstExistingFile(sc.ReportsDir, "reports/mutation-report.json", "mutation-report.json", "stryker-report.json")
 	if mutReport == "" {
-		if matches, _ := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "reports", "mutation-report.json")); len(matches) > 0 {
+		if matches, gerr := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "reports", "mutation-report.json")); gerr == nil && len(matches) > 0 {
 			mutReport = matches[0]
 		}
 	}

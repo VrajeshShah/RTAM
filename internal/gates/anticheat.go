@@ -144,37 +144,50 @@ func CheckSuppressionTokens(
 		if e.Status == "D" || isDocumentationPath(e.Path) {
 			continue
 		}
-		var addedLines []string
-		if e.Status == "U" {
-			raw, err := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path)))
-			if err != nil {
-				continue
-			}
-			addedLines = strings.Split(string(raw), "\n")
-		} else {
-			diff, err := git.DiffUnifiedZero(ctx, baseSHA, e.Path)
-			if err != nil {
-				return err
-			}
-			for _, line := range strings.Split(diff, "\n") {
-				if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-					addedLines = append(addedLines, line[1:])
-				}
-			}
+		addedLines, err := collectAddedSourceLines(ctx, git, baseSHA, e)
+		if err != nil {
+			return err
 		}
-		for idx, line := range addedLines {
-			for _, re := range compiled {
-				if re.MatchString(line) {
-					hits = append(hits, fmt.Sprintf("%s (added line %d): matched %q", e.Path, idx+1, re.String()))
-				}
-			}
-		}
+		hits = append(hits, matchCompiledPatterns(e.Path, addedLines, compiled)...)
 	}
 
 	if len(hits) > 0 {
 		return &AntiCheatViolation{Code: "SUPPRESSION_TOKEN_DETECTED", Details: hits}
 	}
 	return nil
+}
+
+func collectAddedSourceLines(ctx context.Context, git *state.GitClient, baseSHA string, e state.ChangedEntry) ([]string, error) {
+	if e.Status == "U" {
+		raw, err := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path)))
+		if err != nil {
+			return nil, nil
+		}
+		return strings.Split(string(raw), "\n"), nil
+	}
+	diff, err := git.DiffUnifiedZero(ctx, baseSHA, e.Path)
+	if err != nil {
+		return nil, err
+	}
+	var added []string
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			added = append(added, line[1:])
+		}
+	}
+	return added, nil
+}
+
+func matchCompiledPatterns(filePath string, lines []string, compiled []*regexp.Regexp) []string {
+	var hits []string
+	for idx, line := range lines {
+		for _, re := range compiled {
+			if re.MatchString(line) {
+				hits = append(hits, fmt.Sprintf("%s (added line %d): matched %q", filePath, idx+1, re.String()))
+			}
+		}
+	}
+	return hits
 }
 
 // ParseUnitTestCount parses Go JSON, JUnit XML, or TRX structured test reports.

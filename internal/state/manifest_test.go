@@ -26,17 +26,24 @@ func TestManifestBoundariesAndSecurityPolicies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, _ := gc.RevParse(ctx, "HEAD")
+	base, err := gc.RevParse(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ManifestReq{
+		Git: gc, ServiceRelDir: "services/api", BaseSHA: base,
+		AllowedRepoGlobs: []string{"services/api/**"}, ProtectedPaths: []string{".env.test"},
+		ExcludedBuildDirs: []string{"dist"},
+	}
 
 	// 1. Out-of-scope edit and cross-boundary rename.
 	writeFile(t, filepath.Join(dir, "other", "file.go"), "package other\n// edited\n")
-	_, err = BuildSourceManifest(ctx, gc, "services/api", base, []string{"services/api/**"}, []string{".env.test"}, []string{"dist"})
+	_, err = BuildSourceManifest(ctx, req)
 	assertManifestCode(t, err, "OUT_OF_SCOPE_EDIT")
 	execCmd(t, dir, "git", "checkout", "--", "other/file.go")
 
-	// Cross-boundary rename from services/api -> other.
 	execCmd(t, dir, "git", "mv", "services/api/main.go", "other/moved.go")
-	_, err = BuildSourceManifest(ctx, gc, "services/api", base, []string{"services/api/**"}, []string{".env.test"}, []string{"dist"})
+	_, err = BuildSourceManifest(ctx, req)
 	assertManifestCode(t, err, "OUT_OF_SCOPE_EDIT")
 	execCmd(t, dir, "git", "reset", "--hard", base)
 
@@ -44,16 +51,18 @@ func TestManifestBoundariesAndSecurityPolicies(t *testing.T) {
 	writeFile(t, filepath.Join(dir, ".gitignore"), "dist/\n.env.test\n*.secret.go\n")
 	execCmd(t, dir, "git", "add", ".gitignore")
 	execCmd(t, dir, "git", "commit", "-m", "ignore secret go")
-	base, _ = gc.RevParse(ctx, "HEAD")
+	req.BaseSHA, err = gc.RevParse(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	writeFile(t, filepath.Join(dir, "services", "api", "hidden.secret.go"), "package main\n")
-	_, err = BuildSourceManifest(ctx, gc, "services/api", base, []string{"services/api/**"}, []string{".env.test"}, []string{"dist"})
+	_, err = BuildSourceManifest(ctx, req)
 	assertManifestCode(t, err, "IGNORED_SOURCE_FILE")
 	_ = os.Remove(filepath.Join(dir, "services", "api", "hidden.secret.go"))
 
-	// Excluded build dir (dist/) passes cleanly.
 	writeFile(t, filepath.Join(dir, "services", "api", "dist", "app.bin"), "bin")
-	if _, err := BuildSourceManifest(ctx, gc, "services/api", base, []string{"services/api/**"}, []string{".env.test"}, []string{"dist"}); err != nil {
+	if _, err := BuildSourceManifest(ctx, req); err != nil {
 		t.Fatalf("expected excluded_build_dirs to pass, got %v", err)
 	}
 	_ = os.RemoveAll(filepath.Join(dir, "services", "api", "dist"))
@@ -64,13 +73,14 @@ func TestManifestBoundariesAndSecurityPolicies(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "services", "api", "escape.txt")); err != nil {
 		t.Fatal(err)
 	}
-	_, err = BuildSourceManifest(ctx, gc, "services/api", base, []string{"services/api/**"}, []string{".env.test"}, []string{"dist"})
+	_, err = BuildSourceManifest(ctx, req)
 	assertManifestCode(t, err, "SYMLINK_ESCAPE_DETECTED")
 	_ = os.Remove(filepath.Join(dir, "services", "api", "escape.txt"))
 
 	// 4. Protected file un-ignored -> PROTECTED_FILE_EXPOSED.
 	writeFile(t, filepath.Join(dir, "services", "api", ".env.prod"), "KEY=123")
-	_, err = BuildSourceManifest(ctx, gc, "services/api", base, []string{"services/api/**"}, []string{".env.prod"}, []string{"dist"})
+	req.ProtectedPaths = []string{".env.prod"}
+	_, err = BuildSourceManifest(ctx, req)
 	assertManifestCode(t, err, "PROTECTED_FILE_EXPOSED")
 }
 

@@ -52,24 +52,39 @@ func (JavaPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (Uni
 	}
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, 0, cmd)
 	out := UnitOutcome{RawOutput: string(res.Output)}
-
-	// Aggregate JUnit XML reports.
-	junitPaths := []string{}
-	if sc.Config.Commands.UnitReportPath != "" {
-		junitPaths = append(junitPaths, resolveReportPath(sc, sc.Config.Commands.UnitReportPath, ""))
-	} else if gradle {
-		junitPaths, _ = filepath.Glob(filepath.Join(sc.ServiceDir, "build", "test-results", "test", "TEST-*.xml"))
-	} else {
-		junitPaths, _ = filepath.Glob(filepath.Join(sc.ServiceDir, "target", "surefire-reports", "TEST-*.xml"))
+	out.ExecutedTests = collectJavaTestCount(sc, gradle)
+	out.Coverage, out.HasCoverage = loadJavaCoverage(sc, gradle)
+	if err != nil {
+		return out, fmt.Errorf("java unit tests failed: %w\n%s", err, string(res.Output))
 	}
+	return out, nil
+}
+
+func collectJavaTestCount(sc StackContext, gradle bool) int {
+	var junitPaths []string
+	var globErr error
+	if sc.Config.Commands.UnitReportPath != "" {
+		junitPaths = []string{resolveReportPath(sc, sc.Config.Commands.UnitReportPath, "")}
+	} else if gradle {
+		junitPaths, globErr = filepath.Glob(filepath.Join(sc.ServiceDir, "build", "test-results", "test", "TEST-*.xml"))
+	} else {
+		junitPaths, globErr = filepath.Glob(filepath.Join(sc.ServiceDir, "target", "surefire-reports", "TEST-*.xml"))
+	}
+	if globErr != nil {
+		return 0
+	}
+	total := 0
 	for _, jp := range junitPaths {
 		if data, rerr := os.ReadFile(jp); rerr == nil {
 			if cnt, perr := gates.ParseUnitTestCount("junit", data); perr == nil {
-				out.ExecutedTests += cnt
+				total += cnt
 			}
 		}
 	}
+	return total
+}
 
+func loadJavaCoverage(sc StackContext, gradle bool) (map[string]*gates.FileCoverage, bool) {
 	covPath := ""
 	if sc.Config.Commands.CoverageReportPath != "" {
 		covPath = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, "")
@@ -81,18 +96,18 @@ func (JavaPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (Uni
 			covPath = firstExistingFile(sc.ServiceDir, "target/site/jacoco/jacoco.xml")
 		}
 	}
-	if covPath != "" {
-		if covBytes, cerr := os.ReadFile(covPath); cerr == nil && len(covBytes) > 0 {
-			if covMap, perr := gates.ParseJaCoCoXML(covBytes); perr == nil {
-				out.Coverage = covMap
-				out.HasCoverage = true
-			}
-		}
+	if covPath == "" {
+		return nil, false
 	}
-	if err != nil {
-		return out, fmt.Errorf("java unit tests failed: %w\n%s", err, string(res.Output))
+	covBytes, cerr := os.ReadFile(covPath)
+	if cerr != nil || len(covBytes) == 0 {
+		return nil, false
 	}
-	return out, nil
+	covMap, perr := gates.ParseJaCoCoXML(covBytes)
+	if perr != nil {
+		return nil, false
+	}
+	return covMap, true
 }
 
 func (JavaPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.MutationResult, error) {

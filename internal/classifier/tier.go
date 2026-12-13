@@ -93,55 +93,21 @@ func ClassifyDiff(
 	if len(entries) == 0 {
 		return 0, nil
 	}
-
 	allTier0Eligible := true
 	nonTestAddedLOC := 0
-
 	for _, e := range entries {
-		rel := e.Path
-		if stripped, ok := config.StripServiceRelDir(e.Path, serviceRelDir); ok {
-			rel = stripped
+		isTier2, tier0OK, added, err := classifyDiffEntry(ctx, git, baseSHA, serviceRelDir, e, cfg)
+		if err != nil {
+			return 1, err
 		}
-
-		if config.MatchesAny(cfg.RiskTriggers.Tier2Paths, rel) || config.MatchesAny(cfg.RiskTriggers.Lockfiles, rel) {
+		if isTier2 {
 			return 2, nil
 		}
-		if e.OldPath != "" {
-			oldRel := e.OldPath
-			if stripped, ok := config.StripServiceRelDir(e.OldPath, serviceRelDir); ok {
-				oldRel = stripped
-			}
-			if config.MatchesAny(cfg.RiskTriggers.Tier2Paths, oldRel) || config.MatchesAny(cfg.RiskTriggers.Lockfiles, oldRel) {
-				return 2, nil
-			}
+		if !tier0OK {
+			allTier0Eligible = false
 		}
-
-		isDoc := isDocFile(rel)
-		isTest := config.MatchesAny(cfg.TestPaths, rel)
-
-		// Tier 0 strictly allows docs or NEWLY ADDED (A / U) test files without compiler directives.
-		if isDoc {
-			continue
-		}
-		if isTest && (e.Status == "A" || e.Status == "U") {
-			if hasDirectiveInAddedFile(git.RepoRoot, e.Path) {
-				allTier0Eligible = false
-			}
-			continue
-		}
-
-		// Modifying/deleting existing tests (M/D/R) or touching any production/helper file forces >= Tier 1.
-		allTier0Eligible = false
-
-		if !isTest && e.Status != "D" {
-			added, err := countAddedLines(ctx, git, baseSHA, e.Path, e.Status)
-			if err != nil {
-				return 1, err
-			}
-			nonTestAddedLOC += added
-		}
+		nonTestAddedLOC += added
 	}
-
 	if nonTestAddedLOC > cfg.RiskTriggers.Tier2LOCThreshold {
 		return 2, nil
 	}
@@ -149,6 +115,46 @@ func ClassifyDiff(
 		return 0, nil
 	}
 	return 1, nil
+}
+
+func classifyDiffEntry(
+	ctx context.Context,
+	git *state.GitClient,
+	baseSHA string,
+	serviceRelDir string,
+	e state.ChangedEntry,
+	cfg *config.RepoConfig,
+) (isTier2 bool, tier0Eligible bool, addedLOC int, err error) {
+	rel := stripServiceRel(e.Path, serviceRelDir)
+	if isTier2Path(cfg, rel) {
+		return true, false, 0, nil
+	}
+	if e.OldPath != "" && isTier2Path(cfg, stripServiceRel(e.OldPath, serviceRelDir)) {
+		return true, false, 0, nil
+	}
+	if isDocFile(rel) {
+		return false, true, 0, nil
+	}
+	isTest := config.MatchesAny(cfg.TestPaths, rel)
+	if isTest && (e.Status == "A" || e.Status == "U") {
+		return false, !hasDirectiveInAddedFile(git.RepoRoot, e.Path), 0, nil
+	}
+	if !isTest && e.Status != "D" {
+		added, aerr := countAddedLines(ctx, git, baseSHA, e.Path, e.Status)
+		return false, false, added, aerr
+	}
+	return false, false, 0, nil
+}
+
+func stripServiceRel(p, serviceRelDir string) string {
+	if stripped, ok := config.StripServiceRelDir(p, serviceRelDir); ok {
+		return stripped
+	}
+	return p
+}
+
+func isTier2Path(cfg *config.RepoConfig, rel string) bool {
+	return config.MatchesAny(cfg.RiskTriggers.Tier2Paths, rel) || config.MatchesAny(cfg.RiskTriggers.Lockfiles, rel)
 }
 
 // ClassifyTargetPaths evaluates Stage 1 architect target_files as an AI floor (never downgrades).

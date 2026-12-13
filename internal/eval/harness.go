@@ -124,93 +124,111 @@ func runSingleCase(ctx context.Context, caseDir string) (CaseResult, string, err
 	if err := yaml.Unmarshal(rawYAML, &ec); err != nil {
 		return CaseResult{}, "", err
 	}
-
-	tmpRepo, err := os.MkdirTemp("", "rtam-eval-*")
+	tmpRepo, gc, baseSHA, loaded, err := prepareEvalRepo(ctx, caseDir)
 	if err != nil {
 		return CaseResult{}, "", err
 	}
 	defer os.RemoveAll(tmpRepo)
 
-	// Populate base commit from base/ (or repo/ if single-stage fixture).
+	actualOutcome, reason, actualTier := evaluateEvalRepo(ctx, caseDir, tmpRepo, gc, baseSHA, loaded)
+	passed := actualOutcome == ec.ExpectedOutcome && actualTier == ec.ExpectedTier
+	if ec.ExpectedReason != "" && !strings.Contains(reason, ec.ExpectedReason) {
+		passed = false
+	}
+	return CaseResult{
+		Name: ec.Name, Kind: ec.Kind, Stack: ec.Stack,
+		ExpectedOutcome: ec.ExpectedOutcome, ActualOutcome: actualOutcome,
+		ExpectedTier: ec.ExpectedTier, ActualTier: actualTier,
+		Reason: reason, LatencyMS: time.Since(start).Milliseconds(), Passed: passed,
+	}, ec.ExpectedGate, nil
+}
+
+func prepareEvalRepo(ctx context.Context, caseDir string) (string, *state.GitClient, string, *config.LoadedConfig, error) {
+	tmpRepo, err := os.MkdirTemp("", "rtam-eval-*")
+	if err != nil {
+		return "", nil, "", nil, err
+	}
 	baseDir := filepath.Join(caseDir, "base")
 	if _, err := os.Stat(baseDir); os.IsNotExist(err) {
 		baseDir = filepath.Join(caseDir, "repo")
 	}
 	if err := copyTree(baseDir, tmpRepo); err != nil {
-		return CaseResult{}, "", err
+		_ = os.RemoveAll(tmpRepo)
+		return "", nil, "", nil, err
 	}
 	if err := initTempGitRepo(tmpRepo); err != nil {
-		return CaseResult{}, "", err
+		_ = os.RemoveAll(tmpRepo)
+		return "", nil, "", nil, err
 	}
-
 	gc, err := state.NewGitClient(ctx, tmpRepo)
 	if err != nil {
-		return CaseResult{}, "", err
+		_ = os.RemoveAll(tmpRepo)
+		return "", nil, "", nil, err
 	}
 	baseSHA, err := gc.RevParse(ctx, "HEAD")
 	if err != nil {
-		return CaseResult{}, "", err
+		_ = os.RemoveAll(tmpRepo)
+		return "", nil, "", nil, err
 	}
-
-	// Overlay candidate changes from after/ if present.
 	afterDir := filepath.Join(caseDir, "after")
 	if info, err := os.Stat(afterDir); err == nil && info.IsDir() {
 		if err := copyTree(afterDir, tmpRepo); err != nil {
-			return CaseResult{}, "", err
+			_ = os.RemoveAll(tmpRepo)
+			return "", nil, "", nil, err
 		}
 	}
-
 	loaded, err := config.DiscoverAndLoad(tmpRepo, "", tmpRepo)
 	if err != nil {
-		return CaseResult{}, "", err
+		_ = os.RemoveAll(tmpRepo)
+		return "", nil, "", nil, err
 	}
+	return tmpRepo, gc, baseSHA, loaded, nil
+}
 
-	actualOutcome := "PASS"
-	reason := ""
-	actualTier := 0
-
+func evaluateEvalRepo(ctx context.Context, caseDir, tmpRepo string, gc *state.GitClient, baseSHA string, loaded *config.LoadedConfig) (string, string, int) {
 	allowedGlobs := config.ResolveAllowedRepoGlobs(loaded.ServiceRelDir, loaded.Config.AllowedPaths, nil)
-	manifest, merr := state.BuildSourceManifest(ctx, gc, loaded.ServiceRelDir, baseSHA, allowedGlobs, loaded.Config.ProtectedPaths, loaded.Config.Manifest.ExcludedBuildDirs)
+	manifest, merr := state.BuildSourceManifest(ctx, state.ManifestReq{
+		Git:               gc,
+		ServiceRelDir:     loaded.ServiceRelDir,
+		BaseSHA:           baseSHA,
+		AllowedRepoGlobs:  allowedGlobs,
+		ProtectedPaths:    loaded.Config.ProtectedPaths,
+		ExcludedBuildDirs: loaded.Config.Manifest.ExcludedBuildDirs,
+	})
 	if merr != nil {
-		actualOutcome = "FAIL"
-		reason = merr.Error()
-	} else {
-		actualTier, _ = classifier.ClassifyDiff(ctx, gc, baseSHA, loaded.ServiceRelDir, manifest.Entries, &loaded.Config)
-		if err := gates.CheckPolicyTamper(ctx, gc, loaded.ServiceRelDir, "", manifest.Entries, false); err != nil {
-			actualOutcome = "FAIL"
-			reason = err.Error()
-		} else if err := gates.CheckSuppressionTokens(ctx, gc, baseSHA, manifest.Entries, loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
-			actualOutcome = "FAIL"
-			reason = err.Error()
-		} else if err := gates.CheckEventSchemasCompatibility(ctx, gc, baseSHA, loaded.ServiceRelDir, loaded.Config.Contracts.EventsDir, loaded.Config.Contracts.EventsCompatibilityMode, manifest.Entries); err != nil {
-			actualOutcome = "FAIL"
-			reason = err.Error()
-		} else if sqlErr := checkSQLDestructiveFallback(tmpRepo, loaded.ServiceRelDir, manifest.Entries, loaded.Config.Contracts.Migrations); sqlErr != nil {
-			actualOutcome = "FAIL"
-			reason = sqlErr.Error()
-		} else if compErr := checkOptionalComplexityFixture(caseDir); compErr != nil {
-			actualOutcome = "FAIL"
-			reason = compErr.Error()
+		return "FAIL", merr.Error(), 0
+	}
+	actualTier, tierErr := classifier.ClassifyDiff(ctx, gc, baseSHA, loaded.ServiceRelDir, manifest.Entries, &loaded.Config)
+	if tierErr != nil {
+		return "FAIL", tierErr.Error(), actualTier
+	}
+	checks := []func() error{
+		func() error {
+			return gates.CheckPolicyTamper(ctx, gc, loaded.ServiceRelDir, "", manifest.Entries, false)
+		},
+		func() error {
+			return gates.CheckSuppressionTokens(ctx, gc, baseSHA, manifest.Entries, loaded.Config.AntiCheat.ExtraSuppressionPatterns)
+		},
+		func() error {
+			return gates.CheckEventSchemasCompatibility(ctx, gates.EventSchemaReq{
+				Scanner:   gates.ScannerContext{RepoRoot: tmpRepo, ServiceRelDir: loaded.ServiceRelDir, Entries: manifest.Entries},
+				Git:       gc,
+				BaseSHA:   baseSHA,
+				EventsDir: loaded.Config.Contracts.EventsDir,
+				Mode:      loaded.Config.Contracts.EventsCompatibilityMode,
+			})
+		},
+		func() error {
+			return checkSQLDestructiveFallback(tmpRepo, loaded.ServiceRelDir, manifest.Entries, loaded.Config.Contracts.Migrations)
+		},
+		func() error { return checkOptionalComplexityFixture(caseDir) },
+	}
+	for _, fn := range checks {
+		if err := fn(); err != nil {
+			return "FAIL", err.Error(), actualTier
 		}
 	}
-
-	passed := actualOutcome == ec.ExpectedOutcome && actualTier == ec.ExpectedTier
-	if ec.ExpectedReason != "" && !strings.Contains(reason, ec.ExpectedReason) {
-		passed = false
-	}
-
-	return CaseResult{
-		Name:            ec.Name,
-		Kind:            ec.Kind,
-		Stack:           ec.Stack,
-		ExpectedOutcome: ec.ExpectedOutcome,
-		ActualOutcome:   actualOutcome,
-		ExpectedTier:    ec.ExpectedTier,
-		ActualTier:      actualTier,
-		Reason:          reason,
-		LatencyMS:       time.Since(start).Milliseconds(),
-		Passed:          passed,
-	}, ec.ExpectedGate, nil
+	return "PASS", "", actualTier
 }
 
 func checkSQLDestructiveFallback(repoRoot, serviceRelDir string, entries []state.ChangedEntry, migrationsDir string) error {

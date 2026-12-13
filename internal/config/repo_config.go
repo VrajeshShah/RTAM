@@ -265,60 +265,76 @@ func ParseAndValidate(raw []byte) (*RepoConfig, error) {
 
 func locateConfig(startDir, rootOverride, repoRoot string) (string, string, error) {
 	if rootOverride != "" {
-		abs, err := filepath.Abs(rootOverride)
-		if err != nil {
-			return "", "", err
-		}
-		p := filepath.Join(abs, "rtam.yaml")
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p, abs, nil
-		}
-		if personalPath, perr := PersonalConfigPath(abs); perr == nil {
-			if st, serr := os.Stat(personalPath); serr == nil && !st.IsDir() {
-				return personalPath, abs, nil
-			}
-		}
-		return "", "", fmt.Errorf("rtam.yaml not found in --root %s or personal store (run `rtam init`)", abs)
+		return locateConfigRootOverride(rootOverride)
 	}
-
 	cur, err := filepath.Abs(startDir)
 	if err != nil {
 		return "", "", err
 	}
 	var stopAt string
 	if repoRoot != "" {
-		stopAt, _ = filepath.Abs(repoRoot)
+		if absStop, aerr := filepath.Abs(repoRoot); aerr == nil {
+			stopAt = absStop
+		}
 	}
-	// 1. Repository / team rtam.yaml always takes higher priority.
-	walk := cur
+	if cfgPath, svcDir, ok := walkForRepoConfig(cur, stopAt); ok {
+		return cfgPath, svcDir, nil
+	}
+	if cfgPath, svcDir, ok := lookupPersonalConfig(cur, stopAt); ok {
+		return cfgPath, svcDir, nil
+	}
+	return "", "", errors.New("rtam.yaml not found (run `rtam init` for personal zero-footprint setup or `rtam init --team` for repo config)")
+}
+
+func locateConfigRootOverride(rootOverride string) (string, string, error) {
+	abs, err := filepath.Abs(rootOverride)
+	if err != nil {
+		return "", "", err
+	}
+	p := filepath.Join(abs, "rtam.yaml")
+	if isRegularFile(p) {
+		return p, abs, nil
+	}
+	if personalPath, perr := PersonalConfigPath(abs); perr == nil && isRegularFile(personalPath) {
+		return personalPath, abs, nil
+	}
+	return "", "", fmt.Errorf("rtam.yaml not found in --root %s or personal store (run `rtam init`)", abs)
+}
+
+func walkForRepoConfig(startAbs, stopAt string) (string, string, bool) {
+	walk := startAbs
 	for {
 		candidate := filepath.Join(walk, "rtam.yaml")
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-			return candidate, walk, nil
+		if isRegularFile(candidate) {
+			return candidate, walk, true
 		}
 		if stopAt != "" && walk == stopAt {
-			break
+			return "", "", false
 		}
 		parent := filepath.Dir(walk)
 		if parent == walk {
-			break
+			return "", "", false
 		}
 		walk = parent
 	}
+}
 
-	// 2. Fallback to zero-footprint personal config under ~/.rtam/configs/<repo_id>/rtam.yaml.
+func lookupPersonalConfig(cur, stopAt string) (string, string, bool) {
 	candidates := []string{cur}
 	if stopAt != "" && stopAt != cur {
 		candidates = append(candidates, stopAt)
 	}
 	for _, svcDir := range candidates {
-		if personalPath, perr := PersonalConfigPath(svcDir); perr == nil {
-			if st, serr := os.Stat(personalPath); serr == nil && !st.IsDir() {
-				return personalPath, svcDir, nil
-			}
+		if personalPath, perr := PersonalConfigPath(svcDir); perr == nil && isRegularFile(personalPath) {
+			return personalPath, svcDir, true
 		}
 	}
-	return "", "", errors.New("rtam.yaml not found (run `rtam init` for personal zero-footprint setup or `rtam init --team` for repo config)")
+	return "", "", false
+}
+
+func isRegularFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }
 
 func applyDefaults(cfg *RepoConfig, raw ...map[string]any) {
@@ -326,27 +342,34 @@ func applyDefaults(cfg *RepoConfig, raw ...map[string]any) {
 	if len(raw) > 0 {
 		rawMap = raw[0]
 	}
-	hasNestedKey := func(path ...string) bool {
-		if rawMap == nil {
+	applyPathAndRiskDefaults(cfg)
+	applyQualityDefaults(cfg, rawMap)
+	applyExecutionDefaults(cfg, rawMap)
+}
+
+func hasRawNestedKey(rawMap map[string]any, path ...string) bool {
+	cur := rawMap
+	for i, k := range path {
+		if cur == nil {
 			return false
 		}
-		cur := rawMap
-		for i, k := range path {
-			v, ok := cur[k]
-			if !ok {
-				return false
-			}
-			if i == len(path)-1 {
-				return true
-			}
-			next, ok := v.(map[string]any)
-			if !ok {
-				return false
-			}
-			cur = next
+		v, ok := cur[k]
+		if !ok {
+			return false
 		}
-		return false
+		if i == len(path)-1 {
+			return true
+		}
+		next, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		cur = next
 	}
+	return false
+}
+
+func applyPathAndRiskDefaults(cfg *RepoConfig) {
 	if len(cfg.AllowedPaths) == 0 {
 		cfg.AllowedPaths = []string{"**"}
 	}
@@ -364,31 +387,22 @@ func applyDefaults(cfg *RepoConfig, raw ...map[string]any) {
 	if cfg.RiskTriggers.Tier2LOCThreshold == 0 {
 		cfg.RiskTriggers.Tier2LOCThreshold = 400
 	}
-	if cfg.Quality.DiffCoverage.Enabled == nil {
-		v := true
-		cfg.Quality.DiffCoverage.Enabled = &v
-	}
-	if cfg.Quality.DiffCoverage.MinLinePercent == 0 && !hasNestedKey("quality", "diff_coverage", "min_line_percent") {
+}
+
+func applyQualityDefaults(cfg *RepoConfig, rawMap map[string]any) {
+	setBoolDefault(&cfg.Quality.DiffCoverage.Enabled, true)
+	if cfg.Quality.DiffCoverage.MinLinePercent == 0 && !hasRawNestedKey(rawMap, "quality", "diff_coverage", "min_line_percent") {
 		cfg.Quality.DiffCoverage.MinLinePercent = 80
 	}
-	if cfg.Quality.Duplication.Enabled == nil {
-		v := true
-		cfg.Quality.Duplication.Enabled = &v
-	}
+	setBoolDefault(&cfg.Quality.Duplication.Enabled, true)
 	if cfg.Quality.Duplication.MaxCloneLines == 0 {
 		cfg.Quality.Duplication.MaxCloneLines = 25
 	}
-	if cfg.Quality.Duplication.MaxDiffPercent == 0 && !hasNestedKey("quality", "duplication", "max_diff_percent") {
+	if cfg.Quality.Duplication.MaxDiffPercent == 0 && !hasRawNestedKey(rawMap, "quality", "duplication", "max_diff_percent") {
 		cfg.Quality.Duplication.MaxDiffPercent = 5
 	}
-	if cfg.Quality.Duplication.IgnoreTestPaths == nil {
-		v := true
-		cfg.Quality.Duplication.IgnoreTestPaths = &v
-	}
-	if cfg.Quality.Complexity.Enabled == nil {
-		v := true
-		cfg.Quality.Complexity.Enabled = &v
-	}
+	setBoolDefault(&cfg.Quality.Duplication.IgnoreTestPaths, true)
+	setBoolDefault(&cfg.Quality.Complexity.Enabled, true)
 	if cfg.Quality.Complexity.MaxCCN == 0 {
 		cfg.Quality.Complexity.MaxCCN = 15
 	}
@@ -401,27 +415,27 @@ func applyDefaults(cfg *RepoConfig, raw ...map[string]any) {
 	if cfg.Quality.Complexity.MaxParameters == 0 {
 		cfg.Quality.Complexity.MaxParameters = 6
 	}
-	if cfg.Quality.DeadCode.Enabled == nil {
-		v := true
-		cfg.Quality.DeadCode.Enabled = &v
+	setBoolDefault(&cfg.Quality.DeadCode.Enabled, true)
+}
+
+func setBoolDefault(target **bool, def bool) {
+	if *target == nil {
+		v := def
+		*target = &v
 	}
+}
+
+func applyExecutionDefaults(cfg *RepoConfig, rawMap map[string]any) {
 	if cfg.Commands.UnitReportFormat == "" {
-		switch cfg.Stack {
-		case "go":
-			cfg.Commands.UnitReportFormat = "go-json"
-		case "dotnet":
-			cfg.Commands.UnitReportFormat = "trx"
-		default:
-			cfg.Commands.UnitReportFormat = "junit"
-		}
+		cfg.Commands.UnitReportFormat = defaultUnitReportFormat(cfg.Stack)
 	}
 	if cfg.Contracts.EventsCompatibilityMode == "" {
 		cfg.Contracts.EventsCompatibilityMode = "backward"
 	}
-	if cfg.Mutation.MinEfficacyPercent == 0 && !hasNestedKey("mutation", "min_efficacy_percent") {
+	if cfg.Mutation.MinEfficacyPercent == 0 && !hasRawNestedKey(rawMap, "mutation", "min_efficacy_percent") {
 		cfg.Mutation.MinEfficacyPercent = 80
 	}
-	if cfg.Mutation.MinMutantCoveragePercent == 0 && !hasNestedKey("mutation", "min_mutant_coverage_percent") {
+	if cfg.Mutation.MinMutantCoveragePercent == 0 && !hasRawNestedKey(rawMap, "mutation", "min_mutant_coverage_percent") {
 		cfg.Mutation.MinMutantCoveragePercent = 70
 	}
 	if cfg.Mutation.CampaignTimeoutSeconds == 0 {
@@ -432,6 +446,17 @@ func applyDefaults(cfg *RepoConfig, raw ...map[string]any) {
 	}
 	if cfg.DAST.StartupTimeoutSeconds == 0 {
 		cfg.DAST.StartupTimeoutSeconds = 60
+	}
+}
+
+func defaultUnitReportFormat(stack string) string {
+	switch stack {
+	case "go":
+		return "go-json"
+	case "dotnet":
+		return "trx"
+	default:
+		return "junit"
 	}
 }
 

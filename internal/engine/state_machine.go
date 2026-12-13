@@ -72,46 +72,61 @@ func (e *Engine) Start(ctx context.Context, opts StartOptions) (*Response, error
 	if err != nil {
 		return nil, err
 	}
-
-	statusEntries, err := e.Git.StatusPorcelain(ctx)
+	allowedRepoGlobs := config.ResolveAllowedRepoGlobs(e.Loaded.ServiceRelDir, e.Loaded.Config.AllowedPaths, opts.AllowPaths)
+	dirtyManifest, baselineTests, err := e.prepareBaseline(ctx, baseSHA, allowedRepoGlobs, opts)
 	if err != nil {
 		return nil, err
 	}
-	allowedRepoGlobs := config.ResolveAllowedRepoGlobs(e.Loaded.ServiceRelDir, e.Loaded.Config.AllowedPaths, opts.AllowPaths)
+	return e.createInitialRun(ctx, baseSHA, dirtyManifest, baselineTests, allowedRepoGlobs, opts)
+}
 
-	if len(statusEntries) > 0 && !opts.AllowDirtyBaseline {
-		return nil, errors.New("DIRTY_BASELINE: working tree has uncommitted changes (commit/stash or pass --allow-dirty-baseline)")
+func (e *Engine) prepareBaseline(ctx context.Context, baseSHA string, allowedRepoGlobs []string, opts StartOptions) (string, int, error) {
+	statusEntries, err := e.Git.StatusPorcelain(ctx)
+	if err != nil {
+		return "", 0, err
 	}
-
+	if len(statusEntries) > 0 && !opts.AllowDirtyBaseline {
+		return "", 0, errors.New("DIRTY_BASELINE: working tree has uncommitted changes (commit/stash or pass --allow-dirty-baseline)")
+	}
 	var dirtyManifest string
-	if len(statusEntries) > 0 && opts.AllowDirtyBaseline {
-		m, err := state.BuildSourceManifest(
-			ctx, e.Git, e.Loaded.ServiceRelDir, baseSHA,
-			allowedRepoGlobs, e.Loaded.Config.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-		)
-		if err != nil {
-			return nil, err
+	if len(statusEntries) > 0 {
+		m, merr := state.BuildSourceManifest(ctx, state.ManifestReq{
+			Git: e.Git, ServiceRelDir: e.Loaded.ServiceRelDir, BaseSHA: baseSHA,
+			AllowedRepoGlobs: allowedRepoGlobs, ProtectedPaths: e.Loaded.Config.ProtectedPaths,
+			ExcludedBuildDirs: e.Loaded.Config.Manifest.ExcludedBuildDirs,
+		})
+		if merr != nil {
+			return "", 0, merr
 		}
 		dirtyManifest = m.CanonicalHash
 	}
+	baselineTests, err := e.measureBaselineTests(ctx, opts.BaselineUnitTests)
+	if err != nil {
+		return "", 0, err
+	}
+	return dirtyManifest, baselineTests, nil
+}
 
-	baselineTests := opts.BaselineUnitTests
+func (e *Engine) measureBaselineTests(ctx context.Context, provided int) (int, error) {
+	baselineTests := provided
 	if baselineTests <= 0 && e.Hooks.RunFastStackGates != nil {
-		runIDTmp := newRunID()
-		tmpStore, err := state.OpenRunStore(e.Git.RepoRoot, runIDTmp)
+		tmpStore, err := state.OpenRunStore(e.Git.RepoRoot, newRunID())
 		if err == nil {
 			defer os.RemoveAll(tmpStore.RunDir)
 			n, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, tmpStore.ReportsDir(), &e.Loaded.Config)
 			if gerr != nil {
-				return nil, fmt.Errorf("BASE_BRANCH_BROKEN: %w", gerr)
+				return 0, fmt.Errorf("BASE_BRANCH_BROKEN: %w", gerr)
 			}
 			baselineTests = n
 		}
 	}
 	if baselineTests <= 0 {
-		return nil, errors.New("BASELINE_PARSE_ZERO: baseline unit test count must be > 0")
+		return 0, errors.New("BASELINE_PARSE_ZERO: baseline unit test count must be > 0")
 	}
+	return baselineTests, nil
+}
 
+func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest string, baselineTests int, allowedRepoGlobs []string, opts StartOptions) (*Response, error) {
 	runID := newRunID()
 	store, err := state.OpenRunStore(e.Git.RepoRoot, runID)
 	if err != nil {
@@ -129,7 +144,6 @@ func (e *Engine) Start(ctx context.Context, opts StartOptions) (*Response, error
 		reqTier = opts.RequestedTier
 	}
 	effectiveTier := classifier.EffectiveTier(provTier, 0, reqTier, 0)
-
 	protDigest, err := state.BuildProtectedInputsManifest(e.Git.RepoRoot, e.Loaded.ServiceRelDir, e.Loaded.Config.ProtectedPaths)
 	if err != nil {
 		return nil, err
@@ -138,52 +152,26 @@ func (e *Engine) Start(ctx context.Context, opts StartOptions) (*Response, error
 	if err != nil {
 		return nil, err
 	}
-
 	initState := map[string]any{
-		"schema_version":            1,
-		"run_id":                    runID,
-		"repo_id":                   store.RepoID,
-		"base_sha":                  baseSHA,
-		"service_rel_dir":           e.Loaded.ServiceRelDir,
-		"slug":                      sanitizeSlug(opts.Slug),
-		"status":                    "RUNNING",
-		"tier":                      effectiveTier,
-		"requested_tier":            reqTier,
-		"detected_tier":             provTier,
-		"configured_tier":           0,
-		"ai_tier":                   0,
-		"architect":                 "PENDING",
-		"verify_fast":               "PENDING",
-		"verify_full":               "PENDING",
-		"audit":                     "PENDING",
-		"qa_edits_allowed":          false,
-		"needs_qa_rerun":            false,
-		"allow_policy_change":       opts.AllowPolicyChange,
-		"allow_dirty_baseline":      opts.AllowDirtyBaseline,
-		"baseline_unit_tests":       baselineTests,
-		"allowed_paths":             allowedRepoGlobs,
-		"protected_paths":           e.Loaded.Config.ProtectedPaths,
-		"policy_manifest_digest":    policyDigest,
-		"protected_inputs_manifest": protDigest,
-		"dirty_baseline_manifest":   dirtyManifest,
-		"gate_results":              map[string]string{},
-		"quality_metrics":           map[string]any{},
+		"schema_version": 1, "run_id": runID, "repo_id": store.RepoID, "base_sha": baseSHA,
+		"service_rel_dir": e.Loaded.ServiceRelDir, "slug": sanitizeSlug(opts.Slug),
+		"status": "RUNNING", "tier": effectiveTier, "requested_tier": reqTier,
+		"detected_tier": provTier, "configured_tier": 0, "ai_tier": 0,
+		"architect": "PENDING", "verify_fast": "PENDING", "verify_full": "PENDING", "audit": "PENDING",
+		"qa_edits_allowed": false, "needs_qa_rerun": false,
+		"allow_policy_change": opts.AllowPolicyChange, "allow_dirty_baseline": opts.AllowDirtyBaseline,
+		"baseline_unit_tests": baselineTests, "allowed_paths": allowedRepoGlobs,
+		"protected_paths": e.Loaded.Config.ProtectedPaths, "policy_manifest_digest": policyDigest,
+		"protected_inputs_manifest": protDigest, "dirty_baseline_manifest": dirtyManifest,
+		"gate_results": map[string]string{}, "quality_metrics": map[string]any{},
 	}
 	st, err := store.AppendEvent("RUN_STARTED", initState)
 	if err != nil {
 		return nil, err
 	}
-
 	return &Response{
-		OK:          true,
-		RunID:       st.RunID,
-		RunDir:      store.RunDir,
-		Stage:       "start",
-		Status:      "READY",
-		Tier:        st.Tier,
-		Attempt:     1,
-		MaxAttempts: 1,
-		NextStep:    "steps/01-architect.md",
+		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "start",
+		Status: "READY", Tier: st.Tier, Attempt: 1, MaxAttempts: 1, NextStep: "steps/01-architect.md",
 	}, nil
 }
 
@@ -206,83 +194,68 @@ func (e *Engine) CheckArchitect(ctx context.Context, runID string) (*Response, e
 	if curManifest.CanonicalHash != expectedHash {
 		return nil, CheckReadOnlyStage("architect", curManifest.CanonicalHash, expectedHash, curManifest.Entries)
 	}
-
 	raw, err := store.ReadRunFile("impact-map.json")
 	if err != nil {
 		return nil, fmt.Errorf("read impact-map.json: %w", err)
 	}
-	if err := config.ValidateJSON("impact-map.schema.json", raw); err != nil {
-		retries := st.SchemaRetries + 1
-		patch := map[string]any{"schema_retries": retries}
-		status := "FAIL"
-		if retries >= 3 {
-			patch["status"] = "ESCALATED"
-			patch["escalation_reason"] = "MAX_SCHEMA_RETRIES_EXCEEDED"
-			status = "ESCALATED"
-		}
-		st, _ = store.AppendEvent("STATE_PATCH", patch)
-		return &Response{
-			OK:              false,
-			RunID:           st.RunID,
-			RunDir:          store.RunDir,
-			Stage:           "check-architect",
-			Status:          status,
-			Reason:          "SCHEMA_VALIDATION_FAILED",
-			Tier:            st.Tier,
-			Attempt:         retries,
-			MaxAttempts:     3,
-			NextStep:        "steps/01-architect.md",
-			DistilledErrors: []string{err.Error()},
-		}, nil
+	if verr := config.ValidateJSON("impact-map.schema.json", raw); verr != nil {
+		return e.recordSchemaRetry(store, st, "check-architect", "steps/01-architect.md", verr)
 	}
+	return e.finalizeArchitectSuccess(store, st, raw)
+}
 
+func (e *Engine) recordSchemaRetry(store *state.Store, st *state.RunState, stage, nextStep string, verr error) (*Response, error) {
+	retries := st.SchemaRetries + 1
+	patch := map[string]any{"schema_retries": retries}
+	status := "FAIL"
+	if retries >= 3 {
+		patch["status"] = "ESCALATED"
+		patch["escalation_reason"] = "MAX_SCHEMA_RETRIES_EXCEEDED"
+		status = "ESCALATED"
+	}
+	updated, perr := store.AppendEvent("STATE_PATCH", patch)
+	if perr != nil {
+		return nil, perr
+	}
+	return &Response{
+		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: stage,
+		Status: status, Reason: "SCHEMA_VALIDATION_FAILED", Tier: updated.Tier,
+		Attempt: retries, MaxAttempts: 3, NextStep: nextStep, DistilledErrors: []string{verr.Error()},
+	}, nil
+}
+
+func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState, raw []byte) (*Response, error) {
 	var im struct {
 		ProposedTier        int      `json:"proposed_tier"`
 		TargetFiles         []string `json:"target_files"`
 		BlockingAmbiguities []any    `json:"blocking_ambiguities"`
 		RequiresADRSignoff  bool     `json:"requires_adr_signoff"`
 	}
-	_ = json.Unmarshal(raw, &im)
-
-	aiTier := classifier.ClassifyTargetPaths(st.ServiceRelDir, im.TargetFiles, im.ProposedTier, &e.Loaded.Config)
-	if aiTier > st.AITier {
+	if err := json.Unmarshal(raw, &im); err != nil {
+		return nil, err
+	}
+	if aiTier := classifier.ClassifyTargetPaths(st.ServiceRelDir, im.TargetFiles, im.ProposedTier, &e.Loaded.Config); aiTier > st.AITier {
 		st.AITier = aiTier
 	}
 	newTier := classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier)
-
-	archState := "GREEN"
-	respStatus := "READY"
-	nextStep := "steps/02-developer.md"
-	pendingFile := ""
+	archState, respStatus, nextStep, pendingFile := "GREEN", "READY", "steps/02-developer.md", ""
+	runStatus := "RUNNING"
 	if len(im.BlockingAmbiguities) > 0 || (newTier == 2 && im.RequiresADRSignoff) {
-		archState = "NEEDS_CLARIFICATION"
-		respStatus = "NEEDS_CLARIFICATION"
-		nextStep = "stage-1.5-clarify"
+		archState, respStatus, nextStep = "NEEDS_CLARIFICATION", "NEEDS_CLARIFICATION", "stage-1.5-clarify"
 		pendingFile = filepath.Join(store.RunDir, "impact-map.json")
+		runStatus = "NEEDS_CLARIFICATION"
 	}
-
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-		"architect":      archState,
-		"ai_tier":        st.AITier,
-		"tier":           newTier,
-		"schema_retries": 0,
-		"status":         map[bool]string{true: "NEEDS_CLARIFICATION", false: "RUNNING"}[archState == "NEEDS_CLARIFICATION"],
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"architect": archState, "ai_tier": st.AITier, "tier": newTier,
+		"schema_retries": 0, "status": runStatus,
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	return &Response{
-		OK:               true,
-		RunID:            st.RunID,
-		RunDir:           store.RunDir,
-		Stage:            "check-architect",
-		Status:           respStatus,
-		Tier:             st.Tier,
-		Attempt:          1,
-		MaxAttempts:      3,
-		NextStep:         nextStep,
-		PendingInputFile: pendingFile,
+		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-architect",
+		Status: respStatus, Tier: st.Tier, Attempt: 1, MaxAttempts: 3,
+		NextStep: nextStep, PendingInputFile: pendingFile,
 	}, nil
 }
 
@@ -318,7 +291,10 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 	}
 	_ = json.Unmarshal(ansRaw, &ans)
 	im["resolved_answers"] = ans.Answers
-	mergedIM, _ := json.MarshalIndent(im, "", "  ")
+	mergedIM, err := json.MarshalIndent(im, "", "  ")
+	if err != nil {
+		return nil, err
+	}
 	if err := config.ValidateJSON("impact-map.schema.json", mergedIM); err != nil {
 		return nil, err
 	}
@@ -381,183 +357,164 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (*Response, error
 		return nil, err
 	}
 	defer unlock()
-
 	if err := assertArchitectReady(st); err != nil {
 		return nil, err
 	}
-
-	mStart, err := gates.VerifyManifestInvariance(
-		ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-		st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-		"", st.ProtectedInputsManifest,
-	)
+	mStart, err := e.checkInvariance(ctx, st, "")
 	if err != nil {
 		return nil, err
 	}
-
-	// Update binding tier monotonically from real diff.
-	detectedTier, err := classifier.ClassifyDiff(ctx, e.Git, st.BaseSHA, st.ServiceRelDir, mStart.Entries, &e.Loaded.Config)
+	newTier, err := e.updateDetectedTier(ctx, st, mStart.Entries)
 	if err != nil {
 		return nil, err
+	}
+	if resp, err := e.runFastSecurityChecks(ctx, store, st, mStart, newTier); err != nil || resp != nil {
+		return resp, err
+	}
+	if resp, err := e.checkLockfileGate(ctx, store, st, mStart, newTier); err != nil || resp != nil {
+		return resp, err
+	}
+	if resp, err := e.runFastStackAndFloor(ctx, store, st, mStart, newTier); err != nil || resp != nil {
+		return resp, err
+	}
+	mEnd, err := e.checkInvariance(ctx, st, mStart.CanonicalHash)
+	if err != nil {
+		return nil, err
+	}
+	return e.finalizeVerifyFastPass(store, st, mEnd, newTier)
+}
+
+func (e *Engine) checkInvariance(ctx context.Context, st *state.RunState, expectedManifest string) (*state.ManifestResult, error) {
+	return gates.VerifyManifestInvariance(ctx, gates.InvarianceReq{
+		Git:                     e.Git,
+		ServiceRelDir:           st.ServiceRelDir,
+		BaseSHA:                 st.BaseSHA,
+		AllowedRepoGlobs:        st.AllowedPaths,
+		ProtectedPaths:          st.ProtectedPaths,
+		ExcludedBuildDirs:       e.Loaded.Config.Manifest.ExcludedBuildDirs,
+		ExpectedManifest:        expectedManifest,
+		ExpectedProtectedDigest: st.ProtectedInputsManifest,
+	})
+}
+
+func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, entries []state.ChangedEntry) (int, error) {
+	detectedTier, err := classifier.ClassifyDiff(ctx, e.Git, st.BaseSHA, st.ServiceRelDir, entries, &e.Loaded.Config)
+	if err != nil {
+		return 0, err
 	}
 	if detectedTier > st.DetectedTier {
 		st.DetectedTier = detectedTier
 	}
-	newTier := classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier)
+	return classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier), nil
+}
 
-	// Gate 1: Two-Pass Anti-Cheat.
+func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mStart.Entries, st.AllowPolicyChange); err != nil {
-		return e.handleVerifyFastFailure(store, st, newTier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", []string{err.Error()})
+		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", []string{err.Error()})
 	}
 	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mStart.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
-		return e.handleVerifyFastFailure(store, st, newTier, mStart.CanonicalHash, "SUPPRESSION_TOKEN_DETECTED", []string{err.Error()})
+		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "SUPPRESSION_TOKEN_DETECTED", []string{err.Error()})
 	}
-
-	// Assert manifest unchanged after Anti-Cheat.
-	if _, err := gates.VerifyManifestInvariance(
-		ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-		st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-		mStart.CanonicalHash, st.ProtectedInputsManifest,
-	); err != nil {
+	if _, err := e.checkInvariance(ctx, st, mStart.CanonicalHash); err != nil {
 		return nil, err
 	}
-
-	// Gate 2: Scoped gitleaks dir --no-git.
-	if e.Hooks.RunSecretScan != nil {
-		if err := e.Hooks.RunSecretScan(ctx, store.TempGitleaksDir()); err != nil {
-			return e.handleVerifyFastFailure(store, st, newTier, mStart.CanonicalHash, "SECRET_DETECTED", DistillLogs(err.Error(), nil))
-		}
-	} else if len(mStart.Entries) > 0 {
-		if err := gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.GateImage, e.CIMode, mStart.Entries); err != nil {
-			var mErr *gates.MissingToolError
-			if errors.As(err, &mErr) {
-				return nil, err
-			}
-			return e.handleVerifyFastFailure(store, st, newTier, mStart.CanonicalHash, "SECRET_DETECTED", DistillLogs(err.Error(), nil))
-		}
-	}
-
-	// Gate 3: Immediate Lockfile Digest Check.
-	lockDigest, changed, err := gates.ComputeLockfileDigest(e.Git.RepoRoot, st.ServiceRelDir, mStart.Entries, e.Loaded.Config.RiskTriggers.Lockfiles)
-	if err != nil {
-		return nil, err
-	}
-	if changed && lockDigest != st.ApprovedLockfileDigest {
-		var depNotes []string
-		if e.Hooks.RunDependencyScan != nil {
-			if summary, derr := e.Hooks.RunDependencyScan(ctx, mStart.Entries); derr != nil {
-				depNotes = append(depNotes, derr.Error())
-			} else if summary != "" {
-				depNotes = append(depNotes, summary)
-			}
-		}
-		st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-			"status": "NEEDS_DEPENDENCY_APPROVAL",
-			"tier":   newTier,
-		})
-		if err != nil {
+	if err := e.runScopedSecretCheck(ctx, store, mStart.Entries); err != nil {
+		var mErr *gates.MissingToolError
+		if errors.As(err, &mErr) {
 			return nil, err
 		}
-		return &Response{
-			OK:              false,
-			RunID:           st.RunID,
-			RunDir:          store.RunDir,
-			Stage:           "verify-fast",
-			Status:          "NEEDS_DEPENDENCY_APPROVAL",
-			Reason:          "LOCKFILE_CHANGED",
-			Tier:            newTier,
-			Attempt:         st.FastGateAttempts,
-			MaxAttempts:     3,
-			NextStep:        "rtam approve-deps --run-id " + st.RunID,
-			TreeHash:        mStart.CanonicalHash,
-			LockfileDigest:  lockDigest,
-			DistilledErrors: depNotes,
-		}, nil
+		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "SECRET_DETECTED", DistillLogs(err.Error(), nil))
 	}
+	return nil, nil
+}
 
-	// Gate 4: Stack fast gates (with RTAM_REPORTS_DIR exported).
-	if e.Hooks.RunFastStackGates != nil {
-		executedTests, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
-		if gerr != nil {
-			// Still verify manifest wasn't mutated mid-gate before returning failure.
-			if _, invErr := gates.VerifyManifestInvariance(
-				ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-				st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-				mStart.CanonicalHash, st.ProtectedInputsManifest,
-			); invErr != nil {
-				return nil, invErr
-			}
-			return e.handleVerifyFastFailure(store, st, newTier, mStart.CanonicalHash, "FAST_GATE_FAILED", DistillLogs(gerr.Error(), nil))
-		}
-		if executedTests > 0 && executedTests < st.BaselineUnitTests {
-			return e.handleVerifyFastFailure(store, st, newTier, mStart.CanonicalHash, "TEST_COUNT_FLOOR_VIOLATED", []string{
-				fmt.Sprintf("executed unit tests (%d) dropped below Stage 0 baseline (%d)", executedTests, st.BaselineUnitTests),
-			})
+func (e *Engine) runScopedSecretCheck(ctx context.Context, store *state.Store, entries []state.ChangedEntry) error {
+	if e.Hooks.RunSecretScan != nil {
+		return e.Hooks.RunSecretScan(ctx, store.TempGitleaksDir())
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	return gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.GateImage, e.CIMode, entries)
+}
+
+func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
+	lockDigest, changed, err := gates.ComputeLockfileDigest(e.Git.RepoRoot, st.ServiceRelDir, mStart.Entries, e.Loaded.Config.RiskTriggers.Lockfiles)
+	if err != nil || !changed || lockDigest == st.ApprovedLockfileDigest {
+		return nil, err
+	}
+	var depNotes []string
+	if e.Hooks.RunDependencyScan != nil {
+		if summary, derr := e.Hooks.RunDependencyScan(ctx, mStart.Entries); derr != nil {
+			depNotes = append(depNotes, derr.Error())
+		} else if summary != "" {
+			depNotes = append(depNotes, summary)
 		}
 	}
-
-	// Final M_start == M_after invariance check before marking verify_fast GREEN.
-	mEnd, err := gates.VerifyManifestInvariance(
-		ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-		st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-		mStart.CanonicalHash, st.ProtectedInputsManifest,
-	)
+	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{"status": "NEEDS_DEPENDENCY_APPROVAL", "tier": tier})
 	if err != nil {
 		return nil, err
 	}
+	return &Response{
+		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-fast",
+		Status: "NEEDS_DEPENDENCY_APPROVAL", Reason: "LOCKFILE_CHANGED", Tier: tier,
+		Attempt: updated.FastGateAttempts, MaxAttempts: 3,
+		NextStep: "rtam approve-deps --run-id " + updated.RunID,
+		TreeHash: mStart.CanonicalHash, LockfileDigest: lockDigest, DistilledErrors: depNotes,
+	}, nil
+}
 
-	qaAllowed := false
-	nextStep := "rtam verify-full"
-	if newTier > 0 {
-		if st.ConvergenceRound == 0 {
-			qaAllowed = true
-			nextStep = "steps/03-qa.md"
-		} else {
-			qaAllowed = st.NeedsQARerun
-			if qaAllowed {
-				nextStep = "steps/03-qa.md"
-			}
-		}
+func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
+	if e.Hooks.RunFastStackGates == nil {
+		return nil, nil
 	}
+	executedTests, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
+	if gerr != nil {
+		if _, invErr := e.checkInvariance(ctx, st, mStart.CanonicalHash); invErr != nil {
+			return nil, invErr
+		}
+		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "FAST_GATE_FAILED", DistillLogs(gerr.Error(), nil))
+	}
+	if executedTests > 0 && executedTests < st.BaselineUnitTests {
+		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "TEST_COUNT_FLOOR_VIOLATED", []string{
+			fmt.Sprintf("executed unit tests (%d) dropped below Stage 0 baseline (%d)", executedTests, st.BaselineUnitTests),
+		})
+	}
+	return nil, nil
+}
 
+func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, mEnd *state.ManifestResult, newTier int) (*Response, error) {
+	qaAllowed, nextStep := resolveQARouting(newTier, st.ConvergenceRound, st.NeedsQARerun)
 	gateResults := copyMap(st.GateResults)
 	gateResults["anti_cheat"] = "PASS"
 	gateResults["gitleaks"] = "PASS"
 	gateResults["verify_fast"] = "PASS"
-
 	if err := SavePreQARecords(store, mEnd); err != nil {
 		return nil, err
 	}
-
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-		"verify_fast":      "GREEN",
-		"verify_full":      "STALE",
-		"audit":            "STALE",
-		"green_manifest":   "",
-		"detected_tier":    st.DetectedTier,
-		"tier":             newTier,
-		"pre_qa_manifest":  mEnd.CanonicalHash,
-		"qa_edits_allowed": qaAllowed,
-		"gate_results":     gateResults,
-		"status":           "RUNNING",
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"verify_fast": "GREEN", "verify_full": "STALE", "audit": "STALE", "green_manifest": "",
+		"detected_tier": st.DetectedTier, "tier": newTier, "pre_qa_manifest": mEnd.CanonicalHash,
+		"qa_edits_allowed": qaAllowed, "gate_results": gateResults, "status": "RUNNING",
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	return &Response{
-		OK:           true,
-		RunID:        st.RunID,
-		RunDir:       store.RunDir,
-		Stage:        "verify-fast",
-		Status:       "PASS",
-		Tier:         st.Tier,
-		Attempt:      st.FastGateAttempts + 1,
-		MaxAttempts:  3,
-		NeedsQARerun: st.NeedsQARerun,
-		NextStep:     nextStep,
-		TreeHash:     mEnd.CanonicalHash,
+		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-fast",
+		Status: "PASS", Tier: st.Tier, Attempt: st.FastGateAttempts + 1, MaxAttempts: 3,
+		NeedsQARerun: st.NeedsQARerun, NextStep: nextStep, TreeHash: mEnd.CanonicalHash,
 	}, nil
+}
+
+func resolveQARouting(tier, convergenceRound int, needsQARerun bool) (bool, string) {
+	if tier <= 0 {
+		return false, "rtam verify-full"
+	}
+	if convergenceRound == 0 || needsQARerun {
+		return true, "steps/03-qa.md"
+	}
+	return false, "rtam verify-full"
 }
 
 func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState, tier int, treeHash, code string, errs []string) (*Response, error) {
@@ -624,141 +581,137 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		return nil, err
 	}
 	defer unlock()
-
 	if err := assertArchitectReady(st); err != nil {
 		return nil, err
 	}
 	if st.VerifyFast != "GREEN" {
 		return nil, errors.New("FAST_GATE_STALE: verify-fast must be GREEN before running verify-full")
 	}
+	tier := effectiveVerifyFullTier(st, minTierOverride)
+	mQA, err := e.checkInvariance(ctx, st, "")
+	if err != nil {
+		return nil, err
+	}
+	if resp, err := e.verifyPostQAChanges(ctx, store, st, mQA, tier); err != nil || resp != nil {
+		return resp, err
+	}
+	gateResults, resp, err := e.runFullGateStep(ctx, store, st, mQA, tier)
+	if err != nil || resp != nil {
+		return resp, err
+	}
+	mEnd, err := e.checkInvariance(ctx, st, mQA.CanonicalHash)
+	if err != nil {
+		return nil, err
+	}
+	return e.finalizeVerifyFullPass(store, st, mEnd, tier, gateResults)
+}
 
+func effectiveVerifyFullTier(st *state.RunState, minTierOverride *int) int {
 	tier := st.Tier
 	if minTierOverride != nil && *minTierOverride > tier {
 		tier = classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, *minTierOverride, st.AITier)
 	}
+	return tier
+}
 
-	mQA, err := gates.VerifyManifestInvariance(
-		ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-		st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-		"", st.ProtectedInputsManifest,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	// Step 1: Ownership check against pre_qa_manifest using explicit qa_edits_allowed flag.
+func (e *Engine) verifyPostQAChanges(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
 	if !st.QAEditsAllowed {
 		if mQA.CanonicalHash != st.PreQAManifest {
-			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "ownership", "UNAUTHORIZED_EDIT", nil, []string{
-				fmt.Sprintf("UNAUTHORIZED_EDIT: repository changed after verify-fast while qa_edits_allowed=false (want %s, got %s)", st.PreQAManifest, mQA.CanonicalHash),
+			return e.handleVerifyFullFailure(store, st, fullFailInfo{
+				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "ownership", Kind: "UNAUTHORIZED_EDIT",
+				Errs: []string{fmt.Sprintf("UNAUTHORIZED_EDIT: repository changed after verify-fast while qa_edits_allowed=false (want %s, got %s)", st.PreQAManifest, mQA.CanonicalHash)},
 			})
 		}
-	} else if mQA.CanonicalHash != st.PreQAManifest {
-		// Compare against a reconstructed preQA manifest using base entries? We stored only pre_qa_manifest hash unless we check paths;
-		// verify every changed path vs baseSHA outside preQA if we saved preQA records, or check non-test paths in delta.
-		preRecords, err := e.loadPreQARecords(store)
-		if err != nil || preRecords == nil {
-			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "ownership", "OWNERSHIP_VIOLATION", mQA.VerifiedFiles, []string{
-				"OWNERSHIP_VIOLATION: pre-qa manifest records missing or unreadable while qa_edits_allowed=true",
-			})
-		}
-		viol, oerr := CheckQAOwnership(st.ServiceRelDir, preRecords, mQA, e.Loaded.Config.TestPaths)
-		if oerr != nil {
-			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "ownership", "OWNERSHIP_VIOLATION", viol, []string{oerr.Error()})
-		}
+		return nil, nil
+	}
+	if mQA.CanonicalHash == st.PreQAManifest {
+		return nil, nil
+	}
+	preRecords, err := e.loadPreQARecords(store)
+	if err != nil || preRecords == nil {
+		return e.handleVerifyFullFailure(store, st, fullFailInfo{
+			Tier: tier, TreeHash: mQA.CanonicalHash, Step: "ownership", Kind: "OWNERSHIP_VIOLATION",
+			Offending: mQA.VerifiedFiles, Errs: []string{"OWNERSHIP_VIOLATION: pre-qa manifest records missing or unreadable while qa_edits_allowed=true"},
+		})
+	}
+	if viol, oerr := CheckQAOwnership(st.ServiceRelDir, preRecords, mQA, e.Loaded.Config.TestPaths); oerr != nil {
+		return e.handleVerifyFullFailure(store, st, fullFailInfo{
+			Tier: tier, TreeHash: mQA.CanonicalHash, Step: "ownership", Kind: "OWNERSHIP_VIOLATION",
+			Offending: viol, Errs: []string{oerr.Error()},
+		})
+	}
+	return e.reverifyPostQAFastGates(ctx, store, st, mQA, tier)
+}
 
-		// Mandatory Post-QA Fast-Gate Re-Verification when M_qa != M_start.
-		if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mQA.Entries, st.AllowPolicyChange); err != nil {
-			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "anticheat", "POLICY_TAMPER_DETECTED", mQA.VerifiedFiles, []string{err.Error()})
+func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
+	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mQA.Entries, st.AllowPolicyChange); err != nil {
+		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "anticheat", Kind: "POLICY_TAMPER_DETECTED", Offending: mQA.VerifiedFiles, Errs: []string{err.Error()}})
+	}
+	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mQA.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
+		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "anticheat", Kind: "SUPPRESSION_TOKEN_DETECTED", Offending: mQA.VerifiedFiles, Errs: []string{err.Error()}})
+	}
+	if err := e.runScopedSecretCheck(ctx, store, mQA.Entries); err != nil {
+		var mErr *gates.MissingToolError
+		if errors.As(err, &mErr) {
+			return nil, err
 		}
-		if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mQA.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
-			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "anticheat", "SUPPRESSION_TOKEN_DETECTED", mQA.VerifiedFiles, []string{err.Error()})
+		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_secret_or_lint", Kind: "SECRET_DETECTED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(err.Error(), nil)})
+	}
+	if e.Hooks.RunFastStackGates != nil {
+		executedTests, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
+		if gerr != nil {
+			return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_compile_or_fixture", Kind: "POST_QA_FAST_GATE_FAILED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(gerr.Error(), nil)})
 		}
-		if e.Hooks.RunSecretScan != nil {
-			if err := e.Hooks.RunSecretScan(ctx, store.TempGitleaksDir()); err != nil {
-				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "qa_secret_or_lint", "SECRET_DETECTED", mQA.VerifiedFiles, DistillLogs(err.Error(), nil))
-			}
-		} else if len(mQA.Entries) > 0 {
-			if err := gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.GateImage, e.CIMode, mQA.Entries); err != nil {
-				var mErr *gates.MissingToolError
-				if errors.As(err, &mErr) {
-					return nil, err
-				}
-				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "qa_secret_or_lint", "SECRET_DETECTED", mQA.VerifiedFiles, DistillLogs(err.Error(), nil))
-			}
-		}
-		if e.Hooks.RunFastStackGates != nil {
-			executedTests, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
-			if gerr != nil {
-				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "qa_compile_or_fixture", "POST_QA_FAST_GATE_FAILED", mQA.VerifiedFiles, DistillLogs(gerr.Error(), nil))
-			}
-			if executedTests > 0 && executedTests < st.BaselineUnitTests {
-				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "qa_compile_or_fixture", "TEST_COUNT_FLOOR_VIOLATED", mQA.VerifiedFiles, []string{
-					fmt.Sprintf("post-QA executed unit tests (%d) dropped below baseline (%d)", executedTests, st.BaselineUnitTests),
-				})
-			}
+		if executedTests > 0 && executedTests < st.BaselineUnitTests {
+			return e.handleVerifyFullFailure(store, st, fullFailInfo{
+				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_compile_or_fixture", Kind: "TEST_COUNT_FLOOR_VIOLATED",
+				Offending: mQA.VerifiedFiles, Errs: []string{fmt.Sprintf("post-QA executed unit tests (%d) dropped below baseline (%d)", executedTests, st.BaselineUnitTests)},
+			})
 		}
 	}
+	return nil, nil
+}
 
-	// Step 2+: Full gates (SCA, Contracts, ArchFitness, Mutation, Integration, DAST).
+func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
 	gateResults := copyMap(st.GateResults)
 	if e.Hooks.RunFullStackGates != nil {
 		fullRes, ferr := e.Hooks.RunFullStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
 		if ferr != nil {
-			if _, invErr := gates.VerifyManifestInvariance(
-				ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-				st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-				mQA.CanonicalHash, st.ProtectedInputsManifest,
-			); invErr != nil {
-				return nil, invErr
+			if _, invErr := e.checkInvariance(ctx, st, mQA.CanonicalHash); invErr != nil {
+				return nil, nil, invErr
 			}
-			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "runtime_assertion", "FULL_GATE_FAILED", nil, DistillLogs(ferr.Error(), nil))
+			resp, rerr := e.handleVerifyFullFailure(store, st, fullFailInfo{
+				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "runtime_assertion", Kind: "FULL_GATE_FAILED",
+				Errs: DistillLogs(ferr.Error(), nil),
+			})
+			return nil, resp, rerr
 		}
 		for k, v := range fullRes {
 			gateResults[k] = v
 		}
-	} else {
-		// Record explicit SKIPPED / NOT_APPLICABLE statuses (never PASS for unrun optional gates).
-		if tier == 0 {
-			gateResults["integration"] = "SKIPPED"
-			gateResults["dast"] = "SKIPPED"
-		} else {
-			if hasHTTPSurface(e.Loaded.Config.Service.ExposedSurfaces) {
-				if tier == 1 && !e.CIMode {
-					gateResults["dast"] = "SKIPPED"
-				}
-			} else {
-				gateResults["dast"] = "NOT_APPLICABLE"
-			}
-		}
+		return gateResults, nil, nil
 	}
-
-	// Final M_qa == M_after invariance check before sealing green_manifest.
-	mEnd, err := gates.VerifyManifestInvariance(
-		ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-		st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-		mQA.CanonicalHash, st.ProtectedInputsManifest,
-	)
-	if err != nil {
-		return nil, err
+	if tier == 0 {
+		gateResults["integration"] = "SKIPPED"
+		gateResults["dast"] = "SKIPPED"
+	} else if !hasHTTPSurface(e.Loaded.Config.Service.ExposedSurfaces) {
+		gateResults["dast"] = "NOT_APPLICABLE"
+	} else if tier == 1 && !e.CIMode {
+		gateResults["dast"] = "SKIPPED"
 	}
+	return gateResults, nil, nil
+}
 
+func (e *Engine) finalizeVerifyFullPass(store *state.Store, st *state.RunState, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
 	gateResults["verify_full"] = "PASS"
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-		"verify_full":         "GREEN",
-		"qa_edits_allowed":    false,
-		"stage5_full_repairs": 0,
-		"green_manifest":      mEnd.CanonicalHash,
-		"candidate_manifest":  mEnd.CanonicalHash,
-		"verified_files":      mEnd.VerifiedFiles,
-		"tier":                tier,
-		"gate_results":        gateResults,
-		"status":              "RUNNING",
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"verify_full": "GREEN", "qa_edits_allowed": false, "stage5_full_repairs": 0,
+		"green_manifest": mEnd.CanonicalHash, "candidate_manifest": mEnd.CanonicalHash,
+		"verified_files": mEnd.VerifiedFiles, "tier": tier, "gate_results": gateResults, "status": "RUNNING",
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	nextStep := "steps/04-spec-audit.md"
 	if tier > 0 {
 		nextStep = "steps/04-spec-audit.md + steps/05-security-audit.md"
@@ -768,148 +721,99 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		attempt, maxAttempts = st.Stage5FullRepairs+1, 1
 	}
 	return &Response{
-		OK:            true,
-		RunID:         st.RunID,
-		RunDir:        store.RunDir,
-		Stage:         "verify-full",
-		Status:        "PASS",
-		Tier:          st.Tier,
-		Attempt:       attempt,
-		MaxAttempts:   maxAttempts,
-		NextStep:      nextStep,
-		TreeHash:      mEnd.CanonicalHash,
-		VerifiedFiles: mEnd.VerifiedFiles,
+		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-full", Status: "PASS",
+		Tier: st.Tier, Attempt: attempt, MaxAttempts: maxAttempts, NextStep: nextStep,
+		TreeHash: mEnd.CanonicalHash, VerifiedFiles: mEnd.VerifiedFiles,
 	}, nil
 }
 
-func (e *Engine) handleVerifyFullFailure(
-	store *state.Store,
-	st *state.RunState,
-	tier int,
-	treeHash string,
-	step string,
-	failureKind string,
-	offendingFiles []string,
-	errs []string,
-) (*Response, error) {
-	decision := AttributeVerifyFullFailure(step, failureKind, offendingFiles, st.QAEditsAllowed, st.QARetries, st.ServiceRelDir, e.Loaded.Config.TestPaths)
+type fullFailInfo struct {
+	Tier      int
+	TreeHash  string
+	Step      string
+	Kind      string
+	Offending []string
+	Errs      []string
+}
+
+func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState, info fullFailInfo) (*Response, error) {
+	decision := AttributeVerifyFullFailure(AttributionReq{
+		Step: info.Step, FailureKind: info.Kind, OffendingFiles: info.Offending,
+		QAEditsAllowed: st.QAEditsAllowed, QARetries: st.QARetries,
+		ServiceRelDir: st.ServiceRelDir, TestPaths: e.Loaded.Config.TestPaths,
+	})
 	if decision.Abort {
-		st, err := store.AppendEvent("STATE_PATCH", map[string]any{
-			"verify_full":       "FAILED",
-			"status":            "ESCALATED",
-			"escalation_reason": decision.Reason,
+		updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+			"verify_full": "FAILED", "status": "ESCALATED", "escalation_reason": decision.Reason,
 		})
 		if err != nil {
 			return nil, err
 		}
 		return &Response{
-			OK:              false,
-			RunID:           st.RunID,
-			RunDir:          store.RunDir,
-			Stage:           "verify-full",
-			Status:          "ESCALATED",
-			Reason:          failureKind,
-			Tier:            tier,
-			TreeHash:        treeHash,
-			DistilledErrors: errs,
+			OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
+			Status: "ESCALATED", Reason: info.Kind, Tier: info.Tier, TreeHash: info.TreeHash, DistilledErrors: info.Errs,
 		}, nil
 	}
-
-	// Budget checks: round 0 uses full_gate_attempts (max 3); Stage 5 uses stage5_full_repairs (max 1).
 	if st.ConvergenceRound == 0 {
-		attempts := st.FullGateAttempts + 1
-		if attempts >= 3 {
-			st, err := store.AppendEvent("STATE_PATCH", map[string]any{
-				"full_gate_attempts": attempts,
-				"verify_full":        "FAILED",
-				"status":             "ESCALATED",
-				"escalation_reason":  "MAX_FULL_GATE_RETRIES_EXCEEDED",
-			})
-			if err != nil {
-				return nil, err
-			}
-			return &Response{
-				OK:              false,
-				RunID:           st.RunID,
-				RunDir:          store.RunDir,
-				Stage:           "verify-full",
-				Status:          "ESCALATED",
-				Reason:          "MAX_FULL_GATE_RETRIES_EXCEEDED",
-				Tier:            tier,
-				Attempt:         attempts,
-				MaxAttempts:     3,
-				TreeHash:        treeHash,
-				DistilledErrors: errs,
-			}, nil
-		}
+		return e.recordRound0FullFailure(store, st, decision, info)
+	}
+	return e.recordStage5FullFailure(store, st, decision, info)
+}
 
-		patch := map[string]any{
-			"full_gate_attempts": attempts,
-			"verify_full":        "FAILED",
-		}
-		if decision.Target == RouteQA {
-			patch["qa_edits_allowed"] = true
-			patch["qa_retries"] = st.QARetries + 1
-		} else {
-			patch["verify_fast"] = "STALE"
-			patch["qa_edits_allowed"] = false
-			patch["fast_gate_attempts"] = 0
-		}
-		st, err := store.AppendEvent("STATE_PATCH", patch)
+func (e *Engine) recordRound0FullFailure(store *state.Store, st *state.RunState, decision RouteDecision, info fullFailInfo) (*Response, error) {
+	attempts := st.FullGateAttempts + 1
+	if attempts >= 3 {
+		updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+			"full_gate_attempts": attempts, "verify_full": "FAILED",
+			"status": "ESCALATED", "escalation_reason": "MAX_FULL_GATE_RETRIES_EXCEEDED",
+		})
 		if err != nil {
 			return nil, err
 		}
 		return &Response{
-			OK:              false,
-			RunID:           st.RunID,
-			RunDir:          store.RunDir,
-			Stage:           "verify-full",
-			Status:          "FAIL",
-			Reason:          decision.Reason,
-			Tier:            tier,
-			Attempt:         attempts,
-			MaxAttempts:     3,
-			NextStep:        string(decision.Target),
-			TreeHash:        treeHash,
-			DistilledErrors: errs,
+			OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
+			Status: "ESCALATED", Reason: "MAX_FULL_GATE_RETRIES_EXCEEDED", Tier: info.Tier,
+			Attempt: attempts, MaxAttempts: 3, TreeHash: info.TreeHash, DistilledErrors: info.Errs,
 		}, nil
 	}
-
-	// Stage 5 (convergence_round > 0): 1 local repair allowed; 2nd failure triggers Trigger A.
-	if st.Stage5FullRepairs >= 1 {
-		return e.triggerStage5Exhaustion(store, st, tier, treeHash, "stage-5 verify-full repair exhausted: "+decision.Reason, errs)
-	}
-
-	patch := map[string]any{
-		"stage5_full_repairs": st.Stage5FullRepairs + 1,
-		"verify_full":         "FAILED",
-	}
-	if decision.Target == RouteQA {
-		patch["qa_edits_allowed"] = true
-		patch["qa_retries"] = st.QARetries + 1
-	} else {
-		patch["verify_fast"] = "STALE"
-		patch["qa_edits_allowed"] = false
-		patch["fast_gate_attempts"] = 0
-	}
-	st, err := store.AppendEvent("STATE_PATCH", patch)
+	patch := buildFullFailPatch(st, decision, map[string]any{"full_gate_attempts": attempts, "verify_full": "FAILED"})
+	updated, err := store.AppendEvent("STATE_PATCH", patch)
 	if err != nil {
 		return nil, err
 	}
 	return &Response{
-		OK:              false,
-		RunID:           st.RunID,
-		RunDir:          store.RunDir,
-		Stage:           "verify-full",
-		Status:          "FAIL",
-		Reason:          decision.Reason,
-		Tier:            tier,
-		Attempt:         1,
-		MaxAttempts:     1,
-		NextStep:        string(decision.Target),
-		TreeHash:        treeHash,
-		DistilledErrors: errs,
+		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
+		Status: "FAIL", Reason: decision.Reason, Tier: info.Tier, Attempt: attempts, MaxAttempts: 3,
+		NextStep: string(decision.Target), TreeHash: info.TreeHash, DistilledErrors: info.Errs,
 	}, nil
+}
+
+func (e *Engine) recordStage5FullFailure(store *state.Store, st *state.RunState, decision RouteDecision, info fullFailInfo) (*Response, error) {
+	if st.Stage5FullRepairs >= 1 {
+		return e.triggerStage5Exhaustion(store, st, info.Tier, info.TreeHash, "stage-5 verify-full repair exhausted: "+decision.Reason, info.Errs)
+	}
+	patch := buildFullFailPatch(st, decision, map[string]any{"stage5_full_repairs": st.Stage5FullRepairs + 1, "verify_full": "FAILED"})
+	updated, err := store.AppendEvent("STATE_PATCH", patch)
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
+		Status: "FAIL", Reason: decision.Reason, Tier: info.Tier, Attempt: 1, MaxAttempts: 1,
+		NextStep: string(decision.Target), TreeHash: info.TreeHash, DistilledErrors: info.Errs,
+	}, nil
+}
+
+func buildFullFailPatch(st *state.RunState, decision RouteDecision, base map[string]any) map[string]any {
+	if decision.Target == RouteQA {
+		base["qa_edits_allowed"] = true
+		base["qa_retries"] = st.QARetries + 1
+	} else {
+		base["verify_fast"] = "STALE"
+		base["qa_edits_allowed"] = false
+		base["fast_gate_attempts"] = 0
+	}
+	return base
 }
 
 // CheckAudit executes Stage 4–5 validation, fingerprinting, Trigger B regression check, and verified_files emission.
@@ -919,14 +823,12 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 		return nil, err
 	}
 	defer unlock()
-
 	if err := assertArchitectReady(st); err != nil {
 		return nil, err
 	}
 	if st.VerifyFull != "GREEN" || st.GreenManifest == "" {
 		return nil, errors.New("FULL_GATE_STALE: verify-full must be GREEN before check-audit")
 	}
-
 	cur, err := e.buildCurrentManifest(ctx, st)
 	if err != nil {
 		return nil, err
@@ -934,180 +836,94 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 	if err := CheckReadOnlyStage("audit", cur.CanonicalHash, st.GreenManifest, cur.Entries); err != nil {
 		return nil, err
 	}
+	allFindings, schemaResp, err := e.loadAndValidateVerdicts(store, st)
+	if err != nil || schemaResp != nil {
+		return schemaResp, err
+	}
+	blockers, nits := SplitAndSortFindings(allFindings)
+	if len(blockers) == 0 {
+		return e.recordAuditGreen(store, st, cur, nits)
+	}
+	return e.handleAuditBlockers(store, st, cur, blockers, nits)
+}
 
-	var allFindings []state.FingerprintedFinding
+func (e *Engine) loadAndValidateVerdicts(store *state.Store, st *state.RunState) ([]state.FingerprintedFinding, *Response, error) {
 	verdictFiles := []string{"spec-verdict.json"}
 	if st.Tier > 0 {
 		verdictFiles = append(verdictFiles, "security-verdict.json")
 	}
+	var allFindings []state.FingerprintedFinding
 	for _, vf := range verdictFiles {
 		raw, rerr := store.ReadRunFile(vf)
 		if rerr != nil {
-			return nil, fmt.Errorf("read %s: %w", vf, rerr)
+			return nil, nil, fmt.Errorf("read %s: %w", vf, rerr)
 		}
 		if verr := config.ValidateJSON("verdict.schema.json", raw); verr != nil {
-			retries := st.SchemaRetries + 1
-			patch := map[string]any{"schema_retries": retries}
-			status := "FAIL"
-			if retries >= 3 {
-				patch["status"] = "ESCALATED"
-				patch["escalation_reason"] = "MAX_SCHEMA_RETRIES_EXCEEDED"
-				status = "ESCALATED"
-			}
-			st, _ = store.AppendEvent("STATE_PATCH", patch)
-			return &Response{
-				OK:              false,
-				RunID:           st.RunID,
-				RunDir:          store.RunDir,
-				Stage:           "check-audit",
-				Status:          status,
-				Reason:          "SCHEMA_VALIDATION_FAILED",
-				Tier:            st.Tier,
-				Attempt:         retries,
-				MaxAttempts:     3,
-				DistilledErrors: []string{verr.Error()},
-			}, nil
+			resp, err := e.recordSchemaRetry(store, st, "check-audit", "", verr)
+			return nil, resp, err
 		}
-		var doc struct {
-			Status   string                       `json:"status"`
-			Findings []state.FingerprintedFinding `json:"findings"`
-		}
-		_ = json.Unmarshal(raw, &doc)
-		if doc.Status != "APPROVED" {
-			hasBlocker := false
-			for _, f := range doc.Findings {
-				if f.Severity == "BLOCKER" {
-					hasBlocker = true
-					break
-				}
-			}
-			if !hasBlocker {
-				allFindings = append(allFindings, state.FingerprintedFinding{
-					Category:           "AUDIT_VERDICT",
-					Severity:           "BLOCKER",
-					File:               vf,
-					InvariantOrExploit: fmt.Sprintf("%s returned status %q with no BLOCKER findings", vf, doc.Status),
-				})
-			}
-		}
-		allFindings = append(allFindings, doc.Findings...)
-	}
-
-	blockers, nits := SplitAndSortFindings(allFindings)
-	if len(blockers) == 0 {
-		gateResults := copyMap(st.GateResults)
-		gateResults["audit"] = "PASS"
-		st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-			"audit":          "GREEN",
-			"schema_retries": 0,
-			"logged_nits":    nits,
-			"verified_files": cur.VerifiedFiles,
-			"gate_results":   gateResults,
-			"status":         "GREEN",
-		})
+		findings, err := parseVerdictFindings(vf, raw)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &Response{
-			OK:            true,
-			RunID:         st.RunID,
-			RunDir:        store.RunDir,
-			Stage:         "check-audit",
-			Status:        "PASS",
-			Tier:          st.Tier,
-			TreeHash:      st.GreenManifest,
-			VerifiedFiles: st.VerifiedFiles,
-			NITs:          nits,
-			NextStep:      "git add -- <verified_files> && git commit && rtam verify-commit",
-		}, nil
+		allFindings = append(allFindings, findings...)
 	}
+	return allFindings, nil, nil
+}
 
-	// Blockers found: immediately invalidate GREEN flags and clear green_manifest = "".
-	regressed := false
-	regReason := ""
+func parseVerdictFindings(vf string, raw []byte) ([]state.FingerprintedFinding, error) {
+	var doc struct {
+		Status   string                       `json:"status"`
+		Findings []state.FingerprintedFinding `json:"findings"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	findings := doc.Findings
+	if doc.Status != "APPROVED" && !hasBlockerSeverity(findings) {
+		findings = append(findings, state.FingerprintedFinding{
+			Category: "AUDIT_VERDICT", Severity: "BLOCKER", File: vf,
+			InvariantOrExploit: fmt.Sprintf("%s returned status %q with no BLOCKER findings", vf, doc.Status),
+		})
+	}
+	return findings, nil
+}
+
+func hasBlockerSeverity(findings []state.FingerprintedFinding) bool {
+	for _, f := range findings {
+		if f.Severity == "BLOCKER" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) recordAuditGreen(store *state.Store, st *state.RunState, cur *state.ManifestResult, nits []state.FingerprintedFinding) (*Response, error) {
+	gateResults := copyMap(st.GateResults)
+	gateResults["audit"] = "PASS"
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"audit": "GREEN", "schema_retries": 0, "logged_nits": nits,
+		"verified_files": cur.VerifiedFiles, "gate_results": gateResults, "status": "GREEN",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit", Status: "PASS",
+		Tier: st.Tier, TreeHash: st.GreenManifest, VerifiedFiles: st.VerifiedFiles,
+		NITs: nits, NextStep: "git add -- <verified_files> && git commit && rtam verify-commit",
+	}, nil
+}
+
+func (e *Engine) handleAuditBlockers(store *state.Store, st *state.RunState, cur *state.ManifestResult, blockers, nits []state.FingerprintedFinding) (*Response, error) {
 	if st.ConvergenceRound > 0 {
-		regressed, regReason = EvaluateAuditRegression(st.AcceptedFindings, blockers)
-	}
-
-	if regressed {
-		nextRound := st.ConvergenceRound + 1
-		needsQA := NeedsQARerun(blockers, cur.Entries)
-		status := "REGRESSION_ROLLED_BACK"
-		runStatus := "RUNNING"
-		reason := "AUDIT_REGRESSION"
-		if st.ConvergenceRound >= 3 {
-			status = "ESCALATED"
-			runStatus = "ESCALATED"
-			reason = "MAX_CONVERGENCE_ROUNDS_EXCEEDED"
+		if regressed, regReason := EvaluateAuditRegression(st.AcceptedFindings, blockers); regressed {
+			return e.recordAuditRegression(store, st, cur, blockers, nits, regReason)
 		}
-		snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
-		_ = store.AppendLedger(fmt.Sprintf("## Round %d — AUDIT_REGRESSION\n- Reason: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, regReason, snapPath))
-
-		st, err = store.AppendEvent("AUDIT_REGRESSION", map[string]any{
-			"reason": regReason,
-			"state_patch": map[string]any{
-				"verify_fast":         "STALE",
-				"verify_full":         "STALE",
-				"audit":               "FAILED",
-				"green_manifest":      "",
-				"convergence_round":   nextRound,
-				"fast_gate_attempts":  0,
-				"stage5_full_repairs": 0,
-				"qa_retries":          0,
-				"schema_retries":      0,
-				"needs_qa_rerun":      needsQA,
-				"status":              runStatus,
-				"escalation_reason":   map[bool]string{true: reason, false: ""}[runStatus == "ESCALATED"],
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
-		return &Response{
-			OK:              false,
-			RunID:           st.RunID,
-			RunDir:          store.RunDir,
-			Stage:           "check-audit",
-			Status:          status,
-			Reason:          reason,
-			Tier:            st.Tier,
-			Attempt:         st.ConvergenceRound,
-			MaxAttempts:     3,
-			NextStep:        "steps/02-developer.md",
-			Blockers:        blockers,
-			NITs:            nits,
-			DistilledErrors: []string{regReason + " (reference snapshot: " + snapPath + ")"},
-		}, nil
 	}
-
-	// Non-regressing blockers or initial Stage 4 failure.
 	if st.ConvergenceRound >= 3 {
-		st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-			"verify_fast":       "STALE",
-			"verify_full":       "STALE",
-			"audit":             "FAILED",
-			"green_manifest":    "",
-			"status":            "ESCALATED",
-			"escalation_reason": "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
-		})
-		if err != nil {
-			return nil, err
-		}
-		return &Response{
-			OK:          false,
-			RunID:       st.RunID,
-			RunDir:      store.RunDir,
-			Stage:       "check-audit",
-			Status:      "ESCALATED",
-			Reason:      "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
-			Tier:        st.Tier,
-			Attempt:     3,
-			MaxAttempts: 3,
-			Blockers:    blockers,
-			NITs:        nits,
-		}, nil
+		return e.recordAuditRoundExhausted(store, st, blockers, nits)
 	}
-
 	nextRound := st.ConvergenceRound + 1
 	needsQA := NeedsQARerun(blockers, cur.Entries)
 	snapPath, err := store.SaveSnapshot(nextRound, e.Git.RepoRoot, st.ServiceRelDir, cur.Entries, st.ProtectedPaths)
@@ -1115,40 +931,66 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 		return nil, err
 	}
 	_ = store.AppendLedger(fmt.Sprintf("## Round %d — Blockers (%d)\n- Checkpoint manifest: `%s`\n- Reference snapshot: `%s`\n", nextRound, len(blockers), st.CandidateManifest, snapPath))
-
 	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-		"verify_fast":                  "STALE",
-		"verify_full":                  "STALE",
-		"audit":                        "FAILED",
-		"green_manifest":               "",
-		"recovery_checkpoint_manifest": st.CandidateManifest,
-		"accepted_findings":            blockers,
-		"logged_nits":                  nits,
-		"convergence_round":            nextRound,
-		"fast_gate_attempts":           0,
-		"stage5_full_repairs":          0,
-		"qa_retries":                   0,
-		"schema_retries":               0,
-		"needs_qa_rerun":               needsQA,
-		"status":                       "RUNNING",
+		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
+		"recovery_checkpoint_manifest": st.CandidateManifest, "accepted_findings": blockers,
+		"logged_nits": nits, "convergence_round": nextRound, "fast_gate_attempts": 0,
+		"stage5_full_repairs": 0, "qa_retries": 0, "schema_retries": 0,
+		"needs_qa_rerun": needsQA, "status": "RUNNING",
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	return &Response{
-		OK:           false,
-		RunID:        st.RunID,
-		RunDir:       store.RunDir,
-		Stage:        "check-audit",
-		Status:       "CHANGES_REQUESTED",
-		Tier:         st.Tier,
-		Attempt:      nextRound,
-		MaxAttempts:  3,
-		NeedsQARerun: needsQA,
-		NextStep:     "steps/02-developer.md",
-		Blockers:     blockers,
-		NITs:         nits,
+		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
+		Status: "CHANGES_REQUESTED", Tier: st.Tier, Attempt: nextRound, MaxAttempts: 3,
+		NeedsQARerun: needsQA, NextStep: "steps/02-developer.md", Blockers: blockers, NITs: nits,
+	}, nil
+}
+
+func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, cur *state.ManifestResult, blockers, nits []state.FingerprintedFinding, regReason string) (*Response, error) {
+	nextRound := st.ConvergenceRound + 1
+	needsQA := NeedsQARerun(blockers, cur.Entries)
+	status, runStatus, reason := "REGRESSION_ROLLED_BACK", "RUNNING", "AUDIT_REGRESSION"
+	escReason := ""
+	if st.ConvergenceRound >= 3 {
+		status, runStatus, reason = "ESCALATED", "ESCALATED", "MAX_CONVERGENCE_ROUNDS_EXCEEDED"
+		escReason = reason
+	}
+	snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
+	_ = store.AppendLedger(fmt.Sprintf("## Round %d — AUDIT_REGRESSION\n- Reason: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, regReason, snapPath))
+	st, err := store.AppendEvent("AUDIT_REGRESSION", map[string]any{
+		"reason": regReason,
+		"state_patch": map[string]any{
+			"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
+			"convergence_round": nextRound, "fast_gate_attempts": 0, "stage5_full_repairs": 0,
+			"qa_retries": 0, "schema_retries": 0, "needs_qa_rerun": needsQA,
+			"status": runStatus, "escalation_reason": escReason,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
+		Status: status, Reason: reason, Tier: st.Tier, Attempt: st.ConvergenceRound, MaxAttempts: 3,
+		NextStep: "steps/02-developer.md", Blockers: blockers, NITs: nits,
+		DistilledErrors: []string{regReason + " (reference snapshot: " + snapPath + ")"},
+	}, nil
+}
+
+func (e *Engine) recordAuditRoundExhausted(store *state.Store, st *state.RunState, blockers, nits []state.FingerprintedFinding) (*Response, error) {
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
+		"status": "ESCALATED", "escalation_reason": "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
+		Status: "ESCALATED", Reason: "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
+		Tier: st.Tier, Attempt: 3, MaxAttempts: 3, Blockers: blockers, NITs: nits,
 	}, nil
 }
 
@@ -1159,14 +1001,12 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		return nil, err
 	}
 	defer unlock()
-
 	if err := assertArchitectReady(st); err != nil {
 		return nil, err
 	}
 	if st.VerifyFast != "GREEN" || st.VerifyFull != "GREEN" || st.Audit != "GREEN" || st.GreenManifest == "" {
 		return nil, errors.New("GATES_NOT_GREEN: all gates must be GREEN before verify-commit")
 	}
-
 	if commitRef == "" {
 		commitRef = "HEAD"
 	}
@@ -1181,63 +1021,57 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 	if !anc {
 		return e.invalidateCommit(store, st, commitSHA, "BASE_SHA_ANCESTRY_BROKEN: base_sha is not an ancestor of commit")
 	}
-
-	net, err := state.BuildCommittedNetManifest(ctx, e.Git, st.ServiceRelDir, st.BaseSHA, commitSHA, st.AllowedPaths, st.ProtectedPaths)
+	net, err := state.BuildCommittedNetManifest(ctx, state.ManifestReq{
+		Git: e.Git, ServiceRelDir: st.ServiceRelDir, BaseSHA: st.BaseSHA,
+		CommitSHA: commitSHA, AllowedRepoGlobs: st.AllowedPaths, ProtectedPaths: st.ProtectedPaths,
+	})
 	if err != nil {
 		return e.invalidateCommit(store, st, commitSHA, "COMMIT_MANIFEST_MISMATCH: "+err.Error())
 	}
 	if net.CanonicalHash != st.GreenManifest {
 		return e.invalidateCommit(store, st, commitSHA, fmt.Sprintf("COMMIT_MANIFEST_MISMATCH: committed net diff (%s) != green_manifest (%s)", net.CanonicalHash, st.GreenManifest))
 	}
-
-	evDoc, err := BuildEvidence(st, "LOCAL_INFORMATIVE", commitSHA, RTAMVersion, e.Loaded.Config.GateImage, false, "", "")
+	if err := e.persistCommitEvidence(store, st, commitSHA); err != nil {
+		return nil, err
+	}
+	st, err = store.AppendEvent("STATE_PATCH", map[string]any{"status": "COMPLETED", "commit_sha": commitSHA})
 	if err != nil {
 		return nil, err
 	}
-	evJSON, _ := json.MarshalIndent(evDoc, "", "  ")
-	if err := store.WriteRunFile("evidence.json", append(evJSON, '\n')); err != nil {
-		return nil, err
-	}
-	imRaw, _ := store.ReadRunFile("impact-map.json")
-	prMD := RenderPREvidenceMarkdown(evDoc, imRaw)
-	if err := store.WriteRunFile("pr-evidence.md", []byte(prMD)); err != nil {
-		return nil, err
-	}
-
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
-		"status":     "COMPLETED",
-		"commit_sha": commitSHA,
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	_ = state.EmitTelemetry(store.RootDir, state.TelemetryRecord{
-		RunID:             st.RunID,
-		RepoID:            st.RepoID,
-		CommitSHA:         commitSHA,
-		Tier:              st.Tier,
-		FastGateAttempts:  st.FastGateAttempts,
-		FullGateAttempts:  st.FullGateAttempts,
-		ConvergenceRounds: st.ConvergenceRound,
-		BlockersCount:     len(st.AcceptedFindings),
-		NITsCount:         len(st.LoggedNITs),
-		Outcome:           "COMPLETED",
-		QualityMetrics:    st.QualityMetrics,
+		RunID: st.RunID, RepoID: st.RepoID, CommitSHA: commitSHA, Tier: st.Tier,
+		FastGateAttempts: st.FastGateAttempts, FullGateAttempts: st.FullGateAttempts,
+		ConvergenceRounds: st.ConvergenceRound, BlockersCount: len(st.AcceptedFindings),
+		NITsCount: len(st.LoggedNITs), Outcome: "COMPLETED", QualityMetrics: st.QualityMetrics,
 	})
-
 	return &Response{
-		OK:            true,
-		RunID:         st.RunID,
-		RunDir:        store.RunDir,
-		Stage:         "verify-commit",
-		Status:        "COMPLETED",
-		Tier:          st.Tier,
-		TreeHash:      net.CanonicalHash,
-		EvidenceFile:  filepath.Join(store.RunDir, "pr-evidence.md"),
-		VerifiedFiles: net.VerifiedFiles,
-		NITs:          st.LoggedNITs,
+		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-commit",
+		Status: "COMPLETED", Tier: st.Tier, TreeHash: net.CanonicalHash,
+		EvidenceFile: filepath.Join(store.RunDir, "pr-evidence.md"),
+		VerifiedFiles: net.VerifiedFiles, NITs: st.LoggedNITs,
 	}, nil
+}
+
+func (e *Engine) persistCommitEvidence(store *state.Store, st *state.RunState, commitSHA string) error {
+	evDoc, err := BuildEvidence(EvidenceInput{
+		State: st, Authority: "LOCAL_INFORMATIVE", CommitSHA: commitSHA,
+		RTAMVersion: RTAMVersion, GateImageDigest: e.Loaded.Config.GateImage,
+	})
+	if err != nil {
+		return err
+	}
+	evJSON, err := json.MarshalIndent(evDoc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := store.WriteRunFile("evidence.json", append(evJSON, '\n')); err != nil {
+		return err
+	}
+	var imRaw []byte
+	if rawIM, rerr := store.ReadRunFile("impact-map.json"); rerr == nil {
+		imRaw = rawIM
+	}
+	return store.WriteRunFile("pr-evidence.md", []byte(RenderPREvidenceMarkdown(evDoc, imRaw)))
 }
 
 func (e *Engine) invalidateCommit(store *state.Store, st *state.RunState, commitSHA, reason string) (*Response, error) {
@@ -1348,10 +1182,11 @@ func (e *Engine) openRunWithMode(ctx context.Context, runID string, allowComplet
 }
 
 func (e *Engine) buildCurrentManifest(ctx context.Context, st *state.RunState) (*state.ManifestResult, error) {
-	return state.BuildSourceManifest(
-		ctx, e.Git, st.ServiceRelDir, st.BaseSHA,
-		st.AllowedPaths, st.ProtectedPaths, e.Loaded.Config.Manifest.ExcludedBuildDirs,
-	)
+	return state.BuildSourceManifest(ctx, state.ManifestReq{
+		Git: e.Git, ServiceRelDir: st.ServiceRelDir, BaseSHA: st.BaseSHA,
+		AllowedRepoGlobs: st.AllowedPaths, ProtectedPaths: st.ProtectedPaths,
+		ExcludedBuildDirs: e.Loaded.Config.Manifest.ExcludedBuildDirs,
+	})
 }
 
 // SavePreQARecords persists pre-QA manifest records to support Stage 3.8 test_paths delta checks.

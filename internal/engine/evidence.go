@@ -35,12 +35,21 @@ type EvidenceDoc struct {
 	GeneratedAt        string                     `json:"generated_at"`
 }
 
+// EvidenceInput bundles inputs for BuildEvidence.
+type EvidenceInput struct {
+	State           *state.RunState
+	Authority       string
+	CommitSHA       string
+	RTAMVersion     string
+	GateImageDigest string
+	BreakGlass      bool
+	BGIncident      string
+	BGReason        string
+}
+
 // BuildEvidence constructs and schema-validates an EvidenceDoc.
-func BuildEvidence(
-	st *state.RunState,
-	authority, commitSHA, rtamVersion, gateImageDigest string,
-	breakGlass bool, bgIncident, bgReason string,
-) (*EvidenceDoc, error) {
+func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
+	st := in.State
 	gateResults := map[string]string{}
 	for k, v := range st.GateResults {
 		gateResults[k] = v
@@ -61,18 +70,18 @@ func BuildEvidence(
 
 	ev := &EvidenceDoc{
 		SchemaVersion:      1,
-		Authority:          authority,
+		Authority:          in.Authority,
 		RunID:              st.RunID,
-		CommitSHA:          commitSHA,
+		CommitSHA:          in.CommitSHA,
 		BaseSHA:            st.BaseSHA,
-		RTAMVersion:        rtamVersion,
-		GateImageDigest:    gateImageDigest,
+		RTAMVersion:        in.RTAMVersion,
+		GateImageDigest:    in.GateImageDigest,
 		PolicyDigest:       st.PolicyManifestDigest,
 		GreenManifest:      st.GreenManifest,
 		Tier:               st.Tier,
-		BreakGlass:         breakGlass,
-		BreakGlassIncident: bgIncident,
-		BreakGlassReason:   bgReason,
+		BreakGlass:         in.BreakGlass,
+		BreakGlassIncident: in.BGIncident,
+		BreakGlassReason:   in.BGReason,
 		VerifiedFiles:      st.VerifiedFiles,
 		GateResults:        gateResults,
 		QualityMetrics:     st.QualityMetrics,

@@ -51,7 +51,38 @@ func TestTier0StrictnessAndEscalation(t *testing.T) {
 	dir, gc, base := initTestRepo(t)
 	write(t, filepath.Join(dir, "README.md"), "# updated\n")
 	write(t, filepath.Join(dir, "new_test.go"), "package demo\nfunc TestNew(t *testing.T) {}\n")
-	m, err := state.BuildSourceManifest(ctx, gc, ".", base, []string{"**"}, nil, nil)
+	if got := classifyRepoDiff(ctx, t, gc, base, cfg); got != 0 {
+		t.Fatalf("expected Tier 0 for docs + new test, got %d", got)
+	}
+
+	// 2. Newly added test containing //go:build directive -> forces >= Tier 1.
+	write(t, filepath.Join(dir, "new_test.go"), "//go:build integration\npackage demo\n")
+	if got := classifyRepoDiff(ctx, t, gc, base, cfg); got < 1 {
+		t.Fatalf("expected >= Tier 1 for directive in new test, got %d", got)
+	}
+
+	// 3. Modifying existing test -> forces >= Tier 1.
+	dir2, gc2, base2 := initTestRepo(t)
+	write(t, filepath.Join(dir2, "pkg_test.go"), "package demo\n// weakened\n")
+	if got := classifyRepoDiff(ctx, t, gc2, base2, cfg); got < 1 {
+		t.Fatalf("expected >= Tier 1 when modifying existing test, got %d", got)
+	}
+
+	// 4. Internal helper file -> never Tier 0.
+	dir3, gc3, base3 := initTestRepo(t)
+	write(t, filepath.Join(dir3, "internal", "helper.go"), "package internal\nfunc Help() {}\n")
+	if got := classifyRepoDiff(ctx, t, gc3, base3, cfg); got < 1 {
+		t.Fatalf("expected >= Tier 1 for helper.go, got %d", got)
+	}
+
+	assertProvisionalAndTargetPaths(t)
+}
+
+func classifyRepoDiff(ctx context.Context, t *testing.T, gc *state.GitClient, base string, cfg *config.RepoConfig) int {
+	t.Helper()
+	m, err := state.BuildSourceManifest(ctx, state.ManifestReq{
+		Git: gc, ServiceRelDir: ".", BaseSHA: base, AllowedRepoGlobs: []string{"**"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,42 +90,14 @@ func TestTier0StrictnessAndEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tier != 0 {
-		t.Fatalf("expected Tier 0 for docs + new test, got %d", tier)
-	}
+	return tier
+}
 
-	// 2. Newly added test containing //go:build directive -> forces >= Tier 1.
-	write(t, filepath.Join(dir, "new_test.go"), "//go:build integration\npackage demo\n")
-	m, _ = state.BuildSourceManifest(ctx, gc, ".", base, []string{"**"}, nil, nil)
-	tier, _ = ClassifyDiff(ctx, gc, base, ".", m.Entries, cfg)
-	if tier < 1 {
-		t.Fatalf("expected >= Tier 1 for directive in new test, got %d", tier)
-	}
-
-	// 3. Modifying existing test -> forces >= Tier 1.
-	dir2, gc2, base2 := initTestRepo(t)
-	write(t, filepath.Join(dir2, "pkg_test.go"), "package demo\n// weakened\n")
-	m2, _ := state.BuildSourceManifest(ctx, gc2, ".", base2, []string{"**"}, nil, nil)
-	tier2, _ := ClassifyDiff(ctx, gc2, base2, ".", m2.Entries, cfg)
-	if tier2 < 1 {
-		t.Fatalf("expected >= Tier 1 when modifying existing test, got %d", tier2)
-	}
-
-	// 4. Internal helper file -> never Tier 0.
-	dir3, gc3, base3 := initTestRepo(t)
-	write(t, filepath.Join(dir3, "internal", "helper.go"), "package internal\nfunc Help() {}\n")
-	m3, _ := state.BuildSourceManifest(ctx, gc3, ".", base3, []string{"**"}, nil, nil)
-	tier3, _ := ClassifyDiff(ctx, gc3, base3, ".", m3.Entries, cfg)
-	if tier3 < 1 {
-		t.Fatalf("expected >= Tier 1 for helper.go, got %d", tier3)
-	}
-
-	// 5. EffectiveTier floor cannot downgrade below requested tier.
+func assertProvisionalAndTargetPaths(t *testing.T) {
+	t.Helper()
 	if got := EffectiveTier(0, 0, 2, 0); got != 2 {
 		t.Fatalf("expected floor 2, got %d", got)
 	}
-
-	// 6. Provisional word-boundary matching prevents substring false-positives ("author" != "auth").
 	provCfg := &config.RepoConfig{
 		TestPaths: []string{"**/*_test.go"},
 		RiskTriggers: config.RiskTriggersConfig{
@@ -108,8 +111,6 @@ func TestTier0StrictnessAndEscalation(t *testing.T) {
 	if got := ClassifyProvisional("fix-auth-token", nil, provCfg); got != 2 {
 		t.Fatalf("expected auth token slug to trigger Tier 2, got Tier %d", got)
 	}
-
-	// 7. ClassifyTargetPaths does not bump Tier 0 on test_paths.
 	if got := ClassifyTargetPaths(".", []string{"pkg/new_test.go", "README.md"}, 0, provCfg); got != 0 {
 		t.Fatalf("expected Tier 0 preserved for test_paths target_files, got Tier %d", got)
 	}

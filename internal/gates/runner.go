@@ -130,26 +130,39 @@ func RunScopedGitleaks(ctx context.Context, repoRoot, tmpDir, gateImage string, 
 	return nil
 }
 
+// InvarianceReq specifies the baseline and expected digests for VerifyManifestInvariance.
+type InvarianceReq struct {
+	Git                     *state.GitClient
+	ServiceRelDir           string
+	BaseSHA                 string
+	AllowedRepoGlobs        []string
+	ProtectedPaths          []string
+	ExcludedBuildDirs       []string
+	ExpectedManifest        string
+	ExpectedProtectedDigest string
+}
+
 // VerifyManifestInvariance asserts M_expected == M_current and protected_inputs_manifest unchanged.
-func VerifyManifestInvariance(
-	ctx context.Context,
-	git *state.GitClient,
-	serviceRelDir, baseSHA string,
-	allowedRepoGlobs, protectedPaths, excludedBuildDirs []string,
-	expectedManifest, expectedProtectedDigest string,
-) (*state.ManifestResult, error) {
-	cur, err := state.BuildSourceManifest(ctx, git, serviceRelDir, baseSHA, allowedRepoGlobs, protectedPaths, excludedBuildDirs)
+func VerifyManifestInvariance(ctx context.Context, req InvarianceReq) (*state.ManifestResult, error) {
+	cur, err := state.BuildSourceManifest(ctx, state.ManifestReq{
+		Git:               req.Git,
+		ServiceRelDir:     req.ServiceRelDir,
+		BaseSHA:           req.BaseSHA,
+		AllowedRepoGlobs:  req.AllowedRepoGlobs,
+		ProtectedPaths:    req.ProtectedPaths,
+		ExcludedBuildDirs: req.ExcludedBuildDirs,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if expectedManifest != "" && cur.CanonicalHash != expectedManifest {
-		return nil, fmt.Errorf("SOURCE_MUTATED_MID_GATE: working tree changed during gate execution (want %s, got %s; redirect custom artifacts to $RTAM_REPORTS_DIR)", expectedManifest, cur.CanonicalHash)
+	if req.ExpectedManifest != "" && cur.CanonicalHash != req.ExpectedManifest {
+		return nil, fmt.Errorf("SOURCE_MUTATED_MID_GATE: working tree changed during gate execution (want %s, got %s; redirect custom artifacts to $RTAM_REPORTS_DIR)", req.ExpectedManifest, cur.CanonicalHash)
 	}
-	curProt, err := state.BuildProtectedInputsManifest(git.RepoRoot, serviceRelDir, protectedPaths)
+	curProt, err := state.BuildProtectedInputsManifest(req.Git.RepoRoot, req.ServiceRelDir, req.ProtectedPaths)
 	if err != nil {
 		return nil, err
 	}
-	if expectedProtectedDigest != "" && curProt != expectedProtectedDigest {
+	if req.ExpectedProtectedDigest != "" && curProt != req.ExpectedProtectedDigest {
 		return nil, errors.New("PROTECTED_INPUT_DRIFT: protected_paths content changed mid-run")
 	}
 	return cur, nil

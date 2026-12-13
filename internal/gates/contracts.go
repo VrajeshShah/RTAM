@@ -31,86 +31,100 @@ func SplitSQLStatements(sql string) []string {
 	n := len(sql)
 
 	for i := 0; i < n; i++ {
-		ch := sql[i]
-
-		// Line comment --
-		if ch == '-' && i+1 < n && sql[i+1] == '-' {
-			cur.WriteByte(ch)
-			i++
-			cur.WriteByte(sql[i])
-			for i+1 < n && sql[i+1] != '\n' {
-				i++
-				cur.WriteByte(sql[i])
-			}
+		if next, ok := consumeSQLToken(sql, i, &cur); ok {
+			i = next
 			continue
 		}
-
-		// Block comment /* ... */
-		if ch == '/' && i+1 < n && sql[i+1] == '*' {
-			cur.WriteByte(ch)
-			i++
-			cur.WriteByte(sql[i])
-			for i+2 < n {
-				i++
-				cur.WriteByte(sql[i])
-				if sql[i] == '*' && sql[i+1] == '/' {
-					i++
-					cur.WriteByte(sql[i])
-					break
-				}
-			}
-			continue
-		}
-
-		// Single or double quoted string.
-		if ch == '\'' || ch == '"' {
-			quote := ch
-			cur.WriteByte(ch)
-			for i+1 < n {
-				i++
-				cur.WriteByte(sql[i])
-				if sql[i] == quote {
-					if i+1 < n && sql[i+1] == quote {
-						i++
-						cur.WriteByte(sql[i])
-						continue
-					}
-					break
-				}
-			}
-			continue
-		}
-
-		// PostgreSQL dollar-quoted block $tag$ ... $tag$
-		if ch == '$' {
-			if tag, ok := readDollarTag(sql[i:]); ok {
-				cur.WriteString(tag)
-				i += len(tag) - 1
-				endIdx := strings.Index(sql[i+1:], tag)
-				if endIdx >= 0 {
-					cur.WriteString(sql[i+1 : i+1+endIdx+len(tag)])
-					i += endIdx + len(tag)
-				} else {
-					cur.WriteString(sql[i+1:])
-					i = n - 1
-				}
-				continue
-			}
-		}
-
-		if ch == ';' {
+		if sql[i] == ';' {
 			if s := strings.TrimSpace(cur.String()); s != "" {
 				stmts = append(stmts, s)
 			}
 			cur.Reset()
 			continue
 		}
-		cur.WriteByte(ch)
+		cur.WriteByte(sql[i])
 	}
 	if s := strings.TrimSpace(cur.String()); s != "" {
 		stmts = append(stmts, s)
 	}
 	return stmts
+}
+
+func consumeSQLToken(sql string, i int, cur *strings.Builder) (int, bool) {
+	n := len(sql)
+	ch := sql[i]
+	if ch == '-' && i+1 < n && sql[i+1] == '-' {
+		return consumeLineComment(sql, i, cur), true
+	}
+	if ch == '/' && i+1 < n && sql[i+1] == '*' {
+		return consumeBlockComment(sql, i, cur), true
+	}
+	if ch == '\'' || ch == '"' {
+		return consumeQuotedString(sql, i, cur), true
+	}
+	if ch == '$' {
+		if tag, ok := readDollarTag(sql[i:]); ok {
+			return consumeDollarQuoted(sql, i, tag, cur), true
+		}
+	}
+	return i, false
+}
+
+func consumeLineComment(sql string, i int, cur *strings.Builder) int {
+	cur.WriteByte(sql[i])
+	i++
+	cur.WriteByte(sql[i])
+	for i+1 < len(sql) && sql[i+1] != '\n' {
+		i++
+		cur.WriteByte(sql[i])
+	}
+	return i
+}
+
+func consumeBlockComment(sql string, i int, cur *strings.Builder) int {
+	cur.WriteByte(sql[i])
+	i++
+	cur.WriteByte(sql[i])
+	for i+2 < len(sql) {
+		i++
+		cur.WriteByte(sql[i])
+		if sql[i] == '*' && sql[i+1] == '/' {
+			i++
+			cur.WriteByte(sql[i])
+			break
+		}
+	}
+	return i
+}
+
+func consumeQuotedString(sql string, i int, cur *strings.Builder) int {
+	quote := sql[i]
+	cur.WriteByte(quote)
+	for i+1 < len(sql) {
+		i++
+		cur.WriteByte(sql[i])
+		if sql[i] == quote {
+			if i+1 < len(sql) && sql[i+1] == quote {
+				i++
+				cur.WriteByte(sql[i])
+				continue
+			}
+			break
+		}
+	}
+	return i
+}
+
+func consumeDollarQuoted(sql string, i int, tag string, cur *strings.Builder) int {
+	cur.WriteString(tag)
+	i += len(tag) - 1
+	endIdx := strings.Index(sql[i+1:], tag)
+	if endIdx >= 0 {
+		cur.WriteString(sql[i+1 : i+1+endIdx+len(tag)])
+		return i + endIdx + len(tag)
+	}
+	cur.WriteString(sql[i+1:])
+	return len(sql) - 1
 }
 
 func readDollarTag(s string) (string, bool) {
@@ -130,59 +144,29 @@ func readDollarTag(s string) (string, bool) {
 }
 
 // RunSQLMigrationPolicy collects changed .sql migrations and pipes structured JSON to Conftest.
-func RunSQLMigrationPolicy(
-	ctx context.Context,
-	repoRoot, serviceRelDir, policyDir, gateImage string,
-	ciMode bool,
-	entries []state.ChangedEntry,
-	migrationsDir string,
-) error {
+func RunSQLMigrationPolicy(ctx context.Context, sc ScannerContext, policyDir, migrationsDir string) error {
 	if strings.TrimSpace(migrationsDir) == "" {
 		return nil
 	}
-	var payload struct {
-		Files []SQLMigrationFile `json:"files"`
-	}
-	migPrefix := strings.TrimSuffix(filepath.ToSlash(migrationsDir), "/") + "/"
-	for _, e := range entries {
-		if e.Status == "D" || strings.ToLower(filepath.Ext(e.Path)) != ".sql" {
-			continue
-		}
-		rel := e.Path
-		if stripped, ok := config.StripServiceRelDir(e.Path, serviceRelDir); ok {
-			rel = stripped
-		}
-		if !strings.HasPrefix(rel, migPrefix) {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(e.Path)))
-		if err != nil {
-			return err
-		}
-		payload.Files = append(payload.Files, SQLMigrationFile{
-			Path:       rel,
-			Raw:        string(raw),
-			Statements: SplitSQLStatements(string(raw)),
-		})
-	}
-	if len(payload.Files) == 0 {
-		return nil
-	}
-
-	resolved, err := ResolveTool(ctx, ToolSpec{Name: "conftest"}, gateImage, ciMode)
+	files, err := collectSQLMigrationFiles(sc, migrationsDir)
 	if err != nil {
 		return err
 	}
-	jsonBytes, _ := json.Marshal(payload)
-
-	var cmd *exec.Cmd
-	if resolved.Mode == ModeContainer {
-		mountOpt := fmt.Sprintf("%s:/policies:ro%s", policyDir, resolved.SELinuxSuffix)
-		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-i", "-v", mountOpt, resolved.GateImage,
-			"conftest", "test", "--parser", "json", "-p", "/policies/sql_migrations.rego", "-")
-	} else {
-		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", filepath.Join(policyDir, "sql_migrations.rego"), "-")
+	if len(files) == 0 {
+		return nil
 	}
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "conftest"}, sc.GateImage, sc.CIMode)
+	if err != nil {
+		return err
+	}
+	payload := struct {
+		Files []SQLMigrationFile `json:"files"`
+	}{Files: files}
+	jsonBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	cmd := buildConftestStdinCmd(ctx, resolved, policyDir, "sql_migrations.rego")
 	cmd.Stdin = bytes.NewReader(jsonBytes)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -193,130 +177,188 @@ func RunSQLMigrationPolicy(
 	return nil
 }
 
-// RunContractDiffs executes oasdiff and buf breaking checks when OpenAPI / Protobuf files changed.
-func RunContractDiffs(
-	ctx context.Context,
-	git *state.GitClient,
-	baseSHA, serviceDir, serviceRelDir, gateImage string,
-	ciMode bool,
-	entries []state.ChangedEntry,
-	cfg *config.RepoConfig,
-) error {
-	if cfg.Contracts.OpenAPI != "" && anyPathMatches(entries, serviceRelDir, cfg.Contracts.OpenAPI) {
-		resolved, err := ResolveTool(ctx, ToolSpec{Name: "oasdiff"}, gateImage, ciMode)
-		if err != nil {
-			return err
+func collectSQLMigrationFiles(sc ScannerContext, migrationsDir string) ([]SQLMigrationFile, error) {
+	var files []SQLMigrationFile
+	migPrefix := strings.TrimSuffix(filepath.ToSlash(migrationsDir), "/") + "/"
+	for _, e := range sc.Entries {
+		if e.Status == "D" || strings.ToLower(filepath.Ext(e.Path)) != ".sql" {
+			continue
 		}
-		baseBytes, berr := git.ShowFile(ctx, baseSHA, joinServiceRel(serviceRelDir, cfg.Contracts.OpenAPI))
-		if berr == nil {
-			tmpBase, err := os.CreateTemp("", "rtam-oas-base-*.yaml")
-			if err != nil {
-				return err
-			}
-			defer os.Remove(tmpBase.Name())
-			_, _ = tmpBase.Write(baseBytes)
-			_ = tmpBase.Close()
+		rel := e.Path
+		if stripped, ok := config.StripServiceRelDir(e.Path, sc.ServiceRelDir); ok {
+			rel = stripped
+		}
+		if !strings.HasPrefix(rel, migPrefix) {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(sc.RepoRoot, filepath.FromSlash(e.Path)))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, SQLMigrationFile{
+			Path:       rel,
+			Raw:        string(raw),
+			Statements: SplitSQLStatements(string(raw)),
+		})
+	}
+	return files, nil
+}
 
-			curSpec := filepath.Join(serviceDir, filepath.FromSlash(cfg.Contracts.OpenAPI))
-			var cmd *exec.Cmd
-			if resolved.Mode == ModeContainer {
-				mountRepo := fmt.Sprintf("%s:/workspace:ro%s", git.RepoRoot, resolved.SELinuxSuffix)
-				mountBase := fmt.Sprintf("%s:/base.yaml:ro%s", tmpBase.Name(), resolved.SELinuxSuffix)
-				cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-v", mountRepo, "-v", mountBase, resolved.GateImage,
-					"oasdiff", "breaking", "/base.yaml", "/workspace/"+joinServiceRel(serviceRelDir, cfg.Contracts.OpenAPI), "--fail-on", "ERR")
-			} else {
-				cmd = exec.CommandContext(ctx, resolved.BinaryPath, "breaking", tmpBase.Name(), curSpec, "--fail-on", "ERR")
-			}
-			var out bytes.Buffer
-			cmd.Stdout = &out
-			cmd.Stderr = &out
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("OPENAPI_BREAKING_CHANGE: %s", out.String())
-			}
+func buildConftestStdinCmd(ctx context.Context, resolved *ResolvedTool, policyDir, regoFile string) *exec.Cmd {
+	if resolved.Mode == ModeContainer {
+		mountOpt := fmt.Sprintf("%s:/policies:ro%s", policyDir, resolved.SELinuxSuffix)
+		return exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-i", "-v", mountOpt, resolved.GateImage,
+			"conftest", "test", "--parser", "json", "-p", "/policies/"+regoFile, "-")
+	}
+	return exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", filepath.Join(policyDir, regoFile), "-")
+}
+
+// ContractDiffReq bundles parameters for RunContractDiffs.
+type ContractDiffReq struct {
+	Scanner    ScannerContext
+	Git        *state.GitClient
+	BaseSHA    string
+	ServiceDir string
+	Config     *config.RepoConfig
+}
+
+// RunContractDiffs executes oasdiff and buf breaking checks when OpenAPI / Protobuf files changed.
+func RunContractDiffs(ctx context.Context, req ContractDiffReq) error {
+	if req.Config.Contracts.OpenAPI != "" && anyPathMatches(req.Scanner.Entries, req.Scanner.ServiceRelDir, req.Config.Contracts.OpenAPI) {
+		if err := runOpenAPIBreakingCheck(ctx, req); err != nil {
+			return err
 		}
 	}
-
-	if cfg.Contracts.ProtoDir != "" && anyPrefixMatches(entries, serviceRelDir, cfg.Contracts.ProtoDir) {
-		resolved, err := ResolveTool(ctx, ToolSpec{Name: "buf"}, gateImage, ciMode)
-		if err != nil {
+	if req.Config.Contracts.ProtoDir != "" && anyPrefixMatches(req.Scanner.Entries, req.Scanner.ServiceRelDir, req.Config.Contracts.ProtoDir) {
+		if err := runBufBreakingCheck(ctx, req); err != nil {
 			return err
-		}
-		protoRel := joinServiceRel(serviceRelDir, cfg.Contracts.ProtoDir)
-		var cmd *exec.Cmd
-		if resolved.Mode == ModeContainer {
-			mountRepo := fmt.Sprintf("%s:/workspace:ro%s", git.RepoRoot, resolved.SELinuxSuffix)
-			cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-w", "/workspace", "-v", mountRepo, resolved.GateImage,
-				"buf", "breaking", protoRel, "--against", ".git#ref="+baseSHA+",subdir="+protoRel)
-		} else {
-			cmd = exec.CommandContext(ctx, resolved.BinaryPath, "breaking", protoRel, "--against", ".git#ref="+baseSHA+",subdir="+protoRel)
-			cmd.Dir = git.RepoRoot
-		}
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("PROTO_BREAKING_CHANGE: %s", out.String())
 		}
 	}
 	return nil
 }
 
-// CheckEventSchemasCompatibility runs pure-Go direction-aware async event compatibility checks.
-func CheckEventSchemasCompatibility(
-	ctx context.Context,
-	git *state.GitClient,
-	baseSHA, serviceRelDir, eventsDir, mode string,
-	entries []state.ChangedEntry,
-) error {
-	if strings.TrimSpace(eventsDir) == "" {
+func runOpenAPIBreakingCheck(ctx context.Context, req ContractDiffReq) error {
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "oasdiff"}, req.Scanner.GateImage, req.Scanner.CIMode)
+	if err != nil {
+		return err
+	}
+	specRel := joinServiceRel(req.Scanner.ServiceRelDir, req.Config.Contracts.OpenAPI)
+	baseBytes, berr := req.Git.ShowFile(ctx, req.BaseSHA, specRel)
+	if berr != nil {
 		return nil
 	}
+	tmpBase, err := os.CreateTemp("", "rtam-oas-base-*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpBase.Name())
+	if _, err := tmpBase.Write(baseBytes); err != nil {
+		_ = tmpBase.Close()
+		return err
+	}
+	if err := tmpBase.Close(); err != nil {
+		return err
+	}
+	curSpec := filepath.Join(req.ServiceDir, filepath.FromSlash(req.Config.Contracts.OpenAPI))
+	var cmd *exec.Cmd
+	if resolved.Mode == ModeContainer {
+		mountRepo := fmt.Sprintf("%s:/workspace:ro%s", req.Git.RepoRoot, resolved.SELinuxSuffix)
+		mountBase := fmt.Sprintf("%s:/base.yaml:ro%s", tmpBase.Name(), resolved.SELinuxSuffix)
+		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-v", mountRepo, "-v", mountBase, resolved.GateImage,
+			"oasdiff", "breaking", "/base.yaml", "/workspace/"+specRel, "--fail-on", "ERR")
+	} else {
+		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "breaking", tmpBase.Name(), curSpec, "--fail-on", "ERR")
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("OPENAPI_BREAKING_CHANGE: %s", out.String())
+	}
+	return nil
+}
+
+func runBufBreakingCheck(ctx context.Context, req ContractDiffReq) error {
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "buf"}, req.Scanner.GateImage, req.Scanner.CIMode)
+	if err != nil {
+		return err
+	}
+	protoRel := joinServiceRel(req.Scanner.ServiceRelDir, req.Config.Contracts.ProtoDir)
+	var cmd *exec.Cmd
+	if resolved.Mode == ModeContainer {
+		mountRepo := fmt.Sprintf("%s:/workspace:ro%s", req.Git.RepoRoot, resolved.SELinuxSuffix)
+		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-w", "/workspace", "-v", mountRepo, resolved.GateImage,
+			"buf", "breaking", protoRel, "--against", ".git#ref="+req.BaseSHA+",subdir="+protoRel)
+	} else {
+		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "breaking", protoRel, "--against", ".git#ref="+req.BaseSHA+",subdir="+protoRel)
+		cmd.Dir = req.Git.RepoRoot
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("PROTO_BREAKING_CHANGE: %s", out.String())
+	}
+	return nil
+}
+
+// EventSchemaReq bundles parameters for CheckEventSchemasCompatibility.
+type EventSchemaReq struct {
+	Scanner   ScannerContext
+	Git       *state.GitClient
+	BaseSHA   string
+	EventsDir string
+	Mode      string
+}
+
+// CheckEventSchemasCompatibility runs pure-Go direction-aware async event compatibility checks.
+func CheckEventSchemasCompatibility(ctx context.Context, req EventSchemaReq) error {
+	if strings.TrimSpace(req.EventsDir) == "" {
+		return nil
+	}
+	mode := req.Mode
 	if mode == "" {
 		mode = "backward"
 	}
-	prefix := strings.TrimSuffix(filepath.ToSlash(eventsDir), "/") + "/"
-
-	for _, e := range entries {
-		rel := e.Path
-		if stripped, ok := config.StripServiceRelDir(e.Path, serviceRelDir); ok {
-			rel = stripped
-		}
-		if !strings.HasPrefix(rel, prefix) {
-			continue
-		}
-		if e.Status == "D" {
-			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): schema file deleted", rel)
-		}
-		if e.Status == "A" || e.Status == "U" {
-			// Still parse new files to fail closed on malformed schemas.
-			raw, err := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path)))
-			if err != nil {
-				return err
-			}
-			if _, perr := parseSchemaFile(rel, raw); perr != nil {
-				return fmt.Errorf("EVENT_SCHEMA_PARSE_ERROR (%s): %w", rel, perr)
-			}
-			continue
-		}
-
-		oldRel := e.Path
-		if e.OldPath != "" {
-			oldRel = e.OldPath
-		}
-		oldBytes, err := git.ShowFile(ctx, baseSHA, oldRel)
-		if err != nil {
-			return err
-		}
-		newBytes, err := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path)))
-		if err != nil {
-			return err
-		}
-
-		if err := CompareEventSchemaBytes(rel, oldBytes, newBytes, mode); err != nil {
+	prefix := strings.TrimSuffix(filepath.ToSlash(req.EventsDir), "/") + "/"
+	for _, e := range req.Scanner.Entries {
+		if err := checkSingleEventEntry(ctx, req, e, prefix, mode); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func checkSingleEventEntry(ctx context.Context, req EventSchemaReq, e state.ChangedEntry, prefix, mode string) error {
+	rel := e.Path
+	if stripped, ok := config.StripServiceRelDir(e.Path, req.Scanner.ServiceRelDir); ok {
+		rel = stripped
+	}
+	if !strings.HasPrefix(rel, prefix) {
+		return nil
+	}
+	if e.Status == "D" {
+		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): schema file deleted", rel)
+	}
+	newBytes, err := os.ReadFile(filepath.Join(req.Git.RepoRoot, filepath.FromSlash(e.Path)))
+	if err != nil {
+		return err
+	}
+	if e.Status == "A" || e.Status == "U" {
+		if _, perr := parseSchemaFile(rel, newBytes); perr != nil {
+			return fmt.Errorf("EVENT_SCHEMA_PARSE_ERROR (%s): %w", rel, perr)
+		}
+		return nil
+	}
+	oldRel := e.Path
+	if e.OldPath != "" {
+		oldRel = e.OldPath
+	}
+	oldBytes, err := req.Git.ShowFile(ctx, req.BaseSHA, oldRel)
+	if err != nil {
+		return err
+	}
+	return CompareEventSchemaBytes(rel, oldBytes, newBytes, mode)
 }
 
 // CompareEventSchemaBytes checks backward/forward/full compatibility between two schema versions.
@@ -388,7 +430,23 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 	if err != nil {
 		return err
 	}
+	if err := rejectUnsupportedSchemaConstructs(ctxName, oldFlat, newFlat); err != nil {
+		return err
+	}
+	if seen[ctxName] {
+		return nil
+	}
+	seen[ctxName] = true
+	if err := checkJSONSchemaUnions(ctxName, oldFlat, newFlat, oldRoot, newRoot, seen); err != nil {
+		return err
+	}
+	if err := checkJSONSchemaConstraints(ctxName, oldFlat, newFlat); err != nil {
+		return err
+	}
+	return checkJSONSchemaChildren(ctxName, oldFlat, newFlat, oldRoot, newRoot, seen)
+}
 
+func rejectUnsupportedSchemaConstructs(ctxName string, oldFlat, newFlat map[string]any) error {
 	for _, unsupported := range []string{"if", "then", "else", "not", "patternProperties"} {
 		if _, ok := oldFlat[unsupported]; ok {
 			return fmt.Errorf("UNSUPPORTED_SCHEMA_CONSTRUCT (%s): %q is not supported", ctxName, unsupported)
@@ -397,37 +455,54 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 			return fmt.Errorf("UNSUPPORTED_SCHEMA_CONSTRUCT (%s): %q is not supported", ctxName, unsupported)
 		}
 	}
+	return nil
+}
 
-	if seen[ctxName] {
+func checkJSONSchemaUnions(ctxName string, oldFlat, newFlat, oldRoot, newRoot map[string]any, seen map[string]bool) error {
+	oldAlts, ok := extractSchemaSlice(oldFlat, "oneOf", "anyOf")
+	if !ok {
 		return nil
 	}
-	seen[ctxName] = true
-
-	// Check union variants (oneOf / anyOf).
-	if oldAlts, ok := extractSchemaSlice(oldFlat, "oneOf", "anyOf"); ok {
-		newAlts, nok := extractSchemaSlice(newFlat, "oneOf", "anyOf")
-		if !nok || len(newAlts) < len(oldAlts) {
-			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): union variants removed or narrowed", ctxName)
-		}
-		for i, oa := range oldAlts {
-			if err := checkJSONSchemaBackward(fmt.Sprintf("%s[alt%d]", ctxName, i), oa, newAlts[i], oldRoot, newRoot, seen); err != nil {
-				return err
-			}
+	newAlts, nok := extractSchemaSlice(newFlat, "oneOf", "anyOf")
+	if !nok || len(newAlts) < len(oldAlts) {
+		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): union variants removed or narrowed", ctxName)
+	}
+	for i, oa := range oldAlts {
+		if err := checkJSONSchemaBackward(fmt.Sprintf("%s[alt%d]", ctxName, i), oa, newAlts[i], oldRoot, newRoot, seen); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Check type compatibility.
-	oldType := strVal(oldFlat["type"])
-	newType := strVal(newFlat["type"])
-	if oldType != "" && newType != "" && oldType != newType {
-		if !(oldType == "integer" && newType == "number") {
-			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): incompatible type change %q -> %q", ctxName, oldType, newType)
+func checkJSONSchemaConstraints(ctxName string, oldFlat, newFlat map[string]any) error {
+	oldType, newType := strVal(oldFlat["type"]), strVal(newFlat["type"])
+	if oldType != "" && newType != "" && oldType != newType && !(oldType == "integer" && newType == "number") {
+		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): incompatible type change %q -> %q", ctxName, oldType, newType)
+	}
+	if err := checkJSONSchemaEnumChange(ctxName, oldFlat["enum"], newFlat["enum"]); err != nil {
+		return err
+	}
+	if err := checkBounds(ctxName, oldFlat, newFlat); err != nil {
+		return err
+	}
+	if apNew, ok := newFlat["additionalProperties"].(bool); ok && !apNew {
+		if apOld, ok := oldFlat["additionalProperties"].(bool); !ok || apOld {
+			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): additionalProperties tightened to false", ctxName)
 		}
 	}
+	oldReq := toRequiredSet(oldFlat["required"])
+	for reqField := range toRequiredSet(newFlat["required"]) {
+		if !oldReq[reqField] {
+			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): newly required field %q added", ctxName, reqField)
+		}
+	}
+	return nil
+}
 
-	// Check enum compatibility (cannot remove enum values or constrain a previously unconstrained field).
-	oldEnums, oldHasEnum := toStringSet(oldFlat["enum"])
-	newEnums, newHasEnum := toStringSet(newFlat["enum"])
+func checkJSONSchemaEnumChange(ctxName string, oldRaw, newRaw any) error {
+	oldEnums, oldHasEnum := toStringSet(oldRaw)
+	newEnums, newHasEnum := toStringSet(newRaw)
 	if !oldHasEnum && newHasEnum && len(newEnums) > 0 {
 		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): new enum constraint added", ctxName)
 	}
@@ -438,43 +513,23 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 			}
 		}
 	}
+	return nil
+}
 
-	// Check bounds tightening.
-	if err := checkBounds(ctxName, oldFlat, newFlat); err != nil {
-		return err
-	}
-
-	// Check additionalProperties tightening (true -> false).
-	if apNew, ok := newFlat["additionalProperties"].(bool); ok && !apNew {
-		if apOld, ok := oldFlat["additionalProperties"].(bool); !ok || apOld {
-			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): additionalProperties tightened to false", ctxName)
-		}
-	}
-
-	// Check required: ANY newly added required field is ALWAYS backward-breaking (even with default).
-	oldReq := toRequiredSet(oldFlat["required"])
-	newReq := toRequiredSet(newFlat["required"])
-	for reqField := range newReq {
-		if !oldReq[reqField] {
-			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): newly required field %q added", ctxName, reqField)
-		}
-	}
-
-	// Check properties in deterministic sorted order: cannot remove existing properties, recurse on surviving properties.
-	oldProps, _ := oldFlat["properties"].(map[string]any)
-	newProps, _ := newFlat["properties"].(map[string]any)
+func checkJSONSchemaChildren(ctxName string, oldFlat, newFlat, oldRoot, newRoot map[string]any, seen map[string]bool) error {
+	oldProps := asMap(oldFlat["properties"])
+	newProps := asMap(newFlat["properties"])
 	propNames := make([]string, 0, len(oldProps))
 	for propName := range oldProps {
 		propNames = append(propNames, propName)
 	}
 	sort.Strings(propNames)
 	for _, propName := range propNames {
-		opRaw := oldProps[propName]
 		npRaw, exists := newProps[propName]
 		if !exists {
 			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): property %q removed", ctxName, propName)
 		}
-		op, ok1 := opRaw.(map[string]any)
+		op, ok1 := oldProps[propName].(map[string]any)
 		np, ok2 := npRaw.(map[string]any)
 		if ok1 && ok2 {
 			if err := checkJSONSchemaBackward(ctxName+"."+propName, op, np, oldRoot, newRoot, seen); err != nil {
@@ -482,16 +537,18 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 			}
 		}
 	}
-
-	// Recurse into array items.
 	if oi, ok1 := oldFlat["items"].(map[string]any); ok1 {
 		if ni, ok2 := newFlat["items"].(map[string]any); ok2 {
-			if err := checkJSONSchemaBackward(ctxName+"[]", oi, ni, oldRoot, newRoot, seen); err != nil {
-				return err
-			}
+			return checkJSONSchemaBackward(ctxName+"[]", oi, ni, oldRoot, newRoot, seen)
 		}
 	}
+	return nil
+}
 
+func asMap(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
 	return nil
 }
 
@@ -510,53 +567,58 @@ func flattenJSONSchema(sch, root map[string]any, refSeen map[string]bool) (map[s
 		}
 		return flattenJSONSchema(target, root, refSeen)
 	}
-
 	merged := make(map[string]any, len(sch))
 	for k, v := range sch {
 		merged[k] = v
 	}
-
-	if allOfRaw, ok := sch["allOf"].([]any); ok {
-		props := map[string]any{}
-		if existing, ok := merged["properties"].(map[string]any); ok {
-			for k, v := range existing {
-				props[k] = v
-			}
-		}
-		reqSet := toRequiredSet(merged["required"])
-		for _, subRaw := range allOfRaw {
-			subMap, ok := subRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-			subFlat, err := flattenJSONSchema(subMap, root, refSeen)
-			if err != nil {
-				return nil, err
-			}
-			if subProps, ok := subFlat["properties"].(map[string]any); ok {
-				for k, v := range subProps {
-					props[k] = v
-				}
-			}
-			for r := range toRequiredSet(subFlat["required"]) {
-				reqSet[r] = true
-			}
-			if t := strVal(subFlat["type"]); t != "" && strVal(merged["type"]) == "" {
-				merged["type"] = t
-			}
-		}
-		if len(props) > 0 {
-			merged["properties"] = props
-		}
-		if len(reqSet) > 0 {
-			var reqList []any
-			for r := range reqSet {
-				reqList = append(reqList, r)
-			}
-			merged["required"] = reqList
-		}
+	allOfRaw, ok := sch["allOf"].([]any)
+	if !ok {
+		return merged, nil
+	}
+	if err := mergeAllOfEntries(merged, allOfRaw, root, refSeen); err != nil {
+		return nil, err
 	}
 	return merged, nil
+}
+
+func mergeAllOfEntries(merged map[string]any, allOfRaw []any, root map[string]any, refSeen map[string]bool) error {
+	props := map[string]any{}
+	if existing := asMap(merged["properties"]); existing != nil {
+		for k, v := range existing {
+			props[k] = v
+		}
+	}
+	reqSet := toRequiredSet(merged["required"])
+	for _, subRaw := range allOfRaw {
+		subMap, ok := subRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		subFlat, err := flattenJSONSchema(subMap, root, refSeen)
+		if err != nil {
+			return err
+		}
+		for k, v := range asMap(subFlat["properties"]) {
+			props[k] = v
+		}
+		for r := range toRequiredSet(subFlat["required"]) {
+			reqSet[r] = true
+		}
+		if t := strVal(subFlat["type"]); t != "" && strVal(merged["type"]) == "" {
+			merged["type"] = t
+		}
+	}
+	if len(props) > 0 {
+		merged["properties"] = props
+	}
+	if len(reqSet) > 0 {
+		reqList := make([]any, 0, len(reqSet))
+		for r := range reqSet {
+			reqList = append(reqList, r)
+		}
+		merged["required"] = reqList
+	}
+	return nil
 }
 
 func resolveLocalRef(root map[string]any, ref string) (map[string]any, error) {
@@ -598,10 +660,13 @@ func compareAvroDirection(ctxName string, oldSch, newSch map[string]any, mode st
 
 func checkAvroReaderWriter(ctxName string, writer, reader map[string]any) error {
 	if strVal(writer["type"]) == "enum" && strVal(reader["type"]) == "enum" {
-		rSyms, _ := toStringSet(reader["symbols"])
-		wSyms, _ := toStringSet(writer["symbols"])
+		rSyms, rOK := toStringSet(reader["symbols"])
+		wSyms, wOK := toStringSet(writer["symbols"])
+		if !wOK {
+			return nil
+		}
 		for sym := range wSyms {
-			if !rSyms[sym] {
+			if !rOK || !rSyms[sym] {
 				return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): Avro enum symbol %q removed", ctxName, sym)
 			}
 		}
@@ -693,8 +758,11 @@ func avroTypesCompatible(ctxName string, wType, rType any) bool {
 		}
 	}
 	// Union types (slices) or identical nested structures.
-	wb, _ := json.Marshal(wType)
-	rb, _ := json.Marshal(rType)
+	wb, wErr := json.Marshal(wType)
+	rb, rErr := json.Marshal(rType)
+	if wErr != nil || rErr != nil {
+		return false
+	}
 	return string(wb) == string(rb)
 }
 
@@ -756,44 +824,38 @@ func isAsyncAPIDoc(m map[string]any) bool {
 
 func extractAsyncAPISchemas(doc map[string]any) map[string]map[string]any {
 	out := map[string]map[string]any{}
-	if comps, ok := doc["components"].(map[string]any); ok {
-		if schemas, ok := comps["schemas"].(map[string]any); ok {
-			for k, v := range schemas {
-				if sm, ok := v.(map[string]any); ok {
-					out[k] = sm
-				}
+	if comps := asMap(doc["components"]); comps != nil {
+		for k, v := range asMap(comps["schemas"]) {
+			if sm := asMap(v); sm != nil {
+				out[k] = sm
 			}
 		}
 	}
-	if channels, ok := doc["channels"].(map[string]any); ok {
-		for chName, chRaw := range channels {
-			ch, ok := chRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-			for _, op := range []string{"publish", "subscribe"} {
-				opMap, ok := ch[op].(map[string]any)
-				if !ok {
-					continue
-				}
-				if msg, ok := opMap["message"].(map[string]any); ok {
-					if payload, ok := msg["payload"].(map[string]any); ok {
-						out[fmt.Sprintf("channel:%s.%s", chName, op)] = payload
-					}
-				}
-			}
-			if msgs, ok := ch["messages"].(map[string]any); ok {
-				for mName, mRaw := range msgs {
-					if msg, ok := mRaw.(map[string]any); ok {
-						if payload, ok := msg["payload"].(map[string]any); ok {
-							out[fmt.Sprintf("channel:%s.messages.%s", chName, mName)] = payload
-						}
-					}
-				}
-			}
+	for chName, chRaw := range asMap(doc["channels"]) {
+		if ch := asMap(chRaw); ch != nil {
+			extractAsyncChannelPayloads(chName, ch, out)
 		}
 	}
 	return out
+}
+
+func extractAsyncChannelPayloads(chName string, ch map[string]any, out map[string]map[string]any) {
+	for _, op := range []string{"publish", "subscribe"} {
+		if opMap := asMap(ch[op]); opMap != nil {
+			if msg := asMap(opMap["message"]); msg != nil {
+				if payload := asMap(msg["payload"]); payload != nil {
+					out[fmt.Sprintf("channel:%s.%s", chName, op)] = payload
+				}
+			}
+		}
+	}
+	for mName, mRaw := range asMap(ch["messages"]) {
+		if msg := asMap(mRaw); msg != nil {
+			if payload := asMap(msg["payload"]); payload != nil {
+				out[fmt.Sprintf("channel:%s.messages.%s", chName, mName)] = payload
+			}
+		}
+	}
 }
 
 func extractSchemaSlice(m map[string]any, keys ...string) ([]map[string]any, bool) {

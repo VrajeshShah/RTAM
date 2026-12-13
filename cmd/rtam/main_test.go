@@ -47,7 +47,13 @@ func TestBuildLiveGateHooksRespectsUseStaticOnEmptyDiff(t *testing.T) {
 		ServiceRelDir: ".",
 	}
 
-	hooks := buildLiveGateHooks(gc, loaded, baseSHA, []string{"**"}, true, nil, false)
+	hooks := buildLiveGateHooks(liveHooksOptions{
+		Git:          gc,
+		Loaded:       loaded,
+		BaseSHA:      baseSHA,
+		AllowedGlobs: []string{"**"},
+		UseStatic:    true,
+	})
 	// Because staticEntries is empty/nil and useStatic=true, RunSecretScan must short-circuit cleanly with zero errors.
 	if err := hooks.RunSecretScan(ctx, filepath.Join(t.TempDir(), "gitleaks")); err != nil {
 		t.Fatalf("expected empty static RunSecretScan to skip working tree and return nil, got %v", err)

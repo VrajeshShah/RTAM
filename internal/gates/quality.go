@@ -104,10 +104,10 @@ func ParseUnifiedDiffAddedLines(diffText string) map[string]map[int]bool {
 		if len(m) < 2 {
 			continue
 		}
-		start, _ := strconv.Atoi(m[1])
+		start := atoiDefault(m[1], 0)
 		cnt := 1
 		if len(m) >= 3 && m[2] != "" {
-			cnt, _ = strconv.Atoi(m[2])
+			cnt = atoiDefault(m[2], 1)
 		}
 		for i := 0; i < cnt; i++ {
 			result[curFile][start+i] = true
@@ -176,19 +176,21 @@ func ParseGoCoverProfile(data []byte) (map[string]*FileCoverage, error) {
 	return res, sc.Err()
 }
 
+type coberturaClass struct {
+	Filename string `xml:"filename,attr"`
+	Lines    []struct {
+		Number            int    `xml:"number,attr"`
+		Hits              int    `xml:"hits,attr"`
+		Branch            string `xml:"branch,attr"`
+		ConditionCoverage string `xml:"condition-coverage,attr"`
+	} `xml:"lines>line"`
+}
+
 // ParseCoberturaXML parses Python `pytest --cov` or .NET XPlat Cobertura XML coverage reports.
 func ParseCoberturaXML(data []byte) (map[string]*FileCoverage, error) {
 	var doc struct {
 		Packages []struct {
-			Classes []struct {
-				Filename string `xml:"filename,attr"`
-				Lines    []struct {
-					Number            int    `xml:"number,attr"`
-					Hits              int    `xml:"hits,attr"`
-					Branch            string `xml:"branch,attr"`
-					ConditionCoverage string `xml:"condition-coverage,attr"`
-				} `xml:"lines>line"`
-			} `xml:"classes>class"`
+			Classes []coberturaClass `xml:"classes>class"`
 		} `xml:"packages>package"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil {
@@ -197,20 +199,25 @@ func ParseCoberturaXML(data []byte) (map[string]*FileCoverage, error) {
 	res := map[string]*FileCoverage{}
 	for _, pkg := range doc.Packages {
 		for _, cls := range pkg.Classes {
-			fc := ensureFileCov(res, filepath.ToSlash(cls.Filename))
-			for _, ln := range cls.Lines {
-				fc.Lines[ln.Number] = fc.Lines[ln.Number] || ln.Hits > 0
-				if ln.Branch == "true" {
-					if hit, tot, ok := parseConditionRatio(ln.ConditionCoverage); ok {
-						fc.HasBranchStats = true
-						fc.BranchesHit += hit
-						fc.BranchesTotal += tot
-					}
-				}
-			}
+			addCoberturaClass(res, cls)
 		}
 	}
 	return res, nil
+}
+
+func addCoberturaClass(res map[string]*FileCoverage, cls coberturaClass) {
+	fc := ensureFileCov(res, filepath.ToSlash(cls.Filename))
+	for _, ln := range cls.Lines {
+		fc.Lines[ln.Number] = fc.Lines[ln.Number] || ln.Hits > 0
+		if ln.Branch != "true" {
+			continue
+		}
+		if hit, tot, ok := parseConditionRatio(ln.ConditionCoverage); ok {
+			fc.HasBranchStats = true
+			fc.BranchesHit += hit
+			fc.BranchesTotal += tot
+		}
+	}
 }
 
 // ParseJaCoCoXML parses Java JaCoCo XML coverage reports.
@@ -254,93 +261,98 @@ func ParseJaCoCoXML(data []byte) (map[string]*FileCoverage, error) {
 	return res, nil
 }
 
+// DiffCoverageInput bundles inputs for EvaluateDiffCoverage.
+type DiffCoverageInput struct {
+	Stack          string
+	ServiceRelDir  string
+	Config         *config.RepoConfig
+	Entries        []state.ChangedEntry
+	DiffLines      map[string]map[int]bool
+	CoverageByFile map[string]*FileCoverage
+	HasReport      bool
+}
+
+type coverageAccum struct {
+	covered   int
+	coverable int
+	bHit      int
+	bTot      int
+	hasBranch bool
+	uncovered []string
+}
+
 // EvaluateDiffCoverage computes differential line coverage strictly across changed non-test source lines.
-func EvaluateDiffCoverage(
-	stack string,
-	serviceRelDir string,
-	cfg *config.RepoConfig,
-	entries []state.ChangedEntry,
-	diffLines map[string]map[int]bool,
-	coverageByFile map[string]*FileCoverage,
-	hasReport bool,
-) (*DiffCoverageResult, error) {
-	nonTestCodeFiles := ChangedNonTestCodeFiles(stack, serviceRelDir, cfg.TestPaths, entries)
+func EvaluateDiffCoverage(in DiffCoverageInput) (*DiffCoverageResult, error) {
+	nonTestCodeFiles := ChangedNonTestCodeFiles(in.Stack, in.ServiceRelDir, in.Config.TestPaths, in.Entries)
 	if len(nonTestCodeFiles) == 0 {
-		return &DiffCoverageResult{
-			Status:     "PASS",
-			LinePercent: 100,
-			BranchNote: branchNoteForStack(stack, nil),
-			Note:       "0 coverable non-test lines",
-		}, nil
+		return zeroLineSafePass(in.Stack), nil
 	}
-	if !hasReport {
+	if !in.HasReport {
 		return nil, errors.New("COVERAGE_REPORT_MISSING: unit run did not emit coverage report (add coverage flags, set commands.coverage_report_path, or set quality.diff_coverage.enabled: false)")
 	}
-
-	covered := 0
-	coverable := 0
-	bHit := 0
-	bTot := 0
-	hasBranch := false
-	var uncovered []string
-
+	var acc coverageAccum
 	for _, repoRel := range nonTestCodeFiles {
-		added := diffLines[repoRel]
-		if len(added) == 0 {
-			continue
-		}
-		fc := matchFileCoverage(repoRel, serviceRelDir, coverageByFile)
-		if fc == nil {
-			continue
-		}
-		if fc.HasBranchStats {
-			hasBranch = true
-			bHit += fc.BranchesHit
-			bTot += fc.BranchesTotal
-		}
-		for ln := range added {
-			cov, isExecutable := fc.Lines[ln]
-			if !isExecutable {
-				continue
-			}
-			coverable++
-			if cov {
-				covered++
-			} else {
-				uncovered = append(uncovered, fmt.Sprintf("%s:%d", repoRel, ln))
-			}
-		}
+		scoreFileDiffCoverage(&acc, repoRel, in)
 	}
-
-	if coverable == 0 {
-		return &DiffCoverageResult{
-			Status:      "PASS",
-			LinePercent: 100,
-			BranchNote:  branchNoteForStack(stack, nil),
-			Note:        "0 coverable non-test lines",
-		}, nil
+	if acc.coverable == 0 {
+		return zeroLineSafePass(in.Stack), nil
 	}
-
-	pct := (float64(covered) / float64(coverable)) * 100.0
+	pct := (float64(acc.covered) / float64(acc.coverable)) * 100.0
 	var branchPct *float64
-	if hasBranch && bTot > 0 {
-		v := (float64(bHit) / float64(bTot)) * 100.0
+	if acc.hasBranch && acc.bTot > 0 {
+		v := (float64(acc.bHit) / float64(acc.bTot)) * 100.0
 		branchPct = &v
 	}
-
 	status := "PASS"
-	if pct < cfg.Quality.DiffCoverage.MinLinePercent {
+	if pct < in.Config.Quality.DiffCoverage.MinLinePercent {
 		status = "FAIL"
 	}
 	return &DiffCoverageResult{
 		Status:         status,
 		LinePercent:    pct,
-		CoveredLines:   covered,
-		CoverableLines: coverable,
+		CoveredLines:   acc.covered,
+		CoverableLines: acc.coverable,
 		BranchPercent:  branchPct,
-		BranchNote:     branchNoteForStack(stack, branchPct),
-		UncoveredLines: uncovered,
+		BranchNote:     branchNoteForStack(in.Stack, branchPct),
+		UncoveredLines: acc.uncovered,
 	}, nil
+}
+
+func zeroLineSafePass(stack string) *DiffCoverageResult {
+	return &DiffCoverageResult{
+		Status:      "PASS",
+		LinePercent: 100,
+		BranchNote:  branchNoteForStack(stack, nil),
+		Note:        "0 coverable non-test lines",
+	}
+}
+
+func scoreFileDiffCoverage(acc *coverageAccum, repoRel string, in DiffCoverageInput) {
+	added := in.DiffLines[repoRel]
+	if len(added) == 0 {
+		return
+	}
+	fc := matchFileCoverage(repoRel, in.ServiceRelDir, in.CoverageByFile)
+	if fc == nil {
+		return
+	}
+	if fc.HasBranchStats {
+		acc.hasBranch = true
+		acc.bHit += fc.BranchesHit
+		acc.bTot += fc.BranchesTotal
+	}
+	for ln := range added {
+		cov, isExecutable := fc.Lines[ln]
+		if !isExecutable {
+			continue
+		}
+		acc.coverable++
+		if cov {
+			acc.covered++
+		} else {
+			acc.uncovered = append(acc.uncovered, fmt.Sprintf("%s:%d", repoRel, ln))
+		}
+	}
 }
 
 // ChangedNonTestCodeFiles returns modified/added non-test source files matching the stack language.
@@ -436,10 +448,10 @@ func ParseLizardCSV(csvData []byte) ([]LizardFunction, error) {
 		}
 		nloc, err1 := strconv.Atoi(strings.TrimSpace(rec[0]))
 		ccn, err2 := strconv.Atoi(strings.TrimSpace(rec[1]))
-		toks, _ := strconv.Atoi(strings.TrimSpace(rec[2]))
+		toks := atoiDefault(strings.TrimSpace(rec[2]), 0)
 		params, err3 := strconv.Atoi(strings.TrimSpace(rec[3]))
-		start, _ := strconv.Atoi(strings.TrimSpace(rec[9]))
-		end, _ := strconv.Atoi(strings.TrimSpace(rec[10]))
+		start := atoiDefault(strings.TrimSpace(rec[9]), 0)
+		end := atoiDefault(strings.TrimSpace(rec[10]), 0)
 		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
@@ -472,13 +484,7 @@ func EvaluateComplexity(
 	addedLinesByFile map[string]map[int]bool,
 	cfg config.ComplexityConfig,
 ) *ComplexityResult {
-	baseMap := map[string]LizardFunction{}
-	baseOverload := map[string]LizardFunction{}
-	for _, bf := range baseFuncs {
-		baseMap[bf.File+"::"+bf.Function] = bf
-		baseOverload[fmt.Sprintf("%s::%s/%d", bf.File, bf.Function, bf.Params)] = bf
-	}
-
+	baseMap, baseOverload := indexBaseFunctions(baseFuncs)
 	res := &ComplexityResult{Status: "PASS"}
 	missingNestingWarned := false
 
@@ -490,48 +496,75 @@ func EvaluateComplexity(
 			res.Warnings = append(res.Warnings, "lizard -ENS nesting column missing/blank for one or more constructs; skipped nesting check for those constructs")
 			missingNestingWarned = true
 		}
-
-		bf, isLegacy := baseOverload[fmt.Sprintf("%s::%s/%d", cf.File, cf.Function, cf.Params)]
-		if !isLegacy {
-			bf, isLegacy = baseMap[cf.File+"::"+cf.Function]
+		if bf, ok := lookupBaseFunction(cf, baseMap, baseOverload); ok && isOversizedLegacy(bf, cfg) {
+			res.Violations = append(res.Violations, checkLegacyRegression(bf, cf)...)
+			continue
 		}
-		if isLegacy {
-			alreadyOversized := bf.CCN > cfg.MaxCCN || bf.NLOC > cfg.MaxFunctionNLOC || bf.Params > cfg.MaxParameters || (bf.HasNesting && bf.Nesting > cfg.MaxNestingDepth)
-			if alreadyOversized {
-				if cf.CCN > bf.CCN {
-					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy CCN regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.CCN, cf.CCN))
-				}
-				if cf.NLOC > bf.NLOC {
-					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy NLOC regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.NLOC, cf.NLOC))
-				}
-				if cf.Params > bf.Params {
-					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy parameters regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.Params, cf.Params))
-				}
-				if cf.HasNesting && bf.HasNesting && cf.Nesting > bf.Nesting {
-					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy nesting depth regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.Nesting, cf.Nesting))
-				}
-				continue
-			}
-		}
-
-		if cf.CCN > cfg.MaxCCN {
-			res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: CCN %d > max %d", cf.File, cf.StartLine, cf.Function, cf.CCN, cfg.MaxCCN))
-		}
-		if cf.HasNesting && cf.Nesting > cfg.MaxNestingDepth {
-			res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: nesting depth %d > max %d", cf.File, cf.StartLine, cf.Function, cf.Nesting, cfg.MaxNestingDepth))
-		}
-		if cf.NLOC > cfg.MaxFunctionNLOC {
-			res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: NLOC %d > max %d", cf.File, cf.StartLine, cf.Function, cf.NLOC, cfg.MaxFunctionNLOC))
-		}
-		if cf.Params > cfg.MaxParameters {
-			res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: parameters %d > max %d", cf.File, cf.StartLine, cf.Function, cf.Params, cfg.MaxParameters))
-		}
+		res.Violations = append(res.Violations, checkFunctionCeilings(cf, cfg)...)
 	}
-
 	if len(res.Violations) > 0 {
 		res.Status = "FAIL"
 	}
 	return res
+}
+
+func indexBaseFunctions(baseFuncs []LizardFunction) (map[string]LizardFunction, map[string]LizardFunction) {
+	baseMap := map[string]LizardFunction{}
+	baseOverload := map[string]LizardFunction{}
+	for _, bf := range baseFuncs {
+		baseMap[bf.File+"::"+bf.Function] = bf
+		baseOverload[fmt.Sprintf("%s::%s/%d", bf.File, bf.Function, bf.Params)] = bf
+	}
+	return baseMap, baseOverload
+}
+
+func lookupBaseFunction(cf LizardFunction, baseMap, baseOverload map[string]LizardFunction) (LizardFunction, bool) {
+	if bf, ok := baseOverload[fmt.Sprintf("%s::%s/%d", cf.File, cf.Function, cf.Params)]; ok {
+		return bf, true
+	}
+	bf, ok := baseMap[cf.File+"::"+cf.Function]
+	return bf, ok
+}
+
+func isOversizedLegacy(bf LizardFunction, cfg config.ComplexityConfig) bool {
+	return bf.CCN > cfg.MaxCCN ||
+		bf.NLOC > cfg.MaxFunctionNLOC ||
+		bf.Params > cfg.MaxParameters ||
+		(bf.HasNesting && bf.Nesting > cfg.MaxNestingDepth)
+}
+
+func checkLegacyRegression(bf, cf LizardFunction) []string {
+	var out []string
+	if cf.CCN > bf.CCN {
+		out = append(out, fmt.Sprintf("%s:%d %s: legacy CCN regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.CCN, cf.CCN))
+	}
+	if cf.NLOC > bf.NLOC {
+		out = append(out, fmt.Sprintf("%s:%d %s: legacy NLOC regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.NLOC, cf.NLOC))
+	}
+	if cf.Params > bf.Params {
+		out = append(out, fmt.Sprintf("%s:%d %s: legacy parameters regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.Params, cf.Params))
+	}
+	if cf.HasNesting && bf.HasNesting && cf.Nesting > bf.Nesting {
+		out = append(out, fmt.Sprintf("%s:%d %s: legacy nesting depth regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.Nesting, cf.Nesting))
+	}
+	return out
+}
+
+func checkFunctionCeilings(cf LizardFunction, cfg config.ComplexityConfig) []string {
+	var out []string
+	if cf.CCN > cfg.MaxCCN {
+		out = append(out, fmt.Sprintf("%s:%d %s: CCN %d > max %d", cf.File, cf.StartLine, cf.Function, cf.CCN, cfg.MaxCCN))
+	}
+	if cf.HasNesting && cf.Nesting > cfg.MaxNestingDepth {
+		out = append(out, fmt.Sprintf("%s:%d %s: nesting depth %d > max %d", cf.File, cf.StartLine, cf.Function, cf.Nesting, cfg.MaxNestingDepth))
+	}
+	if cf.NLOC > cfg.MaxFunctionNLOC {
+		out = append(out, fmt.Sprintf("%s:%d %s: NLOC %d > max %d", cf.File, cf.StartLine, cf.Function, cf.NLOC, cfg.MaxFunctionNLOC))
+	}
+	if cf.Params > cfg.MaxParameters {
+		out = append(out, fmt.Sprintf("%s:%d %s: parameters %d > max %d", cf.File, cf.StartLine, cf.Function, cf.Params, cfg.MaxParameters))
+	}
+	return out
 }
 
 // FilterDeadCodeByDiff restricts dead-code diagnostics strictly to added/modified lines relative to BASE_SHA.
@@ -621,7 +654,14 @@ func parseLinePrefix(s string) int {
 	if dot >= 0 {
 		s = s[:dot]
 	}
-	v, _ := strconv.Atoi(s)
+	return atoiDefault(s, 0)
+}
+
+func atoiDefault(s string, def int) int {
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return def
+	}
 	return v
 }
 

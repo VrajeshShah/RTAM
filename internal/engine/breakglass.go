@@ -54,13 +54,16 @@ func NotifyBreakGlassWebhook(ctx context.Context, webhookURL string, commitSHA s
 	if strings.TrimSpace(webhookURL) == "" || info == nil || !info.Active {
 		return nil
 	}
-	payload, _ := json.Marshal(map[string]any{
+	payload, err := json.Marshal(map[string]any{
 		"event":       "rtam.break_glass",
 		"commit_sha":  commitSHA,
 		"incident_id": info.IncidentID,
 		"reason":      info.Reason,
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 	})
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(payload))
 	if err != nil {
 		return err

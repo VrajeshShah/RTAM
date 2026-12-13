@@ -287,53 +287,46 @@ func (s *Store) LoadOrRecover() (*RunState, []LedgerEvent, error) {
 		}
 		return nil, nil, err
 	}
-
 	if len(raw) == 0 {
 		return newInitialRunState(s.RunID, s.RepoID), nil, nil
 	}
+	events, validEndOffset, truncatedTail, err := parseLedgerEvents(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if truncatedTail {
+		if err := truncateEventsFile(eventsPath, validEndOffset); err != nil {
+			return nil, nil, err
+		}
+	}
+	st, err := replayLedgerState(s.RunID, s.RepoID, events)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.ensureStateSynced(st); err != nil {
+		return nil, nil, err
+	}
+	return st, events, nil
+}
 
+func parseLedgerEvents(raw []byte) ([]LedgerEvent, int, bool, error) {
 	var events []LedgerEvent
 	lines := bytes.Split(raw, []byte("\n"))
 	validEndOffset := 0
-	truncatedTail := false
-
 	for idx, l := range lines {
 		isLast := idx == len(lines)-1
 		if len(l) == 0 {
 			if !isLast {
-				return nil, nil, fmt.Errorf("%w: empty line at %d", ErrStateLedgerCorrupted, idx+1)
+				return nil, 0, false, fmt.Errorf("%w: empty line at %d", ErrStateLedgerCorrupted, idx+1)
 			}
 			continue
 		}
-		var ev LedgerEvent
-		if err := json.Unmarshal(l, &ev); err != nil {
-			if isLast {
-				truncatedTail = true
-				break
-			}
-			return nil, nil, fmt.Errorf("%w: invalid json at line %d: %v", ErrStateLedgerCorrupted, idx+1, err)
+		ev, isTruncated, err := parseSingleLedgerLine(l, idx, isLast, raw[len(raw)-1] != '\n', events)
+		if err != nil {
+			return nil, 0, false, err
 		}
-		// Ensure trailing newline was present if last line.
-		if isLast && raw[len(raw)-1] != '\n' {
-			// Complete JSON without newline: treat as truncated tail if checksum fails, or accept if valid.
-			expectedHash := computeEventHash(ev)
-			if ev.EventHash != expectedHash {
-				truncatedTail = true
-				break
-			}
-		}
-		if ev.Seq != len(events)+1 {
-			return nil, nil, fmt.Errorf("%w: unexpected seq %d (want %d)", ErrStateLedgerCorrupted, ev.Seq, len(events)+1)
-		}
-		expectedPrev := ""
-		if len(events) > 0 {
-			expectedPrev = events[len(events)-1].EventHash
-		}
-		if ev.PrevHash != expectedPrev {
-			return nil, nil, fmt.Errorf("%w: broken prev_hash at seq %d", ErrStateLedgerCorrupted, ev.Seq)
-		}
-		if ev.EventHash != computeEventHash(ev) {
-			return nil, nil, fmt.Errorf("%w: hash mismatch at seq %d", ErrStateLedgerCorrupted, ev.Seq)
+		if isTruncated {
+			return events, validEndOffset, true, nil
 		}
 		events = append(events, ev)
 		validEndOffset += len(l)
@@ -341,37 +334,62 @@ func (s *Store) LoadOrRecover() (*RunState, []LedgerEvent, error) {
 			validEndOffset++
 		}
 	}
+	return events, validEndOffset, false, nil
+}
 
-	if truncatedTail {
-		f, err := os.OpenFile(eventsPath, os.O_WRONLY, FilePerm)
-		if err != nil {
-			return nil, nil, err
+func parseSingleLedgerLine(line []byte, idx int, isLast, missingNewline bool, events []LedgerEvent) (LedgerEvent, bool, error) {
+	var ev LedgerEvent
+	if err := json.Unmarshal(line, &ev); err != nil {
+		if isLast {
+			return LedgerEvent{}, true, nil
 		}
-		if err := f.Truncate(int64(validEndOffset)); err != nil {
-			_ = f.Close()
-			return nil, nil, err
-		}
-		if err := f.Sync(); err != nil {
-			_ = f.Close()
-			return nil, nil, err
-		}
-		_ = f.Close()
+		return LedgerEvent{}, false, fmt.Errorf("%w: invalid json at line %d: %v", ErrStateLedgerCorrupted, idx+1, err)
 	}
+	if isLast && missingNewline && ev.EventHash != computeEventHash(ev) {
+		return LedgerEvent{}, true, nil
+	}
+	if ev.Seq != len(events)+1 {
+		return LedgerEvent{}, false, fmt.Errorf("%w: unexpected seq %d (want %d)", ErrStateLedgerCorrupted, ev.Seq, len(events)+1)
+	}
+	expectedPrev := ""
+	if len(events) > 0 {
+		expectedPrev = events[len(events)-1].EventHash
+	}
+	if ev.PrevHash != expectedPrev {
+		return LedgerEvent{}, false, fmt.Errorf("%w: broken prev_hash at seq %d", ErrStateLedgerCorrupted, ev.Seq)
+	}
+	if ev.EventHash != computeEventHash(ev) {
+		return LedgerEvent{}, false, fmt.Errorf("%w: hash mismatch at seq %d", ErrStateLedgerCorrupted, ev.Seq)
+	}
+	return ev, false, nil
+}
 
-	st := newInitialRunState(s.RunID, s.RepoID)
+func truncateEventsFile(eventsPath string, validEndOffset int) error {
+	f, err := os.OpenFile(eventsPath, os.O_WRONLY, FilePerm)
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(int64(validEndOffset)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func replayLedgerState(runID, repoID string, events []LedgerEvent) (*RunState, error) {
+	st := newInitialRunState(runID, repoID)
 	for _, ev := range events {
 		if err := applyEvent(st, ev); err != nil {
-			return nil, nil, fmt.Errorf("%w: %v", ErrStateLedgerCorrupted, err)
+			return nil, fmt.Errorf("%w: %v", ErrStateLedgerCorrupted, err)
 		}
 		st.LastEventHash = ev.EventHash
 		st.EventCount = ev.Seq
 	}
-
-	// Ensure state.json matches replayed events.
-	if err := s.ensureStateSynced(st); err != nil {
-		return nil, nil, err
-	}
-	return st, events, nil
+	return st, nil
 }
 
 func (s *Store) ensureStateSynced(replayed *RunState) error {
@@ -459,7 +477,10 @@ func (s *Store) SaveSnapshot(round int, repoRoot, serviceRelDir string, entries 
 			return "", err
 		}
 	}
-	delRaw, _ := json.MarshalIndent(map[string]any{"deleted_paths": deleted}, "", "  ")
+	delRaw, err := json.MarshalIndent(map[string]any{"deleted_paths": deleted}, "", "  ")
+	if err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(filepath.Join(snapDir, "deleted_paths.json"), delRaw, FilePerm); err != nil {
 		return "", err
 	}
@@ -504,30 +525,36 @@ func applyEvent(st *RunState, ev LedgerEvent) error {
 	}
 	switch ev.EventType {
 	case "RUN_STARTED":
-		b, _ := json.Marshal(p)
+		b, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
 		return json.Unmarshal(b, st)
 	case "STATE_PATCH":
-		// Overlay patched fields deterministically onto st.
-		cur, _ := json.Marshal(st)
-		var m map[string]any
-		_ = json.Unmarshal(cur, &m)
-		for k, v := range p {
-			m[k] = v
-		}
-		merged, _ := json.Marshal(m)
-		return json.Unmarshal(merged, st)
+		return patchRunStateFields(st, p)
 	default:
-		// Audit/informational ledger events (e.g. STAGE5_GATE_EXHAUSTED, AUDIT_REGRESSION) may include state_patch.
 		if patch, ok := p["state_patch"].(map[string]any); ok {
-			cur, _ := json.Marshal(st)
-			var m map[string]any
-			_ = json.Unmarshal(cur, &m)
-			for k, v := range patch {
-				m[k] = v
-			}
-			merged, _ := json.Marshal(m)
-			return json.Unmarshal(merged, st)
+			return patchRunStateFields(st, patch)
 		}
 		return nil
 	}
+}
+
+func patchRunStateFields(st *RunState, patch map[string]any) error {
+	cur, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(cur, &m); err != nil {
+		return err
+	}
+	for k, v := range patch {
+		m[k] = v
+	}
+	merged, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(merged, st)
 }

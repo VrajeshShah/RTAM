@@ -239,80 +239,107 @@ func Uninstall(ctx context.Context, removeImage, removeBinary bool) (*UninstallR
 	if err != nil {
 		return nil, err
 	}
-	res := &UninstallResult{OK: true}
-
-	// Abort if any run still holds an exclusive lock.
-	runsRoot := filepath.Join(rtamHome, "runs")
-	if repoDirs, err := os.ReadDir(runsRoot); err == nil {
-		for _, rd := range repoDirs {
-			if !rd.IsDir() {
-				continue
-			}
-			repoPath := filepath.Join(runsRoot, rd.Name())
-			runDirs, rerr := os.ReadDir(repoPath)
-			if rerr != nil {
-				continue
-			}
-			for _, runEntry := range runDirs {
-				if !runEntry.IsDir() {
-					continue
-				}
-				store := &state.Store{
-					RootDir: rtamHome,
-					RepoID:  rd.Name(),
-					RunID:   runEntry.Name(),
-					RunDir:  filepath.Join(repoPath, runEntry.Name()),
-				}
-				unlock, lerr := store.Lock(true)
-				if lerr != nil {
-					return nil, fmt.Errorf("cannot uninstall while run %s is active: %w", runEntry.Name(), lerr)
-				}
-				unlock()
-			}
-		}
+	if err := ensureNoActiveRunLocks(rtamHome); err != nil {
+		return nil, err
 	}
-
-	// Clean any stale containers/networks/volumes labeled rtam-run-id.
+	res := &UninstallResult{OK: true}
 	if env, cerr := gateRuntime.DetectContainerEnv(ctx); cerr == nil {
 		pruneRTAMContainerResources(ctx, env)
-		if removeImage {
-			cmd := exec.CommandContext(ctx, env.Binary, "rmi", "-f", "rtam-gates:local")
-			cmd.Env = env.SubprocessEnv()
-			if cmd.Run() == nil {
-				res.RemovedImage = "rtam-gates:local"
-			}
+		if removeImage && removeLocalGateImage(ctx, env) {
+			res.RemovedImage = "rtam-gates:local"
 		}
 	}
-
 	if _, err := os.Stat(rtamHome); err == nil {
 		if err := os.RemoveAll(rtamHome); err != nil {
 			return nil, fmt.Errorf("remove %s: %w", rtamHome, err)
 		}
 		res.RemovedPaths = append(res.RemovedPaths, rtamHome)
 	}
-
-	skillDirs, err := SkillTargetDirs("user", "", "all")
-	if err == nil {
-		for _, sd := range skillDirs {
-			if _, serr := os.Stat(sd); serr == nil {
-				if rerr := os.RemoveAll(sd); rerr != nil {
-					return nil, fmt.Errorf("remove skill %s: %w", sd, rerr)
-				}
-				res.RemovedPaths = append(res.RemovedPaths, sd)
-			}
-		}
+	removedSkills, err := removeUserSkillInstalls()
+	if err != nil {
+		return nil, err
 	}
-
-	if exe, err := os.Executable(); err == nil {
-		res.BinaryPath = exe
-		if removeBinary {
-			if rerr := os.Remove(exe); rerr == nil {
-				res.BinaryRemoved = true
-				res.RemovedPaths = append(res.RemovedPaths, exe)
-			}
-		}
-	}
+	res.RemovedPaths = append(res.RemovedPaths, removedSkills...)
+	removeSelfExecutable(res, removeBinary)
 	return res, nil
+}
+
+func ensureNoActiveRunLocks(rtamHome string) error {
+	runsRoot := filepath.Join(rtamHome, "runs")
+	repoDirs, err := os.ReadDir(runsRoot)
+	if err != nil {
+		return nil
+	}
+	for _, rd := range repoDirs {
+		if !rd.IsDir() {
+			continue
+		}
+		if err := checkRepoRunLocks(rtamHome, runsRoot, rd.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
+	repoPath := filepath.Join(runsRoot, repoID)
+	runDirs, err := os.ReadDir(repoPath)
+	if err != nil {
+		return nil
+	}
+	for _, runEntry := range runDirs {
+		if !runEntry.IsDir() {
+			continue
+		}
+		store := &state.Store{
+			RootDir: rtamHome, RepoID: repoID, RunID: runEntry.Name(),
+			RunDir: filepath.Join(repoPath, runEntry.Name()),
+		}
+		unlock, lerr := store.Lock(true)
+		if lerr != nil {
+			return fmt.Errorf("cannot uninstall while run %s is active: %w", runEntry.Name(), lerr)
+		}
+		unlock()
+	}
+	return nil
+}
+
+func removeLocalGateImage(ctx context.Context, env *gateRuntime.ContainerEnv) bool {
+	cmd := exec.CommandContext(ctx, env.Binary, "rmi", "-f", "rtam-gates:local")
+	cmd.Env = env.SubprocessEnv()
+	return cmd.Run() == nil
+}
+
+func removeUserSkillInstalls() ([]string, error) {
+	skillDirs, err := SkillTargetDirs("user", "", "all")
+	if err != nil {
+		return nil, nil
+	}
+	var removed []string
+	for _, sd := range skillDirs {
+		if _, serr := os.Stat(sd); serr != nil {
+			continue
+		}
+		if rerr := os.RemoveAll(sd); rerr != nil {
+			return nil, fmt.Errorf("remove skill %s: %w", sd, rerr)
+		}
+		removed = append(removed, sd)
+	}
+	return removed, nil
+}
+
+func removeSelfExecutable(res *UninstallResult, removeBinary bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	res.BinaryPath = exe
+	if removeBinary {
+		if rerr := os.Remove(exe); rerr == nil {
+			res.BinaryRemoved = true
+			res.RemovedPaths = append(res.RemovedPaths, exe)
+		}
+	}
 }
 
 func pruneRTAMContainerResources(ctx context.Context, env *gateRuntime.ContainerEnv) {

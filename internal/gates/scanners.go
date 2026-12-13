@@ -19,55 +19,69 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ScannerContext groups common repository, reporting, and container inputs for scanner gates.
+type ScannerContext struct {
+	RepoRoot      string
+	ServiceRelDir string
+	ReportsDir    string
+	GateImage     string
+	CIMode        bool
+	Entries       []state.ChangedEntry
+}
+
 type containerMount struct {
 	hostPath      string
 	containerPath string
 	readOnly      bool
 }
 
-// runResolvedTool runs a host binary or its container fallback uniformly with optional stdin.
-func runResolvedTool(
-	ctx context.Context,
-	resolved *ResolvedTool,
-	workDir string,
-	mounts []containerMount,
-	hostArgs []string,
-	containerArgs []string,
-	stdin []byte,
-) ([]byte, error) {
+type toolExecSpec struct {
+	Resolved      *ResolvedTool
+	WorkDir       string
+	Mounts        []containerMount
+	HostArgs      []string
+	ContainerArgs []string
+	Stdin         []byte
+}
+
+func runResolvedTool(ctx context.Context, spec toolExecSpec) ([]byte, error) {
 	var cmd *exec.Cmd
-	if resolved.Mode == ModeContainer {
-		args := []string{"run", "--rm"}
-		if stdin != nil {
-			args = append(args, "-i")
-		}
-		if workDir != "" {
-			args = append(args, "-w", workDir)
-		}
-		for _, m := range mounts {
-			mode := ":rw"
-			if m.readOnly {
-				mode = ":ro"
-			}
-			args = append(args, "-v", fmt.Sprintf("%s:%s%s%s", m.hostPath, m.containerPath, mode, resolved.SELinuxSuffix))
-		}
-		args = append(args, resolved.GateImage)
-		args = append(args, containerArgs...)
-		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, args...)
+	if spec.Resolved.Mode == ModeContainer {
+		args := buildContainerRunArgs(spec)
+		cmd = exec.CommandContext(ctx, spec.Resolved.ContainerRuntime, args...)
 	} else {
-		cmd = exec.CommandContext(ctx, resolved.BinaryPath, hostArgs...)
-		if workDir != "" {
-			cmd.Dir = workDir
+		cmd = exec.CommandContext(ctx, spec.Resolved.BinaryPath, spec.HostArgs...)
+		if spec.WorkDir != "" {
+			cmd.Dir = spec.WorkDir
 		}
 	}
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
+	if spec.Stdin != nil {
+		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	err := cmd.Run()
 	return out.Bytes(), err
+}
+
+func buildContainerRunArgs(spec toolExecSpec) []string {
+	args := []string{"run", "--rm"}
+	if spec.Stdin != nil {
+		args = append(args, "-i")
+	}
+	if spec.WorkDir != "" {
+		args = append(args, "-w", spec.WorkDir)
+	}
+	for _, m := range spec.Mounts {
+		mode := ":rw"
+		if m.readOnly {
+			mode = ":ro"
+		}
+		args = append(args, "-v", fmt.Sprintf("%s:%s%s%s", m.hostPath, m.containerPath, mode, spec.Resolved.SELinuxSuffix))
+	}
+	args = append(args, spec.Resolved.GateImage)
+	return append(args, spec.ContainerArgs...)
 }
 
 func nonDeletedRepoFiles(entries []state.ChangedEntry) []string {
@@ -82,12 +96,7 @@ func nonDeletedRepoFiles(entries []state.ChangedEntry) []string {
 }
 
 // RunOpenGrep executes OpenGrep using RTAM-authored MIT rules plus any repo-local overrides.
-func RunOpenGrep(
-	ctx context.Context,
-	repoRoot, tmpRulesDir, gateImage string,
-	ciMode bool,
-	entries []state.ChangedEntry,
-) error {
+func RunOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage string, ciMode bool, entries []state.ChangedEntry) error {
 	targets := nonDeletedRepoFiles(entries)
 	if len(targets) == 0 {
 		return nil
@@ -101,21 +110,18 @@ func RunOpenGrep(
 	if err != nil {
 		return err
 	}
-
 	hostArgs := append([]string{"scan", "--config", tmpRulesDir, "--error", "--quiet", "--"}, targets...)
 	containerArgs := []string{"opengrep", "scan", "--config", "/rules", "--error", "--quiet", "--"}
 	for _, t := range targets {
 		containerArgs = append(containerArgs, "/workspace/"+t)
 	}
-	mounts := []containerMount{
-		{hostPath: repoRoot, containerPath: "/workspace", readOnly: true},
-		{hostPath: tmpRulesDir, containerPath: "/rules", readOnly: true},
-	}
-	workDir := repoRoot
-	if resolved.Mode == ModeContainer {
-		workDir = "/workspace"
-	}
-	out, err := runResolvedTool(ctx, resolved, workDir, mounts, hostArgs, containerArgs, nil)
+	out, err := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      resolved,
+		WorkDir:       containerWorkDir(resolved, repoRoot),
+		Mounts:        []containerMount{{repoRoot, "/workspace", true}, {tmpRulesDir, "/rules", true}},
+		HostArgs:      hostArgs,
+		ContainerArgs: containerArgs,
+	})
 	if err != nil {
 		return fmt.Errorf("OPENGREP_FINDING: %s", strings.TrimSpace(string(out)))
 	}
@@ -123,79 +129,26 @@ func RunOpenGrep(
 }
 
 // RunJSCPD executes diff-scoped copy-paste duplication detection over changed non-test source files.
-func RunJSCPD(
-	ctx context.Context,
-	repoRoot, serviceRelDir, reportsDir, gateImage string,
-	ciMode bool,
-	cfg *config.RepoConfig,
-	entries []state.ChangedEntry,
-	totalChangedNonTestLines int,
-) (*DuplicationResult, error) {
+func RunJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig, totalChangedNonTestLines int) (*DuplicationResult, error) {
 	if cfg.Quality.Duplication.Enabled != nil && !*cfg.Quality.Duplication.Enabled {
 		return &DuplicationResult{Status: "SKIPPED"}, nil
 	}
-	files := ChangedNonTestCodeFiles(cfg.Stack, serviceRelDir, cfg.TestPaths, entries)
+	files := ChangedNonTestCodeFiles(cfg.Stack, sc.ServiceRelDir, cfg.TestPaths, sc.Entries)
 	if len(files) == 0 {
 		return &DuplicationResult{Status: "PASS"}, nil
 	}
-
-	resolved, err := ResolveTool(ctx, ToolSpec{Name: "jscpd"}, gateImage, ciMode)
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "jscpd"}, sc.GateImage, sc.CIMode)
 	if err != nil {
 		return nil, err
 	}
-
-	outDir := filepath.Join(reportsDir, "jscpd")
+	outDir := filepath.Join(sc.ReportsDir, "jscpd")
 	if err := os.MkdirAll(outDir, state.DirPerm); err != nil {
 		return nil, err
 	}
-
-	scanTargetHost := repoRoot
-	if serviceRelDir != "" && serviceRelDir != "." {
-		scanTargetHost = filepath.Join(repoRoot, filepath.FromSlash(serviceRelDir))
+	raw, err := execJSCPD(ctx, resolved, sc, cfg, outDir)
+	if err != nil {
+		return nil, err
 	}
-	scanTargetContainer := "/workspace"
-	if serviceRelDir != "" && serviceRelDir != "." {
-		scanTargetContainer = "/workspace/" + serviceRelDir
-	}
-
-	var ignoreGlobs []string
-	for _, d := range cfg.Manifest.ExcludedBuildDirs {
-		d = strings.Trim(filepath.ToSlash(d), "/")
-		if d != "" {
-			ignoreGlobs = append(ignoreGlobs, "**/"+d+"/**")
-		}
-	}
-	if cfg.Quality.Duplication.IgnoreTestPaths == nil || *cfg.Quality.Duplication.IgnoreTestPaths {
-		ignoreGlobs = append(ignoreGlobs, cfg.TestPaths...)
-	}
-
-	hostArgs := []string{"--silent", "--reporters", "json", "--output", outDir}
-	containerArgs := []string{"jscpd", "--silent", "--reporters", "json", "--output", "/reports"}
-	if len(ignoreGlobs) > 0 {
-		joined := strings.Join(ignoreGlobs, ",")
-		hostArgs = append(hostArgs, "--ignore", joined)
-		containerArgs = append(containerArgs, "--ignore", joined)
-	}
-	hostArgs = append(hostArgs, scanTargetHost)
-	containerArgs = append(containerArgs, scanTargetContainer)
-	mounts := []containerMount{
-		{hostPath: repoRoot, containerPath: "/workspace", readOnly: true},
-		{hostPath: outDir, containerPath: "/reports", readOnly: false},
-	}
-	workDir := repoRoot
-	if resolved.Mode == ModeContainer {
-		workDir = "/workspace"
-	}
-	out, rerr := runResolvedTool(ctx, resolved, workDir, mounts, hostArgs, containerArgs, nil)
-	reportPath := filepath.Join(outDir, "jscpd-report.json")
-	raw, readErr := os.ReadFile(reportPath)
-	if readErr != nil {
-		if rerr != nil {
-			return nil, fmt.Errorf("jscpd failed: %w\n%s", rerr, strings.TrimSpace(string(out)))
-		}
-		return nil, fmt.Errorf("jscpd report missing at %s: %w", reportPath, readErr)
-	}
-
 	modSet := map[string]bool{}
 	for _, f := range files {
 		modSet[filepath.ToSlash(f)] = true
@@ -211,74 +164,116 @@ func RunJSCPD(
 	return ParseJSCPDReport(raw, modSet, maxClone, maxPct, totalChangedNonTestLines)
 }
 
+func execJSCPD(ctx context.Context, resolved *ResolvedTool, sc ScannerContext, cfg *config.RepoConfig, outDir string) ([]byte, error) {
+	scanHost, scanCont := serviceScanTargets(sc.RepoRoot, sc.ServiceRelDir)
+	hostArgs := []string{"--silent", "--reporters", "json", "--output", outDir}
+	contArgs := []string{"jscpd", "--silent", "--reporters", "json", "--output", "/reports"}
+	if ignores := buildJSCPDIgnoreGlobs(cfg); len(ignores) > 0 {
+		joined := strings.Join(ignores, ",")
+		hostArgs = append(hostArgs, "--ignore", joined)
+		contArgs = append(contArgs, "--ignore", joined)
+	}
+	hostArgs = append(hostArgs, scanHost)
+	contArgs = append(contArgs, scanCont)
+	out, rerr := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      resolved,
+		WorkDir:       containerWorkDir(resolved, sc.RepoRoot),
+		Mounts:        []containerMount{{sc.RepoRoot, "/workspace", true}, {outDir, "/reports", false}},
+		HostArgs:      hostArgs,
+		ContainerArgs: contArgs,
+	})
+	reportPath := filepath.Join(outDir, "jscpd-report.json")
+	raw, readErr := os.ReadFile(reportPath)
+	if readErr != nil {
+		if rerr != nil {
+			return nil, fmt.Errorf("jscpd failed: %w\n%s", rerr, strings.TrimSpace(string(out)))
+		}
+		return nil, fmt.Errorf("jscpd report missing at %s: %w", reportPath, readErr)
+	}
+	return raw, nil
+}
+
+func serviceScanTargets(repoRoot, serviceRelDir string) (string, string) {
+	if serviceRelDir == "" || serviceRelDir == "." {
+		return repoRoot, "/workspace"
+	}
+	return filepath.Join(repoRoot, filepath.FromSlash(serviceRelDir)), "/workspace/" + serviceRelDir
+}
+
+func buildJSCPDIgnoreGlobs(cfg *config.RepoConfig) []string {
+	var globs []string
+	for _, d := range cfg.Manifest.ExcludedBuildDirs {
+		if d = strings.Trim(filepath.ToSlash(d), "/"); d != "" {
+			globs = append(globs, "**/"+d+"/**")
+		}
+	}
+	if cfg.Quality.Duplication.IgnoreTestPaths == nil || *cfg.Quality.Duplication.IgnoreTestPaths {
+		globs = append(globs, cfg.TestPaths...)
+	}
+	return globs
+}
+
 // RunLizardComplexity runs `lizard -ENS --csv` against changed non-test code files and BASE_SHA baselines.
-func RunLizardComplexity(
-	ctx context.Context,
-	git *state.GitClient,
-	baseSHA, serviceRelDir, gateImage string,
-	ciMode bool,
-	cfg *config.RepoConfig,
-	entries []state.ChangedEntry,
-	addedLinesByFile map[string]map[int]bool,
-) (*ComplexityResult, error) {
+func RunLizardComplexity(ctx context.Context, scCtx ScannerContext, git *state.GitClient, baseSHA string, cfg *config.RepoConfig, addedLinesByFile map[string]map[int]bool) (*ComplexityResult, error) {
 	if cfg.Quality.Complexity.Enabled != nil && !*cfg.Quality.Complexity.Enabled {
 		return &ComplexityResult{Status: "SKIPPED"}, nil
 	}
-	files := ChangedNonTestCodeFiles(cfg.Stack, serviceRelDir, cfg.TestPaths, entries)
+	files := ChangedNonTestCodeFiles(cfg.Stack, scCtx.ServiceRelDir, cfg.TestPaths, scCtx.Entries)
 	if len(files) == 0 {
 		return &ComplexityResult{Status: "PASS"}, nil
 	}
-
-	resolved, err := ResolveTool(ctx, ToolSpec{Name: "lizard"}, gateImage, ciMode)
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "lizard"}, scCtx.GateImage, scCtx.CIMode)
 	if err != nil {
 		return nil, err
 	}
-
 	curFuncs, err := runLizardOnFiles(ctx, resolved, git.RepoRoot, files)
 	if err != nil {
 		return nil, err
 	}
+	baseFuncs := collectBaseLizardFuncs(ctx, resolved, git, baseSHA, files)
+	return EvaluateComplexity(baseFuncs, curFuncs, addedLinesByFile, cfg.Quality.Complexity), nil
+}
 
-	// Materialize BASE_SHA versions of modified files in a temp dir for Legacy Non-Regression.
-	var baseFuncs []LizardFunction
+func collectBaseLizardFuncs(ctx context.Context, resolved *ResolvedTool, git *state.GitClient, baseSHA string, files []string) []LizardFunction {
 	tmpBase, err := os.MkdirTemp("", "rtam-lizard-base-*")
-	if err == nil {
-		defer os.RemoveAll(tmpBase)
-		var baseTargets []string
-		for _, f := range files {
-			raw, berr := git.ShowFile(ctx, baseSHA, f)
-			if berr != nil {
-				continue
-			}
-			dst := filepath.Join(tmpBase, filepath.FromSlash(f))
-			if mkErr := os.MkdirAll(filepath.Dir(dst), state.DirPerm); mkErr == nil {
-				if wErr := os.WriteFile(dst, raw, state.FilePerm); wErr == nil {
-					baseTargets = append(baseTargets, f)
-				}
-			}
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(tmpBase)
+	var baseTargets []string
+	for _, f := range files {
+		raw, berr := git.ShowFile(ctx, baseSHA, f)
+		if berr != nil {
+			continue
 		}
-		if len(baseTargets) > 0 {
-			if parsed, berr := runLizardOnFiles(ctx, resolved, tmpBase, baseTargets); berr == nil {
-				baseFuncs = parsed
-			}
+		dst := filepath.Join(tmpBase, filepath.FromSlash(f))
+		if os.MkdirAll(filepath.Dir(dst), state.DirPerm) == nil && os.WriteFile(dst, raw, state.FilePerm) == nil {
+			baseTargets = append(baseTargets, f)
 		}
 	}
-
-	return EvaluateComplexity(baseFuncs, curFuncs, addedLinesByFile, cfg.Quality.Complexity), nil
+	if len(baseTargets) == 0 {
+		return nil
+	}
+	parsed, berr := runLizardOnFiles(ctx, resolved, tmpBase, baseTargets)
+	if berr != nil {
+		return nil
+	}
+	return parsed
 }
 
 func runLizardOnFiles(ctx context.Context, resolved *ResolvedTool, rootDir string, relFiles []string) ([]LizardFunction, error) {
 	hostArgs := append([]string{"-ENS", "--csv", "--"}, relFiles...)
-	containerArgs := []string{"lizard", "-ENS", "--csv", "--"}
+	contArgs := []string{"lizard", "-ENS", "--csv", "--"}
 	for _, f := range relFiles {
-		containerArgs = append(containerArgs, "/workspace/"+f)
+		contArgs = append(contArgs, "/workspace/"+f)
 	}
-	mounts := []containerMount{{hostPath: rootDir, containerPath: "/workspace", readOnly: true}}
-	workDir := rootDir
-	if resolved.Mode == ModeContainer {
-		workDir = "/workspace"
-	}
-	out, err := runResolvedTool(ctx, resolved, workDir, mounts, hostArgs, containerArgs, nil)
+	out, err := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      resolved,
+		WorkDir:       containerWorkDir(resolved, rootDir),
+		Mounts:        []containerMount{{rootDir, "/workspace", true}},
+		HostArgs:      hostArgs,
+		ContainerArgs: contArgs,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("lizard failed: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -293,15 +288,43 @@ func runLizardOnFiles(ctx context.Context, resolved *ResolvedTool, rootDir strin
 }
 
 // RunOSVAndLicenses runs osv-scanner (vulnerabilities + CycloneDX SBOM) and conftest licenses.rego.
-func RunOSVAndLicenses(
-	ctx context.Context,
-	repoRoot, serviceRelDir, tmpPolicyDir, reportsDir, gateImage string,
-	ciMode bool,
-	entries []state.ChangedEntry,
-	lockfileGlobs []string,
-	onlyWhenLockfilesChanged bool,
-) (string, error) {
-	var changedLocks []string
+func RunOSVAndLicenses(ctx context.Context, sc ScannerContext, tmpPolicyDir, reportsDir string, lockfileGlobs []string, onlyWhenLockfilesChanged bool) (string, error) {
+	changedLocks := matchingLockfiles(sc.Entries, sc.ServiceRelDir, lockfileGlobs)
+	if onlyWhenLockfilesChanged && len(changedLocks) == 0 {
+		return "", nil
+	}
+	osvRes, err := ResolveTool(ctx, ToolSpec{Name: "osv-scanner"}, sc.GateImage, sc.CIMode)
+	if err != nil {
+		return "", err
+	}
+	confRes, err := ResolveTool(ctx, ToolSpec{Name: "conftest"}, sc.GateImage, sc.CIMode)
+	if err != nil {
+		return "", err
+	}
+	if err := policies.MaterializeEffective(tmpPolicyDir, sc.RepoRoot); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpPolicyDir)
+
+	lHost, lCont := buildOSVScopeArgs(sc.ServiceRelDir, changedLocks)
+	return evalOSVAndSBOM(ctx, osvSBOMReq{
+		OSVRes: osvRes, ConfRes: confRes, Scanner: sc,
+		PolicyDir: tmpPolicyDir, ReportsDir: reportsDir, HostArgs: lHost, ContArgs: lCont,
+	})
+}
+
+type osvSBOMReq struct {
+	OSVRes     *ResolvedTool
+	ConfRes    *ResolvedTool
+	Scanner    ScannerContext
+	PolicyDir  string
+	ReportsDir string
+	HostArgs   []string
+	ContArgs   []string
+}
+
+func matchingLockfiles(entries []state.ChangedEntry, serviceRelDir string, globs []string) []string {
+	var out []string
 	for _, e := range entries {
 		if e.Status == "D" {
 			continue
@@ -310,102 +333,106 @@ func RunOSVAndLicenses(
 		if stripped, ok := config.StripServiceRelDir(e.Path, serviceRelDir); ok {
 			rel = stripped
 		}
-		if config.MatchesAny(lockfileGlobs, rel) {
-			changedLocks = append(changedLocks, e.Path)
+		if config.MatchesAny(globs, rel) {
+			out = append(out, e.Path)
 		}
 	}
-	if onlyWhenLockfilesChanged && len(changedLocks) == 0 {
-		return "", nil
-	}
+	return out
+}
 
-	osvResolved, err := ResolveTool(ctx, ToolSpec{Name: "osv-scanner"}, gateImage, ciMode)
-	if err != nil {
-		return "", err
-	}
-	conftestResolved, err := ResolveTool(ctx, ToolSpec{Name: "conftest"}, gateImage, ciMode)
-	if err != nil {
-		return "", err
-	}
-	if err := policies.MaterializeEffective(tmpPolicyDir, repoRoot); err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmpPolicyDir)
-
-	var lockFlagsHost, lockFlagsContainer []string
+func buildOSVScopeArgs(serviceRelDir string, changedLocks []string) ([]string, []string) {
 	if len(changedLocks) > 0 {
+		var h, c []string
 		for _, lf := range changedLocks {
-			lockFlagsHost = append(lockFlagsHost, "-L", lf)
-			lockFlagsContainer = append(lockFlagsContainer, "-L", "/workspace/"+lf)
+			h = append(h, "-L", lf)
+			c = append(c, "-L", "/workspace/"+lf)
 		}
-	} else {
-		target := "."
-		if serviceRelDir != "" && serviceRelDir != "." {
-			target = serviceRelDir
+		return h, c
+	}
+	target := "."
+	if serviceRelDir != "" && serviceRelDir != "." {
+		target = serviceRelDir
+	}
+	return []string{"-r", target}, []string{"-r", "/workspace/" + target}
+}
+
+func evalOSVAndSBOM(ctx context.Context, r osvSBOMReq) (string, error) {
+	mounts := []containerMount{{r.Scanner.RepoRoot, "/workspace", true}}
+	wd := containerWorkDir(r.OSVRes, r.Scanner.RepoRoot)
+	vulnOut, vulnErr := runResolvedTool(ctx, toolExecSpec{
+		Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
+		HostArgs:      append([]string{"scan", "--format", "json"}, r.HostArgs...),
+		ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "json"}, r.ContArgs...),
+	})
+	sbomOut, sbomErr := runResolvedTool(ctx, toolExecSpec{
+		Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
+		HostArgs:      append([]string{"scan", "--format", "cyclonedx-1-5"}, r.HostArgs...),
+		ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "cyclonedx-1-5"}, r.ContArgs...),
+	})
+	if r.ReportsDir != "" && len(sbomOut) > 0 {
+		if werr := os.WriteFile(filepath.Join(r.ReportsDir, "sbom.cdx.json"), sbomOut, state.FilePerm); werr != nil {
+			return "", werr
 		}
-		lockFlagsHost = []string{"-r", target}
-		lockFlagsContainer = []string{"-r", "/workspace/" + target}
 	}
-
-	mounts := []containerMount{{hostPath: repoRoot, containerPath: "/workspace", readOnly: true}}
-	workDir := repoRoot
-	if osvResolved.Mode == ModeContainer {
-		workDir = "/workspace"
-	}
-
-	// 1. Vulnerability check.
-	vulnHost := append([]string{"scan", "--format", "json"}, lockFlagsHost...)
-	vulnContainer := append([]string{"osv-scanner", "scan", "--format", "json"}, lockFlagsContainer...)
-	vulnOut, vulnErr := runResolvedTool(ctx, osvResolved, workDir, mounts, vulnHost, vulnContainer, nil)
-
-	// 2. CycloneDX 1.5 SBOM -> licenses.rego via Conftest.
-	sbomHost := append([]string{"scan", "--format", "cyclonedx-1-5"}, lockFlagsHost...)
-	sbomContainer := append([]string{"osv-scanner", "scan", "--format", "cyclonedx-1-5"}, lockFlagsContainer...)
-	sbomOut, sbomErr := runResolvedTool(ctx, osvResolved, workDir, mounts, sbomHost, sbomContainer, nil)
-	if reportsDir != "" && len(sbomOut) > 0 {
-		_ = os.WriteFile(filepath.Join(reportsDir, "sbom.cdx.json"), sbomOut, state.FilePerm)
-	}
-
-	var licenseErr error
-	if len(bytes.TrimSpace(sbomOut)) > 0 {
-		polMounts := []containerMount{{hostPath: tmpPolicyDir, containerPath: "/policies", readOnly: true}}
-		cOut, cerr := runResolvedTool(
-			ctx,
-			conftestResolved,
-			"",
-			polMounts,
-			[]string{"test", "--parser", "json", "-p", filepath.Join(tmpPolicyDir, "licenses.rego"), "-"},
-			[]string{"conftest", "test", "--parser", "json", "-p", "/policies/licenses.rego", "-"},
-			sbomOut,
-		)
-		if cerr != nil {
-			licenseErr = fmt.Errorf("OPA_POLICY_VIOLATION (licenses): %s", strings.TrimSpace(string(cOut)))
-		}
-	} else if sbomErr != nil {
-		licenseErr = fmt.Errorf("osv-scanner SBOM failed: %w", sbomErr)
-	}
-
-	summary := fmt.Sprintf("osv_ok=%v license_ok=%v", vulnErr == nil, licenseErr == nil)
+	licErr := verifySBOMLicenses(ctx, r.ConfRes, r.PolicyDir, sbomOut, sbomErr)
+	summary := fmt.Sprintf("osv_ok=%v license_ok=%v", vulnErr == nil, licErr == nil)
 	if vulnErr != nil {
 		return summary, fmt.Errorf("OSV_VULNERABILITY_FOUND: %s", strings.TrimSpace(string(vulnOut)))
 	}
-	if licenseErr != nil {
-		return summary, licenseErr
+	if licErr != nil {
+		return summary, licErr
 	}
 	return summary, nil
 }
 
-// RunInfraPolicy checks changed files matching infra_paths against k8s_terraform.rego via Conftest.
-func RunInfraPolicy(
-	ctx context.Context,
-	repoRoot, serviceRelDir, tmpPolicyDir, gateImage string,
-	ciMode bool,
-	entries []state.ChangedEntry,
-	infraPaths []string,
-) error {
+func verifySBOMLicenses(ctx context.Context, confRes *ResolvedTool, tmpPolicyDir string, sbomOut []byte, sbomErr error) error {
+	if len(bytes.TrimSpace(sbomOut)) == 0 {
+		if sbomErr != nil {
+			return fmt.Errorf("osv-scanner SBOM failed: %w", sbomErr)
+		}
+		return nil
+	}
+	cOut, cerr := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      confRes,
+		Mounts:        []containerMount{{tmpPolicyDir, "/policies", true}},
+		HostArgs:      []string{"test", "--parser", "json", "-p", filepath.Join(tmpPolicyDir, "licenses.rego"), "-"},
+		ContainerArgs: []string{"conftest", "test", "--parser", "json", "-p", "/policies/licenses.rego", "-"},
+		Stdin:         sbomOut,
+	})
+	if cerr != nil {
+		return fmt.Errorf("OPA_POLICY_VIOLATION (licenses): %s", strings.TrimSpace(string(cOut)))
+	}
+	return nil
+}
+
+// RunInfraPolicy checks changed YAML/JSON files matching infra_paths against k8s_terraform.rego via Conftest.
+func RunInfraPolicy(ctx context.Context, sc ScannerContext, tmpPolicyDir string, infraPaths []string) error {
 	if len(infraPaths) == 0 {
 		return nil
 	}
-	var targets []string
+	targets := matchingInfraFiles(sc.Entries, sc.ServiceRelDir, infraPaths)
+	if len(targets) == 0 {
+		return nil
+	}
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "conftest"}, sc.GateImage, sc.CIMode)
+	if err != nil {
+		return err
+	}
+	if err := policies.MaterializeEffective(tmpPolicyDir, sc.RepoRoot); err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpPolicyDir)
+
+	for _, relPath := range targets {
+		if err := evalSingleInfraFile(ctx, resolved, sc.RepoRoot, tmpPolicyDir, relPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func matchingInfraFiles(entries []state.ChangedEntry, serviceRelDir string, infraPaths []string) []string {
+	var out []string
 	for _, e := range entries {
 		if e.Status == "D" {
 			continue
@@ -415,57 +442,50 @@ func RunInfraPolicy(
 			rel = stripped
 		}
 		if config.MatchesAny(infraPaths, rel) {
-			targets = append(targets, e.Path)
+			out = append(out, e.Path)
 		}
 	}
-	if len(targets) == 0 {
+	return out
+}
+
+func evalSingleInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tmpPolicyDir, relPath string) error {
+	ext := strings.ToLower(filepath.Ext(relPath))
+	if ext != ".yaml" && ext != ".yml" && ext != ".json" {
 		return nil
 	}
-
-	resolved, err := ResolveTool(ctx, ToolSpec{Name: "conftest"}, gateImage, ciMode)
+	raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
 	if err != nil {
 		return err
 	}
-	if err := policies.MaterializeEffective(tmpPolicyDir, repoRoot); err != nil {
-		return err
+	docs, err := decodeInfraDocuments(raw)
+	if err != nil {
+		return fmt.Errorf("INFRA_PARSE_ERROR (%s): %w", relPath, err)
 	}
-	defer os.RemoveAll(tmpPolicyDir)
-
-	mounts := []containerMount{{hostPath: tmpPolicyDir, containerPath: "/policies", readOnly: true}}
-	for _, relPath := range targets {
-		ext := strings.ToLower(filepath.Ext(relPath))
-		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-			// Skip non-YAML/JSON infra files (e.g. HCL .tf) rather than crashing YAML decode.
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
+	mounts := []containerMount{{tmpPolicyDir, "/policies", true}}
+	for _, doc := range docs {
+		jsonBytes, err := json.Marshal(doc)
 		if err != nil {
 			return err
 		}
-		docs, err := decodeInfraDocuments(raw)
-		if err != nil {
-			return fmt.Errorf("INFRA_PARSE_ERROR (%s): %w", relPath, err)
-		}
-		for _, doc := range docs {
-			jsonBytes, err := json.Marshal(doc)
-			if err != nil {
-				return err
-			}
-			out, rerr := runResolvedTool(
-				ctx,
-				resolved,
-				"",
-				mounts,
-				[]string{"test", "--parser", "json", "-p", filepath.Join(tmpPolicyDir, "k8s_terraform.rego"), "-"},
-				[]string{"conftest", "test", "--parser", "json", "-p", "/policies/k8s_terraform.rego", "-"},
-				jsonBytes,
-			)
-			if rerr != nil {
-				return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", relPath, strings.TrimSpace(string(out)))
-			}
+		out, rerr := runResolvedTool(ctx, toolExecSpec{
+			Resolved:      resolved,
+			Mounts:        mounts,
+			HostArgs:      []string{"test", "--parser", "json", "-p", filepath.Join(tmpPolicyDir, "k8s_terraform.rego"), "-"},
+			ContainerArgs: []string{"conftest", "test", "--parser", "json", "-p", "/policies/k8s_terraform.rego", "-"},
+			Stdin:         jsonBytes,
+		})
+		if rerr != nil {
+			return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", relPath, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
+}
+
+func containerWorkDir(resolved *ResolvedTool, hostDir string) string {
+	if resolved.Mode == ModeContainer {
+		return "/workspace"
+	}
+	return hostDir
 }
 
 func decodeInfraDocuments(raw []byte) ([]any, error) {

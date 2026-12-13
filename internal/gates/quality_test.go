@@ -18,37 +18,50 @@ func TestDiffCoverageParsersAndZeroLineSafePass(t *testing.T) {
 		},
 	}
 
-	// 1. Docs-only diff (0 coverable non-test lines) -> PASS cleanly even without coverage report.
-	res0, err := EvaluateDiffCoverage("go", ".", cfg, []state.ChangedEntry{{Path: "README.md", Status: "M"}}, map[string]map[int]bool{}, nil, false)
+	res0, err := EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "go", ServiceRelDir: ".", Config: cfg,
+		Entries: []state.ChangedEntry{{Path: "README.md", Status: "M"}},
+	})
 	if err != nil || res0.Status != "PASS" || res0.Note != "0 coverable non-test lines" {
 		t.Fatalf("expected 0-line safe pass, got %+v %v", res0, err)
 	}
 
-	// 2. Non-test Go code changed with missing report -> COVERAGE_REPORT_MISSING.
-	_, err = EvaluateDiffCoverage("go", ".", cfg, []state.ChangedEntry{{Path: "pkg/calc.go", Status: "M"}}, map[string]map[int]bool{"pkg/calc.go": {10: true}}, nil, false)
+	_, err = EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "go", ServiceRelDir: ".", Config: cfg,
+		Entries:   []state.ChangedEntry{{Path: "pkg/calc.go", Status: "M"}},
+		DiffLines: map[string]map[int]bool{"pkg/calc.go": {10: true}},
+	})
 	if err == nil || !strings.Contains(err.Error(), "COVERAGE_REPORT_MISSING") {
 		t.Fatalf("expected COVERAGE_REPORT_MISSING, got %v", err)
 	}
 
-	// 3. Go coverprofile parsing (statement-only).
+	assertGoDiffCoverage(t, cfg)
+	assertPythonAndJavaCoverage(t, cfg)
+}
+
+func assertGoDiffCoverage(t *testing.T, cfg *config.RepoConfig) {
+	t.Helper()
 	prof := "mode: set\nexample.com/app/pkg/calc.go:10.1,12.2 2 1\nexample.com/app/pkg/calc.go:13.1,13.10 1 0\n"
 	covMap, err := ParseGoCoverProfile([]byte(prof))
 	if err != nil {
 		t.Fatal(err)
 	}
-	diffLines := map[string]map[int]bool{
-		"pkg/calc.go": {10: true, 11: true, 12: true, 13: true},
-	}
-	// 3 of 4 lines covered = 75% < 80% -> FAIL with N/A (statement-only) branch note.
-	resGo, err := EvaluateDiffCoverage("go", ".", cfg, []state.ChangedEntry{{Path: "pkg/calc.go", Status: "M"}}, diffLines, covMap, true)
+	resGo, err := EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "go", ServiceRelDir: ".", Config: cfg,
+		Entries:        []state.ChangedEntry{{Path: "pkg/calc.go", Status: "M"}},
+		DiffLines:      map[string]map[int]bool{"pkg/calc.go": {10: true, 11: true, 12: true, 13: true}},
+		CoverageByFile: covMap, HasReport: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resGo.Status != "FAIL" || resGo.BranchNote != "N/A (statement-only)" {
 		t.Fatalf("expected FAIL 75%% with statement-only branch note, got %+v", resGo)
 	}
+}
 
-	// 4. Cobertura XML parsing (with branch coverage).
+func assertPythonAndJavaCoverage(t *testing.T, cfg *config.RepoConfig) {
+	t.Helper()
 	cobXML := `<coverage><packages><package><classes><class filename="app/service.py"><lines><line number="5" hits="1" branch="true" condition-coverage="100% (2/2)"/><line number="6" hits="1" branch="false"/></lines></class></classes></package></packages></coverage>`
 	cobCov, err := ParseCoberturaXML([]byte(cobXML))
 	if err != nil {
@@ -56,12 +69,16 @@ func TestDiffCoverageParsersAndZeroLineSafePass(t *testing.T) {
 	}
 	cfgPy := *cfg
 	cfgPy.Stack = "python"
-	resPy, err := EvaluateDiffCoverage("python", ".", &cfgPy, []state.ChangedEntry{{Path: "app/service.py", Status: "M"}}, map[string]map[int]bool{"app/service.py": {5: true, 6: true}}, cobCov, true)
+	resPy, err := EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "python", ServiceRelDir: ".", Config: &cfgPy,
+		Entries:        []state.ChangedEntry{{Path: "app/service.py", Status: "M"}},
+		DiffLines:      map[string]map[int]bool{"app/service.py": {5: true, 6: true}},
+		CoverageByFile: cobCov, HasReport: true,
+	})
 	if err != nil || resPy.Status != "PASS" || resPy.BranchPercent == nil || *resPy.BranchPercent != 100 {
 		t.Fatalf("expected Python PASS with 100%% branch, got %+v %v", resPy, err)
 	}
 
-	// 5. JaCoCo XML parsing.
 	jacXML := `<report><package name="com/acme"><sourcefile name="Svc.java"><line nr="10" mi="0" ci="3" mb="0" cb="2"/></sourcefile></package></report>`
 	jacCov, err := ParseJaCoCoXML([]byte(jacXML))
 	if err != nil {

@@ -14,27 +14,46 @@ import (
 	"github.com/rtam-dev/rtam/policies"
 )
 
-func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseSHA string, allowedGlobs []string, useStatic bool, staticEntries []state.ChangedEntry, ciMode bool) gates.GateHooks {
-	resolveEntries := func(ctx context.Context) []state.ChangedEntry {
-		if useStatic {
-			return staticEntries
-		}
-		globs := allowedGlobs
-		if len(globs) == 0 {
-			globs = config.ResolveAllowedRepoGlobs(loaded.ServiceRelDir, loaded.Config.AllowedPaths, nil)
-		}
-		if m, err := state.BuildSourceManifest(ctx, git, loaded.ServiceRelDir, baseSHA, globs, loaded.Config.ProtectedPaths, loaded.Config.Manifest.ExcludedBuildDirs); err == nil {
-			return m.Entries
-		}
+type liveHooksOptions struct {
+	Git           *state.GitClient
+	Loaded        *config.LoadedConfig
+	BaseSHA       string
+	AllowedGlobs  []string
+	UseStatic     bool
+	StaticEntries []state.ChangedEntry
+	CIMode        bool
+}
+
+func (o liveHooksOptions) resolveEntries(ctx context.Context) []state.ChangedEntry {
+	if o.UseStatic {
+		return o.StaticEntries
+	}
+	globs := o.AllowedGlobs
+	if len(globs) == 0 {
+		globs = config.ResolveAllowedRepoGlobs(o.Loaded.ServiceRelDir, o.Loaded.Config.AllowedPaths, nil)
+	}
+	m, err := state.BuildSourceManifest(ctx, state.ManifestReq{
+		Git:               o.Git,
+		ServiceRelDir:     o.Loaded.ServiceRelDir,
+		BaseSHA:           o.BaseSHA,
+		AllowedRepoGlobs:  globs,
+		ProtectedPaths:    o.Loaded.Config.ProtectedPaths,
+		ExcludedBuildDirs: o.Loaded.Config.Manifest.ExcludedBuildDirs,
+	})
+	if err != nil {
 		return nil
 	}
+	return m.Entries
+}
+
+func buildLiveGateHooks(opts liveHooksOptions) gates.GateHooks {
 	return gates.GateHooks{
 		RunSecretScan: func(ctx context.Context, dir string) error {
-			entries := resolveEntries(ctx)
+			entries := opts.resolveEntries(ctx)
 			if len(entries) == 0 {
 				return nil
 			}
-			return gates.RunScopedGitleaks(ctx, git.RepoRoot, dir, loaded.Config.GateImage, ciMode, entries)
+			return gates.RunScopedGitleaks(ctx, opts.Git.RepoRoot, dir, opts.Loaded.Config.GateImage, opts.CIMode, entries)
 		},
 		RunDependencyScan: func(ctx context.Context, curEntries []state.ChangedEntry) (string, error) {
 			tmpPol, err := os.MkdirTemp("", "rtam-dep-pol-*")
@@ -42,166 +61,243 @@ func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseS
 				return "", err
 			}
 			defer os.RemoveAll(tmpPol)
-			return gates.RunOSVAndLicenses(
-				ctx, git.RepoRoot, loaded.ServiceRelDir, tmpPol, "",
-				loaded.Config.GateImage, ciMode, curEntries, loaded.Config.RiskTriggers.Lockfiles, true,
-			)
+			return gates.RunOSVAndLicenses(ctx, gates.ScannerContext{
+				RepoRoot:      opts.Git.RepoRoot,
+				ServiceRelDir: opts.Loaded.ServiceRelDir,
+				GateImage:     opts.Loaded.Config.GateImage,
+				CIMode:        opts.CIMode,
+				Entries:       curEntries,
+			}, tmpPol, "", opts.Loaded.Config.RiskTriggers.Lockfiles, true)
 		},
 		RunFastStackGates: func(ctx context.Context, svcDir, reportsDir string, cfg *config.RepoConfig) (int, error) {
-			plugin, err := stacks.ForStack(cfg.Stack)
-			if err != nil {
-				return 0, err
-			}
-			entries := resolveEntries(ctx)
-			runDir := filepath.Dir(reportsDir)
-			if len(entries) > 0 {
-				if err := gates.RunOpenGrep(ctx, git.RepoRoot, filepath.Join(runDir, "tmp-opengrep"), cfg.GateImage, ciMode, entries); err != nil {
-					return 0, err
-				}
-			}
-
-			sc := stacks.StackContext{
-				RepoRoot:      git.RepoRoot,
-				ServiceDir:    svcDir,
-				ServiceRelDir: loaded.ServiceRelDir,
-				ReportsDir:    reportsDir,
-				BaseSHA:       baseSHA,
-				Entries:       entries,
-				Config:        cfg,
-			}
-			if _, err := plugin.Lint(ctx, sc); err != nil {
-				return 0, err
-			}
-			if _, err := plugin.StaticAnalyze(ctx, sc); err != nil {
-				return 0, err
-			}
-			unitOut, err := plugin.UnitAndPropertyTest(ctx, sc)
-			if err != nil {
-				return unitOut.ExecutedTests, err
-			}
-
-			if len(entries) > 0 {
-				diffTxt, _ := git.DiffUnifiedZero(ctx, baseSHA)
-				diffLines := gates.ParseUnifiedDiffAddedLines(diffTxt)
-				gates.CollectUntrackedLines(git.RepoRoot, entries, diffLines)
-
-				if cfg.Quality.DiffCoverage.Enabled != nil && *cfg.Quality.DiffCoverage.Enabled {
-					covRes, cerr := gates.EvaluateDiffCoverage(cfg.Stack, loaded.ServiceRelDir, cfg, entries, diffLines, unitOut.Coverage, unitOut.HasCoverage)
-					if cerr != nil {
-						return unitOut.ExecutedTests, cerr
-					}
-					if covRes.Status == "FAIL" {
-						return unitOut.ExecutedTests, fmt.Errorf("DIFF_COVERAGE_BELOW_THRESHOLD: %.1f%% < %.1f%%", covRes.LinePercent, cfg.Quality.DiffCoverage.MinLinePercent)
-					}
-				}
-
-				totalNonTestAdded := countAddedNonTestLines(cfg.Stack, loaded.ServiceRelDir, cfg.TestPaths, entries, diffLines)
-				dupRes, derr := gates.RunJSCPD(ctx, git.RepoRoot, loaded.ServiceRelDir, reportsDir, cfg.GateImage, ciMode, cfg, entries, totalNonTestAdded)
-				if derr != nil {
-					return unitOut.ExecutedTests, derr
-				}
-				if dupRes.Status == "FAIL" {
-					return unitOut.ExecutedTests, fmt.Errorf("DUPLICATION_THRESHOLD_EXCEEDED: %v", dupRes.Violations)
-				}
-
-				compRes, lerr := gates.RunLizardComplexity(ctx, git, baseSHA, loaded.ServiceRelDir, cfg.GateImage, ciMode, cfg, entries, diffLines)
-				if lerr != nil {
-					return unitOut.ExecutedTests, lerr
-				}
-				if compRes.Status == "FAIL" {
-					return unitOut.ExecutedTests, fmt.Errorf("COMPLEXITY_THRESHOLD_EXCEEDED: %v", compRes.Violations)
-				}
-			}
-			return unitOut.ExecutedTests, nil
+			return executeFastStack(ctx, opts, svcDir, reportsDir, cfg)
 		},
 		RunFullStackGates: func(ctx context.Context, svcDir, reportsDir string, tier int, cfg *config.RepoConfig) (map[string]string, error) {
-			plugin, err := stacks.ForStack(cfg.Stack)
-			if err != nil {
-				return nil, err
-			}
-			entries := resolveEntries(ctx)
-			flakeRuns := 1
-			if tier >= 2 || ciMode {
-				flakeRuns = 3
-			}
-			sc := stacks.StackContext{
-				RepoRoot:      git.RepoRoot,
-				ServiceDir:    svcDir,
-				ServiceRelDir: loaded.ServiceRelDir,
-				ReportsDir:    reportsDir,
-				BaseSHA:       baseSHA,
-				Entries:       entries,
-				Config:        cfg,
-				Tier:          tier,
-				FlakeRuns:     flakeRuns,
-			}
-			results := map[string]string{}
-
-			if _, err := plugin.NativeSCA(ctx, sc); err != nil {
-				return nil, err
-			}
-			results["native_sca"] = "PASS"
-
-			runDir := filepath.Dir(reportsDir)
-			tmpPolicyDir := filepath.Join(runDir, "tmp-policies")
-			if err := policies.MaterializeEffective(tmpPolicyDir, git.RepoRoot); err != nil {
-				return nil, err
-			}
-			defer os.RemoveAll(tmpPolicyDir)
-
-			if _, err := gates.RunOSVAndLicenses(ctx, git.RepoRoot, loaded.ServiceRelDir, filepath.Join(runDir, "tmp-lic-pol"), reportsDir, cfg.GateImage, ciMode, entries, cfg.RiskTriggers.Lockfiles, true); err != nil {
-				return nil, err
-			}
-			results["sca_licenses"] = "PASS"
-
-			if err := gates.RunContractDiffs(ctx, git, baseSHA, svcDir, loaded.ServiceRelDir, cfg.GateImage, ciMode, entries, cfg); err != nil {
-				return nil, err
-			}
-			if err := gates.CheckEventSchemasCompatibility(ctx, git, baseSHA, loaded.ServiceRelDir, cfg.Contracts.EventsDir, cfg.Contracts.EventsCompatibilityMode, entries); err != nil {
-				return nil, err
-			}
-			if err := gates.RunSQLMigrationPolicy(ctx, git.RepoRoot, loaded.ServiceRelDir, tmpPolicyDir, cfg.GateImage, ciMode, entries, cfg.Contracts.Migrations); err != nil {
-				return nil, err
-			}
-			if err := gates.RunInfraPolicy(ctx, git.RepoRoot, loaded.ServiceRelDir, filepath.Join(runDir, "tmp-infra-pol"), cfg.GateImage, ciMode, entries, cfg.InfraPaths); err != nil {
-				return nil, err
-			}
-			results["contracts"] = "PASS"
-
-			archSt, err := plugin.ArchFitness(ctx, sc)
-			if err != nil {
-				return nil, err
-			}
-			results["arch_fitness"] = archSt.Status
-
-			if tier >= 2 || ciMode {
-				mutRes, err := plugin.DiffMutate(ctx, sc)
-				if err != nil {
-					return nil, err
-				}
-				results["mutation"] = string(mutRes.Status)
-			} else {
-				results["mutation"] = "SKIPPED"
-			}
-
-			if tier > 0 {
-				if _, err := plugin.IntegrationTest(ctx, sc); err != nil {
-					return nil, err
-				}
-				results["integration"] = "PASS"
-			} else {
-				results["integration"] = "SKIPPED"
-			}
-
-			runID := filepath.Base(runDir)
-			dastRes, err := gateRuntime.RunTieredDAST(ctx, git.RepoRoot, svcDir, runDir, runID, tier, ciMode, cfg)
-			if err != nil {
-				return nil, err
-			}
-			results["dast"] = dastRes.Status
-			return results, nil
+			return executeFullStack(ctx, opts, svcDir, reportsDir, tier, cfg)
 		},
 	}
+}
+
+func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, reportsDir string, cfg *config.RepoConfig) (int, error) {
+	plugin, err := stacks.ForStack(cfg.Stack)
+	if err != nil {
+		return 0, err
+	}
+	entries := opts.resolveEntries(ctx)
+	runDir := filepath.Dir(reportsDir)
+	if len(entries) > 0 {
+		if err := gates.RunOpenGrep(ctx, opts.Git.RepoRoot, filepath.Join(runDir, "tmp-opengrep"), cfg.GateImage, opts.CIMode, entries); err != nil {
+			return 0, err
+		}
+	}
+	sc := stacks.StackContext{
+		RepoRoot:      opts.Git.RepoRoot,
+		ServiceDir:    svcDir,
+		ServiceRelDir: opts.Loaded.ServiceRelDir,
+		ReportsDir:    reportsDir,
+		BaseSHA:       opts.BaseSHA,
+		Entries:       entries,
+		Config:        cfg,
+	}
+	if _, err := plugin.Lint(ctx, sc); err != nil {
+		return 0, err
+	}
+	if _, err := plugin.StaticAnalyze(ctx, sc); err != nil {
+		return 0, err
+	}
+	unitOut, err := plugin.UnitAndPropertyTest(ctx, sc)
+	if err != nil {
+		return unitOut.ExecutedTests, err
+	}
+	if len(entries) > 0 {
+		if cerr := runCraftsmanshipGates(ctx, opts, reportsDir, cfg, entries, unitOut); cerr != nil {
+			return unitOut.ExecutedTests, cerr
+		}
+	}
+	return unitOut.ExecutedTests, nil
+}
+
+func runCraftsmanshipGates(ctx context.Context, opts liveHooksOptions, reportsDir string, cfg *config.RepoConfig, entries []state.ChangedEntry, unitOut stacks.UnitOutcome) error {
+	diffTxt, err := opts.Git.DiffUnifiedZero(ctx, opts.BaseSHA)
+	if err != nil {
+		return fmt.Errorf("compute unified diff: %w", err)
+	}
+	diffLines := gates.ParseUnifiedDiffAddedLines(diffTxt)
+	gates.CollectUntrackedLines(opts.Git.RepoRoot, entries, diffLines)
+
+	if cfg.Quality.DiffCoverage.Enabled != nil && *cfg.Quality.DiffCoverage.Enabled {
+		covRes, cerr := gates.EvaluateDiffCoverage(gates.DiffCoverageInput{
+			Stack:          cfg.Stack,
+			ServiceRelDir:  opts.Loaded.ServiceRelDir,
+			Config:         cfg,
+			Entries:        entries,
+			DiffLines:      diffLines,
+			CoverageByFile: unitOut.Coverage,
+			HasReport:      unitOut.HasCoverage,
+		})
+		if cerr != nil {
+			return cerr
+		}
+		if covRes.Status == "FAIL" {
+			return fmt.Errorf("DIFF_COVERAGE_BELOW_THRESHOLD: %.1f%% < %.1f%%", covRes.LinePercent, cfg.Quality.DiffCoverage.MinLinePercent)
+		}
+	}
+
+	totalNonTest := countAddedNonTestLines(cfg.Stack, opts.Loaded.ServiceRelDir, cfg.TestPaths, entries, diffLines)
+	scCtx := gates.ScannerContext{
+		RepoRoot:      opts.Git.RepoRoot,
+		ServiceRelDir: opts.Loaded.ServiceRelDir,
+		ReportsDir:    reportsDir,
+		GateImage:     cfg.GateImage,
+		CIMode:        opts.CIMode,
+		Entries:       entries,
+	}
+	dupRes, derr := gates.RunJSCPD(ctx, scCtx, cfg, totalNonTest)
+	if derr != nil {
+		return derr
+	}
+	if dupRes.Status == "FAIL" {
+		return fmt.Errorf("DUPLICATION_THRESHOLD_EXCEEDED: %v", dupRes.Violations)
+	}
+	compRes, lerr := gates.RunLizardComplexity(ctx, scCtx, opts.Git, opts.BaseSHA, cfg, diffLines)
+	if lerr != nil {
+		return lerr
+	}
+	if compRes.Status == "FAIL" {
+		return fmt.Errorf("COMPLEXITY_THRESHOLD_EXCEEDED: %v", compRes.Violations)
+	}
+	return nil
+}
+
+func executeFullStack(ctx context.Context, opts liveHooksOptions, svcDir, reportsDir string, tier int, cfg *config.RepoConfig) (map[string]string, error) {
+	plugin, err := stacks.ForStack(cfg.Stack)
+	if err != nil {
+		return nil, err
+	}
+	entries := opts.resolveEntries(ctx)
+	flakeRuns := 1
+	if tier >= 2 || opts.CIMode {
+		flakeRuns = 3
+	}
+	sc := stacks.StackContext{
+		RepoRoot:      opts.Git.RepoRoot,
+		ServiceDir:    svcDir,
+		ServiceRelDir: opts.Loaded.ServiceRelDir,
+		ReportsDir:    reportsDir,
+		BaseSHA:       opts.BaseSHA,
+		Entries:       entries,
+		Config:        cfg,
+		Tier:          tier,
+		FlakeRuns:     flakeRuns,
+	}
+	results := map[string]string{}
+	if _, err := plugin.NativeSCA(ctx, sc); err != nil {
+		return nil, err
+	}
+	results["native_sca"] = "PASS"
+
+	if err := runContractAndOPAGates(ctx, opts, svcDir, reportsDir, cfg, entries); err != nil {
+		return nil, err
+	}
+	results["sca_licenses"] = "PASS"
+	results["contracts"] = "PASS"
+
+	return runRuntimeAndMutationGates(ctx, runtimeGateRun{
+		Opts: opts, Plugin: plugin, StackCtx: sc, ServiceDir: svcDir,
+		ReportsDir: reportsDir, Tier: tier, Config: cfg, Results: results,
+	})
+}
+
+func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, reportsDir string, cfg *config.RepoConfig, entries []state.ChangedEntry) error {
+	runDir := filepath.Dir(reportsDir)
+	tmpPolicyDir := filepath.Join(runDir, "tmp-policies")
+	if err := policies.MaterializeEffective(tmpPolicyDir, opts.Git.RepoRoot); err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpPolicyDir)
+
+	scCtx := gates.ScannerContext{
+		RepoRoot:      opts.Git.RepoRoot,
+		ServiceRelDir: opts.Loaded.ServiceRelDir,
+		ReportsDir:    reportsDir,
+		GateImage:     cfg.GateImage,
+		CIMode:        opts.CIMode,
+		Entries:       entries,
+	}
+	if _, err := gates.RunOSVAndLicenses(ctx, scCtx, filepath.Join(runDir, "tmp-lic-pol"), reportsDir, cfg.RiskTriggers.Lockfiles, true); err != nil {
+		return err
+	}
+	if err := gates.RunContractDiffs(ctx, gates.ContractDiffReq{
+		Scanner:    scCtx,
+		Git:        opts.Git,
+		BaseSHA:    opts.BaseSHA,
+		ServiceDir: svcDir,
+		Config:     cfg,
+	}); err != nil {
+		return err
+	}
+	if err := gates.CheckEventSchemasCompatibility(ctx, gates.EventSchemaReq{
+		Scanner:   scCtx,
+		Git:       opts.Git,
+		BaseSHA:   opts.BaseSHA,
+		EventsDir: cfg.Contracts.EventsDir,
+		Mode:      cfg.Contracts.EventsCompatibilityMode,
+	}); err != nil {
+		return err
+	}
+	if err := gates.RunSQLMigrationPolicy(ctx, scCtx, tmpPolicyDir, cfg.Contracts.Migrations); err != nil {
+		return err
+	}
+	return gates.RunInfraPolicy(ctx, scCtx, filepath.Join(runDir, "tmp-infra-pol"), cfg.InfraPaths)
+}
+
+type runtimeGateRun struct {
+	Opts       liveHooksOptions
+	Plugin     stacks.StackPlugin
+	StackCtx   stacks.StackContext
+	ServiceDir string
+	ReportsDir string
+	Tier       int
+	Config     *config.RepoConfig
+	Results    map[string]string
+}
+
+func runRuntimeAndMutationGates(ctx context.Context, r runtimeGateRun) (map[string]string, error) {
+	archSt, err := r.Plugin.ArchFitness(ctx, r.StackCtx)
+	if err != nil {
+		return nil, err
+	}
+	r.Results["arch_fitness"] = archSt.Status
+
+	if r.Tier >= 2 || r.Opts.CIMode {
+		mutRes, err := r.Plugin.DiffMutate(ctx, r.StackCtx)
+		if err != nil {
+			return nil, err
+		}
+		r.Results["mutation"] = string(mutRes.Status)
+	} else {
+		r.Results["mutation"] = "SKIPPED"
+	}
+
+	if r.Tier > 0 {
+		if _, err := r.Plugin.IntegrationTest(ctx, r.StackCtx); err != nil {
+			return nil, err
+		}
+		r.Results["integration"] = "PASS"
+	} else {
+		r.Results["integration"] = "SKIPPED"
+	}
+
+	runDir := filepath.Dir(r.ReportsDir)
+	dastRes, err := gateRuntime.RunTieredDAST(ctx, gateRuntime.DASTContext{
+		RepoRoot: r.Opts.Git.RepoRoot, ServiceDir: r.ServiceDir, RunDir: runDir,
+		RunID: filepath.Base(runDir), Tier: r.Tier, CIMode: r.Opts.CIMode, Config: r.Config,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.Results["dast"] = dastRes.Status
+	return r.Results, nil
 }
 
 func countAddedNonTestLines(stack, serviceRelDir string, testPaths []string, entries []state.ChangedEntry, diffLines map[string]map[int]bool) int {

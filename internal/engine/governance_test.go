@@ -19,37 +19,32 @@ import (
 func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("RTAM_HOME", t.TempDir())
+	assertDoctorAndSHA256Bootstrap(ctx, t)
+	assertTarGzBootstrap(ctx, t)
+	plat := setupFakePlatformDir(t)
+	assertCaptureRuleAndSetup(ctx, t, plat)
+	assertSkillsAndUninstallCleanup(ctx, t)
+}
 
-	cfg := &config.RepoConfig{
-		Stack:     "go",
-		GateImage: "localhost/rtam-gates:dev",
-	}
-	rep := RunDoctor(ctx, cfg)
+func assertDoctorAndSHA256Bootstrap(ctx context.Context, t *testing.T) {
+	t.Helper()
+	rep := RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImage: "localhost/rtam-gates:dev"})
 	if len(rep.Checks) == 0 {
 		t.Fatal("expected doctor checks")
 	}
-
-	// Bootstrap SHA-256 verification (file:// fixture).
 	srcBin := filepath.Join(t.TempDir(), "dummy-tool")
 	content := []byte("#!/bin/sh\necho ok\n")
 	if err := os.WriteFile(srcBin, content, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(content)
-	goodHash := hex.EncodeToString(sum[:])
-
 	if _, err := InstallVerifiedTool(ctx, BootstrapTool{
-		Name:   "dummy",
-		URL:    "file://" + srcBin,
-		SHA256: strings.Repeat("0", 64),
+		Name: "dummy", URL: "file://" + srcBin, SHA256: strings.Repeat("0", 64),
 	}); err == nil || !strings.Contains(err.Error(), "BOOTSTRAP_SHA256_MISMATCH") {
 		t.Fatalf("expected BOOTSTRAP_SHA256_MISMATCH, got %v", err)
 	}
-
+	sum := sha256.Sum256(content)
 	installed, err := InstallVerifiedTool(ctx, BootstrapTool{
-		Name:   "dummy",
-		URL:    "file://" + srcBin,
-		SHA256: goodHash,
+		Name: "dummy", URL: "file://" + srcBin, SHA256: hex.EncodeToString(sum[:]),
 	})
 	if err != nil {
 		t.Fatalf("expected verified bootstrap install, got %v", err)
@@ -57,8 +52,10 @@ func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 	if _, err := os.Stat(installed); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	// Bootstrap .tar.gz archive extraction with SHA-256 verification.
+func assertTarGzBootstrap(ctx context.Context, t *testing.T) {
+	t.Helper()
 	var tgzBuf bytes.Buffer
 	gw := gzip.NewWriter(&tgzBuf)
 	tw := tar.NewWriter(gw)
@@ -77,28 +74,30 @@ func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 	}
 	tgzSum := sha256.Sum256(tgzBuf.Bytes())
 	extractedPath, err := InstallVerifiedTool(ctx, BootstrapTool{
-		Name:   "mytool",
-		URL:    "file://" + tgzPath,
-		SHA256: hex.EncodeToString(tgzSum[:]),
+		Name: "mytool", URL: "file://" + tgzPath, SHA256: hex.EncodeToString(tgzSum[:]),
 	})
 	if err != nil {
 		t.Fatalf("expected tar.gz bootstrap install, got %v", err)
 	}
-	gotBin, _ := os.ReadFile(extractedPath)
-	if string(gotBin) != string(binBytes) {
-		t.Fatalf("unexpected extracted binary content: %q", string(gotBin))
+	if gotBin, rerr := os.ReadFile(extractedPath); rerr != nil || string(gotBin) != string(binBytes) {
+		t.Fatalf("unexpected extracted binary content: %q (%v)", string(gotBin), rerr)
 	}
+}
 
-	// CaptureRule fails outside platform repo, succeeds inside one.
-	if _, err := CaptureRule(t.TempDir(), "bad-sql", "rego", "INC-1"); err == nil || !strings.Contains(err.Error(), "NOT_PLATFORM_REPO") {
-		t.Fatalf("expected NOT_PLATFORM_REPO, got %v", err)
-	}
-
+func setupFakePlatformDir(t *testing.T) string {
+	t.Helper()
 	plat := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(plat, "policies", "incident-rules"), 0o755)
 	_ = os.MkdirAll(filepath.Join(plat, "containers", "gate-runner", "rules", "opengrep"), 0o755)
 	_ = os.MkdirAll(filepath.Join(plat, "evals", "cases"), 0o755)
+	return plat
+}
 
+func assertCaptureRuleAndSetup(ctx context.Context, t *testing.T, plat string) {
+	t.Helper()
+	if _, err := CaptureRule(t.TempDir(), "bad-sql", "rego", "INC-1"); err == nil || !strings.Contains(err.Error(), "NOT_PLATFORM_REPO") {
+		t.Fatalf("expected NOT_PLATFORM_REPO, got %v", err)
+	}
 	res, err := CaptureRule(plat, "no-raw-sleep", "opengrep", "SEV-42")
 	if err != nil {
 		t.Fatalf("CaptureRule failed: %v", err)
@@ -109,18 +108,16 @@ func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(res.EvalCaseDir, "case.yaml")); err != nil {
 		t.Fatal(err)
 	}
-
-	// Setup plan parsing and prerequisite discovery.
-	allStacks, err := ParseSetupStacks("all")
-	if err != nil || len(allStacks) != 4 {
+	if allStacks, err := ParseSetupStacks("all"); err != nil || len(allStacks) != 4 {
 		t.Fatalf("expected 4 stacks for all, got %v (err=%v)", allStacks, err)
 	}
-	plan := BuildSetupPlan(ctx, []string{"go", "python"}, "container", "", plat)
-	if plan.ScannerMode != "container" || len(plan.Prerequisites) == 0 {
+	if plan := BuildSetupPlan(ctx, []string{"go", "python"}, "container", "", plat); plan.ScannerMode != "container" || len(plan.Prerequisites) == 0 {
 		t.Fatalf("unexpected setup plan: %+v", plan)
 	}
+}
 
-	// User-level universal skill installation + complete uninstall cleanup.
+func assertSkillsAndUninstallCleanup(ctx context.Context, t *testing.T) {
+	t.Helper()
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("RTAM_HOME", filepath.Join(fakeHome, ".rtam"))
@@ -139,9 +136,7 @@ func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 			t.Fatalf("missing SKILL.md in %s", d)
 		}
 	}
-
-	ures, err := Uninstall(ctx, false, false)
-	if err != nil || !ures.OK {
+	if ures, err := Uninstall(ctx, false, false); err != nil || !ures.OK {
 		t.Fatalf("Uninstall failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(fakeHome, ".rtam")); !os.IsNotExist(err) {
@@ -156,8 +151,12 @@ func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 
 func TestPersonalZeroFootprintAndTeamPriority(t *testing.T) {
 	t.Setenv("RTAM_HOME", t.TempDir())
-	repo := t.TempDir()
+	assertPersonalVsTeamPriority(t, t.TempDir())
+	assertZeroThresholdsAndNoEligibleMutants(t)
+}
 
+func assertPersonalVsTeamPriority(t *testing.T, repo string) {
+	t.Helper()
 	personalPath, err := config.PersonalConfigPath(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -169,31 +168,23 @@ func TestPersonalZeroFootprintAndTeamPriority(t *testing.T) {
 	if err := os.WriteFile(personalPath, []byte(personalCfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// 1. Personal zero-footprint fallback resolves when repo has no rtam.yaml.
 	loaded, err := config.DiscoverAndLoad(repo, "", repo)
-	if err != nil {
-		t.Fatalf("DiscoverAndLoad personal fallback: %v", err)
+	if err != nil || loaded.ConfigPath != personalPath || loaded.Config.Stack != "python" || loaded.ServiceDir != repo {
+		t.Fatalf("unexpected personal loaded config: %+v (%v)", loaded, err)
 	}
-	if loaded.ConfigPath != personalPath || loaded.Config.Stack != "python" || loaded.ServiceDir != repo {
-		t.Fatalf("unexpected personal loaded config: %+v", loaded)
-	}
-
-	// 2. Repo/team rtam.yaml takes higher priority whenever both exist.
 	teamPath := filepath.Join(repo, "rtam.yaml")
 	teamCfg := "schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [none]\ntest_paths: ['**/*_test.go']\n"
 	if err := os.WriteFile(teamPath, []byte(teamCfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	loadedTeam, err := config.DiscoverAndLoad(repo, "", repo)
-	if err != nil {
-		t.Fatalf("DiscoverAndLoad team priority: %v", err)
+	if err != nil || loadedTeam.ConfigPath != teamPath || loadedTeam.Config.Stack != "go" {
+		t.Fatalf("expected team config priority (%s, go), got %+v (%v)", teamPath, loadedTeam, err)
 	}
-	if loadedTeam.ConfigPath != teamPath || loadedTeam.Config.Stack != "go" {
-		t.Fatalf("expected team config priority (%s, go), got (%s, %s)", teamPath, loadedTeam.ConfigPath, loadedTeam.Config.Stack)
-	}
+}
 
-	// 3. Explicit 0 thresholds must not be overwritten by applyDefaults.
+func assertZeroThresholdsAndNoEligibleMutants(t *testing.T) {
+	t.Helper()
 	zeroRaw := []byte("schema_version: 1\nstack: python\nservice:\n  type: cli\n  exposed_surfaces: [none]\ntest_paths: ['tests/**']\nquality:\n  diff_coverage:\n    min_line_percent: 0\n  duplication:\n    max_diff_percent: 0\nmutation:\n  min_efficacy_percent: 0\n")
 	zcfg, err := config.ParseAndValidate(zeroRaw)
 	if err != nil {
@@ -203,14 +194,15 @@ func TestPersonalZeroFootprintAndTeamPriority(t *testing.T) {
 		t.Fatalf("expected explicit 0 thresholds preserved, got cov=%v dup=%v mut=%v",
 			zcfg.Quality.DiffCoverage.MinLinePercent, zcfg.Quality.Duplication.MaxDiffPercent, zcfg.Mutation.MinEfficacyPercent)
 	}
-
-	// 4. BuildEvidence allows NO_ELIGIBLE_MUTANTS in gate_results.
-	ev, err := BuildEvidence(&state.RunState{
-		RunID:       "r1",
-		BaseSHA:     "1234567",
-		Tier:        2,
-		GateResults: map[string]string{"mutation": "NO_ELIGIBLE_MUTANTS", "verify_full": "PASS"},
-	}, "LOCAL_INFORMATIVE", "abcdef1", "1.3.2", "", false, "", "")
+	ev, err := BuildEvidence(EvidenceInput{
+		State: &state.RunState{
+			RunID:       "r1",
+			BaseSHA:     "1234567",
+			Tier:        2,
+			GateResults: map[string]string{"mutation": "NO_ELIGIBLE_MUTANTS", "verify_full": "PASS"},
+		},
+		Authority: "LOCAL_INFORMATIVE", CommitSHA: "abcdef1", RTAMVersion: "1.3.2",
+	})
 	if err != nil || ev.GateResults["mutation"] != "NO_ELIGIBLE_MUTANTS" {
 		t.Fatalf("expected NO_ELIGIBLE_MUTANTS valid in BuildEvidence, got err=%v ev=%+v", err, ev)
 	}

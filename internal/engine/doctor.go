@@ -242,45 +242,64 @@ func InstallVerifiedTool(ctx context.Context, tool BootstrapTool) (string, error
 
 func extractToolBinaryIfArchive(srcURL, binName string, data []byte) ([]byte, error) {
 	lowerURL := strings.ToLower(srcURL)
-	if strings.HasSuffix(lowerURL, ".tar.gz") || strings.HasSuffix(lowerURL, ".tgz") || (len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b) {
-		gz, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("open gzip archive: %w", err)
-		}
-		defer gz.Close()
-		tr := tar.NewReader(gz)
-		for {
-			hdr, err := tr.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("read tar archive: %w", err)
-			}
-			if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == binName {
-				return io.ReadAll(tr)
-			}
-		}
-		return nil, fmt.Errorf("binary %q not found inside tar.gz archive", binName)
+	if isGzipArchive(lowerURL, data) {
+		return extractTarGzBinary(binName, data)
 	}
-	if strings.HasSuffix(lowerURL, ".zip") || (len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03 && data[3] == 0x04) {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return nil, fmt.Errorf("open zip archive: %w", err)
-		}
-		for _, f := range zr.File {
-			if !f.FileInfo().IsDir() && filepath.Base(f.Name) == binName {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, err
-				}
-				defer rc.Close()
-				return io.ReadAll(rc)
-			}
-		}
-		return nil, fmt.Errorf("binary %q not found inside zip archive", binName)
+	if isZipArchive(lowerURL, data) {
+		return extractZipBinary(binName, data)
 	}
 	return data, nil
+}
+
+func isGzipArchive(lowerURL string, data []byte) bool {
+	return strings.HasSuffix(lowerURL, ".tar.gz") ||
+		strings.HasSuffix(lowerURL, ".tgz") ||
+		(len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b)
+}
+
+func isZipArchive(lowerURL string, data []byte) bool {
+	return strings.HasSuffix(lowerURL, ".zip") ||
+		(len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03 && data[3] == 0x04)
+}
+
+func extractTarGzBinary(binName string, data []byte) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("open gzip archive: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read tar archive: %w", err)
+		}
+		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == binName {
+			return io.ReadAll(tr)
+		}
+	}
+	return nil, fmt.Errorf("binary %q not found inside tar.gz archive", binName)
+}
+
+func extractZipBinary(binName string, data []byte) ([]byte, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("open zip archive: %w", err)
+	}
+	for _, f := range zr.File {
+		if !f.FileInfo().IsDir() && filepath.Base(f.Name) == binName {
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			defer rc.Close()
+			return io.ReadAll(rc)
+		}
+	}
+	return nil, fmt.Errorf("binary %q not found inside zip archive", binName)
 }
 
 // DefaultBootstrapManifest returns platform-aware pinned tool entries (overridable by org mirror).

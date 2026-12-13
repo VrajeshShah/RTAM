@@ -20,23 +20,26 @@ type RouteDecision struct {
 	Abort  bool
 }
 
-// AttributeVerifyFullFailure implements the complete 8-gate attribution table.
-func AttributeVerifyFullFailure(
-	step string,
-	failureKind string,
-	offendingFiles []string,
-	qaEditsAllowed bool,
-	qaRetries int,
-	serviceRelDir string,
-	testPaths []string,
-) RouteDecision {
-	var target RouteTarget
-	reason := failureKind
+// AttributionReq bundles inputs for AttributeVerifyFullFailure.
+type AttributionReq struct {
+	Step           string
+	FailureKind    string
+	OffendingFiles []string
+	QAEditsAllowed bool
+	QARetries      int
+	ServiceRelDir  string
+	TestPaths      []string
+}
 
-	switch step {
+// AttributeVerifyFullFailure implements the complete 8-gate attribution table.
+func AttributeVerifyFullFailure(req AttributionReq) RouteDecision {
+	var target RouteTarget
+	reason := req.FailureKind
+
+	switch req.Step {
 	case "ownership":
-		if failureKind == "OWNERSHIP_VIOLATION" {
-			if qaRetries >= 1 {
+		if req.FailureKind == "OWNERSHIP_VIOLATION" {
+			if req.QARetries >= 1 {
 				return RouteDecision{
 					Target: RouteAbort,
 					Reason: "OWNERSHIP_VIOLATION: QA violated test_paths ownership on retry",
@@ -48,32 +51,27 @@ func AttributeVerifyFullFailure(
 		return RouteDecision{Target: RouteDeveloper, Reason: "UNAUTHORIZED_EDIT"}
 
 	case "anticheat", "sleep_clock":
-		if qaEditsAllowed && len(offendingFiles) > 0 && allInsideTestPaths(serviceRelDir, offendingFiles, testPaths) {
+		if req.QAEditsAllowed && len(req.OffendingFiles) > 0 && allInsideTestPaths(req.ServiceRelDir, req.OffendingFiles, req.TestPaths) {
 			target = RouteQA
 		} else {
 			target = RouteDeveloper
 		}
 
 	case "qa_compile_or_fixture", "qa_secret_or_lint":
-		if qaEditsAllowed {
+		if req.QAEditsAllowed {
 			target = RouteQA
 		} else {
 			target = RouteDeveloper
 		}
 
-	case "sca", "contracts", "opa", "arch_fitness", "mutation", "dast", "runtime_assertion", "flake":
-		target = RouteDeveloper
-
 	default:
 		target = RouteDeveloper
 	}
 
-	// Fallback rule: whenever attribution selects 03-qa.md and qa_retries >= 1, route to 02-developer.md instead.
-	if target == RouteQA && qaRetries >= 1 {
+	if target == RouteQA && req.QARetries >= 1 {
 		target = RouteDeveloper
 		reason = reason + " (qa_retries exhausted; routed to developer)"
 	}
-
 	return RouteDecision{Target: target, Reason: reason}
 }
 
