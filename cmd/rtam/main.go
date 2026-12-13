@@ -286,7 +286,12 @@ func cmdApproveDeps(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := store.Lock(false)
+	if err != nil {
+		return err
+	}
 	st, _, err := store.LoadOrRecover()
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -576,7 +581,7 @@ func cmdVerify(ctx context.Context, args []string) error {
 		gateResults["gitleaks"] = "SKIPPED"
 	}
 
-	hooks := buildLiveGateHooks(eng.Git, eng.Loaded, baseSHA, allowedGlobs, net.Entries, *ciMode)
+	hooks := buildLiveGateHooks(eng.Git, eng.Loaded, baseSHA, allowedGlobs, true, net.Entries, *ciMode)
 	executedTests, err := hooks.RunFastStackGates(ctx, eng.Loaded.ServiceDir, reportsDir, &cfg)
 	if err != nil {
 		return err
@@ -1026,17 +1031,21 @@ func loadEngineForRun(ctx context.Context, rootOverride, runID string, ciMode bo
 	allowedGlobs := config.ResolveAllowedRepoGlobs(loaded.ServiceRelDir, loaded.Config.AllowedPaths, nil)
 	if runID != "" {
 		if store, serr := state.OpenExistingRunStore(gitClient.RepoRoot, runID); serr == nil {
-			if st, _, lerr := store.LoadOrRecover(); lerr == nil {
-				if st.BaseSHA != "" {
-					baseSHA = st.BaseSHA
-				}
-				if len(st.AllowedPaths) > 0 {
-					allowedGlobs = st.AllowedPaths
+			if unlock, kerr := store.Lock(false); kerr == nil {
+				st, _, lerr := store.LoadOrRecover()
+				unlock()
+				if lerr == nil {
+					if st.BaseSHA != "" {
+						baseSHA = st.BaseSHA
+					}
+					if len(st.AllowedPaths) > 0 {
+						allowedGlobs = st.AllowedPaths
+					}
 				}
 			}
 		}
 	}
-	eng.Hooks = buildLiveGateHooks(gitClient, loaded, baseSHA, allowedGlobs, nil, ciMode)
+	eng.Hooks = buildLiveGateHooks(gitClient, loaded, baseSHA, allowedGlobs, false, nil, ciMode)
 	return eng, nil
 }
 

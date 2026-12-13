@@ -14,9 +14,9 @@ import (
 	"github.com/rtam-dev/rtam/policies"
 )
 
-func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseSHA string, allowedGlobs []string, staticEntries []state.ChangedEntry, ciMode bool) gates.GateHooks {
+func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseSHA string, allowedGlobs []string, useStatic bool, staticEntries []state.ChangedEntry, ciMode bool) gates.GateHooks {
 	resolveEntries := func(ctx context.Context) []state.ChangedEntry {
-		if staticEntries != nil {
+		if useStatic {
 			return staticEntries
 		}
 		globs := allowedGlobs

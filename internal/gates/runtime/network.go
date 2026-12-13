@@ -260,6 +260,10 @@ func CleanupRunResources(ctx context.Context, env *ContainerEnv, runID, resolved
 			_ = rm.Run()
 		}
 	}
+
+	rmi := exec.CommandContext(ctx, env.Binary, "rmi", "-f", "rtam-dast-"+runID)
+	rmi.Env = env.SubprocessEnv()
+	_ = rmi.Run()
 }
 
 // RegisterSignalCleanup installs SIGINT/SIGTERM traps to forcibly prune labeled resources on abort.

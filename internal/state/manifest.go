@@ -590,7 +590,8 @@ func expandProtectedGlobMatches(repoRoot, serviceRelDir string, protectedPaths [
 			return werr
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			switch d.Name() {
+			case ".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gocache", "bin", "obj", "target", ".gradle", "TestResults":
 				return filepath.SkipDir
 			}
 			return nil

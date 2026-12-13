@@ -30,7 +30,7 @@ func (DotnetPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus,
 }
 
 func (DotnetPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
-	unitReport := resolveReportPath(sc, sc.Config.Commands.UnitReportPath, filepath.Join(sc.ReportsDir, "unit.trx"))
+	unitReport := filepath.Join(sc.ReportsDir, "unit.trx")
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {
@@ -38,6 +38,8 @@ func (DotnetPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (U
 	}
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, 0, cmd)
 	out := UnitOutcome{RawOutput: string(res.Output)}
+
+	unitReport = resolveReportPath(sc, sc.Config.Commands.UnitReportPath, unitReport)
 
 	if trxData, rerr := os.ReadFile(unitReport); rerr == nil && len(trxData) > 0 {
 		if cnt, perr := gates.ParseUnitTestCount("trx", trxData); perr == nil {

@@ -31,8 +31,8 @@ func (GoPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus, err
 }
 
 func (GoPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
-	unitReport := resolveReportPath(sc, sc.Config.Commands.UnitReportPath, filepath.Join(sc.ReportsDir, "go-unit.json"))
-	covReport := resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, filepath.Join(sc.ReportsDir, "coverage.out"))
+	unitReport := filepath.Join(sc.ReportsDir, "go-unit.json")
+	covReport := filepath.Join(sc.ReportsDir, "coverage.out")
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {
@@ -40,6 +40,9 @@ func (GoPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitO
 	}
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, 0, cmd)
 	out := UnitOutcome{RawOutput: string(res.Output)}
+
+	unitReport = resolveReportPath(sc, sc.Config.Commands.UnitReportPath, unitReport)
+	covReport = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, covReport)
 
 	reportData := res.Output
 	if fileData, rerr := os.ReadFile(unitReport); rerr == nil && len(fileData) > 0 {

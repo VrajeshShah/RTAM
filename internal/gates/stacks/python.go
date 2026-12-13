@@ -49,8 +49,8 @@ func (PythonPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus,
 }
 
 func (PythonPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
-	unitReport := resolveReportPath(sc, sc.Config.Commands.UnitReportPath, filepath.Join(sc.ReportsDir, "junit.xml"))
-	covReport := resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, filepath.Join(sc.ReportsDir, "coverage.xml"))
+	unitReport := filepath.Join(sc.ReportsDir, "junit.xml")
+	covReport := filepath.Join(sc.ReportsDir, "coverage.xml")
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {
@@ -58,6 +58,9 @@ func (PythonPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (U
 	}
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, 0, cmd)
 	out := UnitOutcome{RawOutput: string(res.Output)}
+
+	unitReport = resolveReportPath(sc, sc.Config.Commands.UnitReportPath, unitReport)
+	covReport = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, covReport)
 
 	if xmlData, rerr := os.ReadFile(unitReport); rerr == nil && len(xmlData) > 0 {
 		if cnt, perr := gates.ParseUnitTestCount("junit", xmlData); perr == nil {
@@ -86,9 +89,9 @@ func (PythonPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	if cmd == "" {
 		mutateTarget := ""
 		if len(changedPy) > 0 {
-			mutateTarget = "--paths-to-mutate=" + strings.Join(changedPy, ",") + " "
+			mutateTarget = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
 		}
-		cmd = fmt.Sprintf(`mutmut run %s; mutmut results --all true > "%s"`, mutateTarget, mutReport)
+		cmd = fmt.Sprintf(`rm -f "%s" && mutmut run %s&& mutmut results --all true > "%s"`, mutReport, mutateTarget, mutReport)
 	}
 	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)

@@ -2,7 +2,7 @@ package main
 
 import rego.v1
 
-disallowed_licenses := {"AGPL-3.0", "AGPL-3.0-only", "GPL-3.0", "GPL-3.0-only", "SSPL-1.0"}
+disallowed_license_re := `(^|[^A-Z0-9-])((AGPL-3\.0|GPL-3\.0)(-ONLY|-OR-LATER)?|SSPL-1\.0)($|[^A-Z0-9-])`
 
 # Evaluates CycloneDX JSON SBOM components against org license policy (id, name, or SPDX expression).
 deny contains msg if {
@@ -14,7 +14,6 @@ deny contains msg if {
 		object.get(lic, "expression", ""),
 	]
 	val != ""
-	some bad in disallowed_licenses
-	contains(upper(val), bad)
+	regex.match(disallowed_license_re, upper(val))
 	msg := sprintf("package %q uses disallowed license %q", [comp.name, val])
 }

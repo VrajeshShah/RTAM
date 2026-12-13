@@ -16,3 +16,8 @@ test_blocks_disallowed_spdx_expression if {
 	msgs := deny with input as {"components": [{"name": "dual-lib", "licenses": [{"expression": "MIT OR GPL-3.0-only"}]}]}
 	count(msgs) == 1
 }
+
+test_allows_lgpl_license if {
+	msgs := deny with input as {"components": [{"name": "lgpl-lib", "licenses": [{"license": {"id": "LGPL-3.0-only"}}]}]}
+	count(msgs) == 0
+}

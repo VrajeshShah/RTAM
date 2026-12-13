@@ -135,26 +135,62 @@ func ParseStrykerJSON(data []byte, cfg config.MutationConfig) (MutationResult, e
 	return EvaluateMutationThresholds(res, cfg), nil
 }
 
-// ParseMutmutJSON normalizes Python `mutmut` v3 JSON summaries.
+// ParseMutmutJSON normalizes Python `mutmut` JSON summaries or plain-text `mutmut results` output.
 func ParseMutmutJSON(data []byte, cfg config.MutationConfig) (MutationResult, error) {
-	var doc struct {
-		Killed     int `json:"killed"`
-		Survived   int `json:"survived"`
-		Timeout    int `json:"timeout"`
-		NoTests    int `json:"no_tests"`
-		Skipped    int `json:"skipped"`
-		Suspicious int `json:"suspicious"`
+	trimmed := strings.TrimSpace(string(data))
+	if strings.HasPrefix(trimmed, "{") {
+		var doc struct {
+			Killed     int `json:"killed"`
+			Survived   int `json:"survived"`
+			Timeout    int `json:"timeout"`
+			NoTests    int `json:"no_tests"`
+			Skipped    int `json:"skipped"`
+			Suspicious int `json:"suspicious"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return MutationResult{Status: MutationParseError, Reason: err.Error()}, fmt.Errorf("MUTATION_PARSE_ERROR: %w", err)
+		}
+		return EvaluateMutationThresholds(MutationResult{
+			Killed:     doc.Killed,
+			Lived:      doc.Survived,
+			TimedOut:   doc.Timeout,
+			NotCovered: doc.NoTests,
+			NotViable:  doc.Skipped + doc.Suspicious,
+		}, cfg), nil
 	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return MutationResult{Status: MutationParseError, Reason: err.Error()}, fmt.Errorf("MUTATION_PARSE_ERROR: %w", err)
+
+	// Parse plain-text mutmut v3 `mutmut results --all true` lines (e.g. `mod.fn__mutmut_1: killed`).
+	var res MutationResult
+	parsedAny := false
+	for _, line := range strings.Split(trimmed, "\n") {
+		l := strings.ToLower(strings.TrimSpace(line))
+		if l == "" || !strings.Contains(l, ":") {
+			continue
+		}
+		parts := strings.SplitN(l, ":", 2)
+		status := strings.TrimSpace(parts[1])
+		switch status {
+		case "killed":
+			res.Killed++
+			parsedAny = true
+		case "survived":
+			res.Lived++
+			parsedAny = true
+		case "timeout":
+			res.TimedOut++
+			parsedAny = true
+		case "no tests", "no_tests", "not checked":
+			res.NotCovered++
+			parsedAny = true
+		case "skipped", "suspicious":
+			res.NotViable++
+			parsedAny = true
+		}
 	}
-	return EvaluateMutationThresholds(MutationResult{
-		Killed:     doc.Killed,
-		Lived:      doc.Survived,
-		TimedOut:   doc.Timeout,
-		NotCovered: doc.NoTests,
-		NotViable:  doc.Skipped + doc.Suspicious,
-	}, cfg), nil
+	if !parsedAny {
+		return MutationResult{Status: MutationParseError, Reason: "unrecognized mutmut output"}, fmt.Errorf("MUTATION_PARSE_ERROR: unrecognized mutmut output")
+	}
+	return EvaluateMutationThresholds(res, cfg), nil
 }
 
 // ParsePITestXML normalizes Java PITest `mutations.xml` reports.

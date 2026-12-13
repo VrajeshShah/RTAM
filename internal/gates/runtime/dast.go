@@ -372,10 +372,10 @@ func buildZAPAuthReplacerFlags(a *AuthSeedPayload) []string {
 		if len(parts) != 2 {
 			continue
 		}
-		name := strings.TrimSpace(parts[0])
-		val := strings.TrimSpace(parts[1])
+		name := strings.ReplaceAll(strings.TrimSpace(parts[0]), `"`, `\"`)
+		val := strings.ReplaceAll(strings.TrimSpace(parts[1]), `"`, `\"`)
 		flags = append(flags, fmt.Sprintf(
-			"-config replacer.full_list(%d).description=rtam-%d -config replacer.full_list(%d).enabled=true -config replacer.full_list(%d).matchtype=REQ_HEADER -config replacer.full_list(%d).matchstr=%s -config replacer.full_list(%d).replacement=%s",
+			`-config "replacer.full_list(%d).description=rtam-%d" -config "replacer.full_list(%d).enabled=true" -config "replacer.full_list(%d).matchtype=REQ_HEADER" -config "replacer.full_list(%d).matchstr=%s" -config "replacer.full_list(%d).replacement=%s"`,
 			i, i, i, i, i, name, i, val,
 		))
 	}
