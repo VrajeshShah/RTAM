@@ -233,7 +233,7 @@ func cmdCheckArchitect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng, err := loadEngine(ctx, root, false)
+	eng, err := loadEngineForRun(ctx, root, runID, false)
 	if err != nil {
 		return err
 	}
@@ -256,7 +256,7 @@ func cmdSaveAnswers(ctx context.Context, args []string) error {
 	if *runID == "" || *file == "" {
 		return errors.New("--run-id and --file are required")
 	}
-	eng, err := loadEngine(ctx, *root, false)
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {
 		return err
 	}
@@ -278,11 +278,11 @@ func cmdApproveDeps(ctx context.Context, args []string) error {
 		return errors.New("--run-id is required")
 	}
 
-	eng, err := loadEngine(ctx, *root, false)
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {
 		return err
 	}
-	store, err := state.OpenRunStore(eng.Git.RepoRoot, *runID)
+	store, err := state.OpenExistingRunStore(eng.Git.RepoRoot, *runID)
 	if err != nil {
 		return err
 	}
@@ -329,7 +329,7 @@ func cmdVerifyFast(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng, err := loadEngine(ctx, root, false)
+	eng, err := loadEngineForRun(ctx, root, runID, false)
 	if err != nil {
 		return err
 	}
@@ -358,7 +358,7 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 	if *runID == "" {
 		return errors.New("--run-id is required")
 	}
-	eng, err := loadEngine(ctx, *root, false)
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {
 		return err
 	}
@@ -384,7 +384,7 @@ func cmdCheckAudit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng, err := loadEngine(ctx, root, false)
+	eng, err := loadEngineForRun(ctx, root, runID, false)
 	if err != nil {
 		return err
 	}
@@ -413,7 +413,7 @@ func cmdVerifyCommit(ctx context.Context, args []string) error {
 	if *runID == "" {
 		return errors.New("--run-id is required")
 	}
-	eng, err := loadEngine(ctx, *root, false)
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {
 		return err
 	}
@@ -445,11 +445,14 @@ func cmdEvidence(ctx context.Context, args []string) error {
 	if *runID == "" || *output == "" {
 		return errors.New("--run-id and --output are required")
 	}
-	eng, err := loadEngine(ctx, *root, false)
+	if *format != "json" && *format != "md" {
+		return fmt.Errorf("invalid --format %q (want json or md)", *format)
+	}
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {
 		return err
 	}
-	store, err := state.OpenRunStore(eng.Git.RepoRoot, *runID)
+	store, err := state.OpenExistingRunStore(eng.Git.RepoRoot, *runID)
 	if err != nil {
 		return err
 	}
@@ -532,6 +535,15 @@ func cmdVerify(ctx context.Context, args []string) error {
 		return err
 	}
 
+	if bgInfo.Active {
+		if *ciMode && os.Getenv("RTAM_BREAK_GLASS_APPROVED") != "true" {
+			return errors.New("BREAK_GLASS_UNAPPROVED: Rtam-Break-Glass in CI requires RTAM_BREAK_GLASS_APPROVED=true (CODEOWNER/on-call approval)")
+		}
+		if err := engine.NotifyBreakGlassWebhook(ctx, os.Getenv("RTAM_BREAK_GLASS_WEBHOOK"), headSHA, bgInfo); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: break-glass webhook notification failed: %v\n", err)
+		}
+	}
+
 	detectedTier, err := classifier.ClassifyDiff(ctx, eng.Git, baseSHA, eng.Loaded.ServiceRelDir, net.Entries, &cfg)
 	if err != nil {
 		return err
@@ -564,7 +576,7 @@ func cmdVerify(ctx context.Context, args []string) error {
 		gateResults["gitleaks"] = "SKIPPED"
 	}
 
-	hooks := buildLiveGateHooks(eng.Git, eng.Loaded, baseSHA, net.Entries, *ciMode)
+	hooks := buildLiveGateHooks(eng.Git, eng.Loaded, baseSHA, allowedGlobs, net.Entries, *ciMode)
 	executedTests, err := hooks.RunFastStackGates(ctx, eng.Loaded.ServiceDir, reportsDir, &cfg)
 	if err != nil {
 		return err
@@ -597,7 +609,7 @@ func cmdVerify(ctx context.Context, args []string) error {
 		authority = "CI_AUTHORITATIVE"
 	}
 	st := &state.RunState{
-		RunID:         "verify-" + headSHA[:8],
+		RunID:         "verify-" + shortPrefix(headSHA, 8),
 		BaseSHA:       baseSHA,
 		GreenManifest: net.CanonicalHash,
 		Tier:          effTier,
@@ -612,7 +624,7 @@ func cmdVerify(ctx context.Context, args []string) error {
 		b, _ := json.MarshalIndent(evDoc, "", "  ")
 		fmt.Println(string(b))
 	} else {
-		fmt.Printf("VERIFIED (%s) | commit=%s | tier=%d | manifest=%s\n", authority, headSHA[:8], effTier, net.CanonicalHash[:12])
+		fmt.Printf("VERIFIED (%s) | commit=%s | tier=%d | manifest=%s\n", authority, shortPrefix(headSHA, 8), effTier, shortPrefix(net.CanonicalHash, 12))
 	}
 	return nil
 }
@@ -646,7 +658,7 @@ func cmdClean(ctx context.Context, args []string) error {
 
 	var removed []string
 	if *runID != "" {
-		store, err := state.OpenRunStore(gitClient.RepoRoot, *runID)
+		store, err := state.OpenExistingRunStore(gitClient.RepoRoot, *runID)
 		if err != nil {
 			return err
 		}
@@ -668,7 +680,7 @@ func cmdClean(ctx context.Context, args []string) error {
 			if !e.IsDir() {
 				continue
 			}
-			store, err := state.OpenRunStore(gitClient.RepoRoot, e.Name())
+			store, err := state.OpenExistingRunStore(gitClient.RepoRoot, e.Name())
 			if err != nil {
 				continue
 			}
@@ -901,6 +913,9 @@ func cmdSetup(ctx context.Context, args []string) error {
 			for _, cmdStr := range pendingCmds {
 				fmt.Printf("==> %s\n", cmdStr)
 				c := exec.CommandContext(ctx, "sh", "-c", cmdStr)
+				if platformRoot != "" && cmdStr == plan.ContainerCmd {
+					c.Dir = platformRoot
+				}
 				c.Stdout = os.Stdout
 				c.Stderr = os.Stderr
 				c.Stdin = os.Stdin
@@ -982,6 +997,10 @@ func cmdEval(ctx context.Context, args []string) error {
 }
 
 func loadEngine(ctx context.Context, rootOverride string, ciMode bool) (*engine.Engine, error) {
+	return loadEngineForRun(ctx, rootOverride, "", ciMode)
+}
+
+func loadEngineForRun(ctx context.Context, rootOverride, runID string, ciMode bool) (*engine.Engine, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, err
@@ -1005,12 +1024,27 @@ func loadEngine(ctx context.Context, rootOverride string, ciMode bool) (*engine.
 	}
 	baseSHA, _ := gitClient.RevParse(ctx, "HEAD")
 	allowedGlobs := config.ResolveAllowedRepoGlobs(loaded.ServiceRelDir, loaded.Config.AllowedPaths, nil)
-	var entries []state.ChangedEntry
-	if m, merr := state.BuildSourceManifest(ctx, gitClient, loaded.ServiceRelDir, baseSHA, allowedGlobs, loaded.Config.ProtectedPaths, loaded.Config.Manifest.ExcludedBuildDirs); merr == nil {
-		entries = m.Entries
+	if runID != "" {
+		if store, serr := state.OpenExistingRunStore(gitClient.RepoRoot, runID); serr == nil {
+			if st, _, lerr := store.LoadOrRecover(); lerr == nil {
+				if st.BaseSHA != "" {
+					baseSHA = st.BaseSHA
+				}
+				if len(st.AllowedPaths) > 0 {
+					allowedGlobs = st.AllowedPaths
+				}
+			}
+		}
 	}
-	eng.Hooks = buildLiveGateHooks(gitClient, loaded, baseSHA, entries, ciMode)
+	eng.Hooks = buildLiveGateHooks(gitClient, loaded, baseSHA, allowedGlobs, nil, ciMode)
 	return eng, nil
+}
+
+func shortPrefix(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }
 
 func parseRunArgs(name string, args []string) (string, string, bool, error) {
@@ -1077,10 +1111,8 @@ func resolveCIBaseSHA(ctx context.Context, git *state.GitClient, baseFlag string
 		return git.RevParse(ctx, sha)
 	}
 	if baseRef := os.Getenv("GITHUB_BASE_REF"); baseRef != "" {
-		cmd := exec.CommandContext(ctx, "git", "merge-base", "HEAD", "origin/"+baseRef)
-		cmd.Dir = git.RepoRoot
-		if out, err := cmd.Output(); err == nil {
-			return strings.TrimSpace(string(out)), nil
+		if sha, merr := git.MergeBase(ctx, "HEAD", "origin/"+baseRef); merr == nil {
+			return sha, nil
 		}
 	}
 	return "", errors.New("cannot resolve BASE_SHA (pass --base <sha>)")

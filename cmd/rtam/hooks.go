@@ -14,8 +14,28 @@ import (
 	"github.com/rtam-dev/rtam/policies"
 )
 
-func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseSHA string, entries []state.ChangedEntry, ciMode bool) gates.GateHooks {
+func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseSHA string, allowedGlobs []string, staticEntries []state.ChangedEntry, ciMode bool) gates.GateHooks {
+	resolveEntries := func(ctx context.Context) []state.ChangedEntry {
+		if staticEntries != nil {
+			return staticEntries
+		}
+		globs := allowedGlobs
+		if len(globs) == 0 {
+			globs = config.ResolveAllowedRepoGlobs(loaded.ServiceRelDir, loaded.Config.AllowedPaths, nil)
+		}
+		if m, err := state.BuildSourceManifest(ctx, git, loaded.ServiceRelDir, baseSHA, globs, loaded.Config.ProtectedPaths, loaded.Config.Manifest.ExcludedBuildDirs); err == nil {
+			return m.Entries
+		}
+		return nil
+	}
 	return gates.GateHooks{
+		RunSecretScan: func(ctx context.Context, dir string) error {
+			entries := resolveEntries(ctx)
+			if len(entries) == 0 {
+				return nil
+			}
+			return gates.RunScopedGitleaks(ctx, git.RepoRoot, dir, loaded.Config.GateImage, ciMode, entries)
+		},
 		RunDependencyScan: func(ctx context.Context, curEntries []state.ChangedEntry) (string, error) {
 			tmpPol, err := os.MkdirTemp("", "rtam-dep-pol-*")
 			if err != nil {
@@ -32,6 +52,7 @@ func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseS
 			if err != nil {
 				return 0, err
 			}
+			entries := resolveEntries(ctx)
 			runDir := filepath.Dir(reportsDir)
 			if len(entries) > 0 {
 				if err := gates.RunOpenGrep(ctx, git.RepoRoot, filepath.Join(runDir, "tmp-opengrep"), cfg.GateImage, ciMode, entries); err != nil {
@@ -98,6 +119,7 @@ func buildLiveGateHooks(git *state.GitClient, loaded *config.LoadedConfig, baseS
 			if err != nil {
 				return nil, err
 			}
+			entries := resolveEntries(ctx)
 			flakeRuns := 1
 			if tier >= 2 || ciMode {
 				flakeRuns = 3

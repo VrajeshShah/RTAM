@@ -11,14 +11,23 @@ RTAM (`rtam`) is a vendor-agnostic, read-only AI SDLC governance CLI written in 
 # Build
 make build
 
-# Initialize in a target service repository (with portable linked skill)
-./bin/rtam init --with-skill --target all --root /path/to/service
+# One-time setup (choose stack(s), container vs host scanners, and install universal user-level AI skill)
+./bin/rtam setup
 
-# Run pre-flight diagnostics
-./bin/rtam doctor --root /path/to/service
+# Pre-flight environment check
+./bin/rtam doctor
+
+# Initialize in a target repo:
+# - Default: personal zero-footprint config under ~/.rtam/configs/<repo_id>/rtam.yaml (zero files in git)
+./bin/rtam init --root /path/to/service
+# - Team / CI mode: commit rtam.yaml inside the repository
+./bin/rtam init --team --root /path/to/service
 
 # Run deterministic Golden Eval benchmark
 ./bin/rtam eval --cases evals/cases
+
+# Clean up everything (~/.rtam/, user-level RTAM skills, stale containers)
+./bin/rtam uninstall
 ```
 
 ## Documentation

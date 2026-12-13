@@ -65,4 +65,17 @@ func TestDASTApplicabilityAndZAPExitCodes(t *testing.T) {
 	if _, err := MapZAPExitCode(3, "crash"); err == nil || !strings.Contains(err.Error(), "DAST_SCANNER_ERROR") {
 		t.Fatalf("expected ZAP 3=DAST_SCANNER_ERROR, got %v", err)
 	}
+
+	// Nuclei JSONL parser must count matches (since nuclei exits 0 on findings).
+	jsonl := []byte("{\"template-id\":\"rtam-authz-idor-probe\",\"matched-at\":\"http://app/actuator/env\"}\n")
+	if n := countNucleiJSONLFindings(jsonl); n != 1 {
+		t.Fatalf("expected 1 nuclei finding, got %d", n)
+	}
+	hdrs := buildAuthHeaderList(&AuthSeedPayload{
+		Headers: map[string]string{"Authorization": "Bearer secret"},
+		Cookies: map[string]string{"sid": "abc"},
+	})
+	if len(hdrs) != 2 {
+		t.Fatalf("expected 2 formatted auth headers, got %v", hdrs)
+	}
 }

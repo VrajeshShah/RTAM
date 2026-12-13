@@ -11,3 +11,8 @@ test_allows_expand_contract_concurrent_index if {
 	msgs := deny with input as {"files": [{"path": "db/migrations/003.sql", "statements": ["CREATE INDEX CONCURRENTLY idx_users_email ON users(email)"]}]}
 	count(msgs) == 0
 }
+
+test_blocks_comment_bypass_on_create_index if {
+	msgs := deny with input as {"files": [{"path": "db/migrations/004.sql", "statements": ["CREATE INDEX idx_u ON users(email) -- concurrently"]}]}
+	count(msgs) == 1
+}

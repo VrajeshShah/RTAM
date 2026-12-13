@@ -93,6 +93,26 @@ func TestTier0StrictnessAndEscalation(t *testing.T) {
 	if got := EffectiveTier(0, 0, 2, 0); got != 2 {
 		t.Fatalf("expected floor 2, got %d", got)
 	}
+
+	// 6. Provisional word-boundary matching prevents substring false-positives ("author" != "auth").
+	provCfg := &config.RepoConfig{
+		TestPaths: []string{"**/*_test.go"},
+		RiskTriggers: config.RiskTriggersConfig{
+			Tier2Keywords: []string{"auth"},
+			Tier2Paths:    []string{"internal/auth/**"},
+		},
+	}
+	if got := ClassifyProvisional("add-author-bio", nil, provCfg); got != 1 {
+		t.Fatalf("expected author slug not to trigger Tier 2 auth, got Tier %d", got)
+	}
+	if got := ClassifyProvisional("fix-auth-token", nil, provCfg); got != 2 {
+		t.Fatalf("expected auth token slug to trigger Tier 2, got Tier %d", got)
+	}
+
+	// 7. ClassifyTargetPaths does not bump Tier 0 on test_paths.
+	if got := ClassifyTargetPaths(".", []string{"pkg/new_test.go", "README.md"}, 0, provCfg); got != 0 {
+		t.Fatalf("expected Tier 0 preserved for test_paths target_files, got Tier %d", got)
+	}
 }
 
 func run(t *testing.T, dir, name string, args ...string) {

@@ -254,7 +254,9 @@ func ParseAndValidate(raw []byte) (*RepoConfig, error) {
 	if err := json.Unmarshal(jsonBytes, &cfg); err != nil {
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
-	applyDefaults(&cfg)
+	var rawMap map[string]any
+	_ = json.Unmarshal(jsonBytes, &rawMap)
+	applyDefaults(&cfg, rawMap)
 	if err := validatePathSafety(&cfg); err != nil {
 		return nil, err
 	}
@@ -319,7 +321,32 @@ func locateConfig(startDir, rootOverride, repoRoot string) (string, string, erro
 	return "", "", errors.New("rtam.yaml not found (run `rtam init` for personal zero-footprint setup or `rtam init --team` for repo config)")
 }
 
-func applyDefaults(cfg *RepoConfig) {
+func applyDefaults(cfg *RepoConfig, raw ...map[string]any) {
+	var rawMap map[string]any
+	if len(raw) > 0 {
+		rawMap = raw[0]
+	}
+	hasNestedKey := func(path ...string) bool {
+		if rawMap == nil {
+			return false
+		}
+		cur := rawMap
+		for i, k := range path {
+			v, ok := cur[k]
+			if !ok {
+				return false
+			}
+			if i == len(path)-1 {
+				return true
+			}
+			next, ok := v.(map[string]any)
+			if !ok {
+				return false
+			}
+			cur = next
+		}
+		return false
+	}
 	if len(cfg.AllowedPaths) == 0 {
 		cfg.AllowedPaths = []string{"**"}
 	}
@@ -341,7 +368,7 @@ func applyDefaults(cfg *RepoConfig) {
 		v := true
 		cfg.Quality.DiffCoverage.Enabled = &v
 	}
-	if cfg.Quality.DiffCoverage.MinLinePercent == 0 {
+	if cfg.Quality.DiffCoverage.MinLinePercent == 0 && !hasNestedKey("quality", "diff_coverage", "min_line_percent") {
 		cfg.Quality.DiffCoverage.MinLinePercent = 80
 	}
 	if cfg.Quality.Duplication.Enabled == nil {
@@ -351,7 +378,7 @@ func applyDefaults(cfg *RepoConfig) {
 	if cfg.Quality.Duplication.MaxCloneLines == 0 {
 		cfg.Quality.Duplication.MaxCloneLines = 25
 	}
-	if cfg.Quality.Duplication.MaxDiffPercent == 0 {
+	if cfg.Quality.Duplication.MaxDiffPercent == 0 && !hasNestedKey("quality", "duplication", "max_diff_percent") {
 		cfg.Quality.Duplication.MaxDiffPercent = 5
 	}
 	if cfg.Quality.Duplication.IgnoreTestPaths == nil {
@@ -391,10 +418,10 @@ func applyDefaults(cfg *RepoConfig) {
 	if cfg.Contracts.EventsCompatibilityMode == "" {
 		cfg.Contracts.EventsCompatibilityMode = "backward"
 	}
-	if cfg.Mutation.MinEfficacyPercent == 0 {
+	if cfg.Mutation.MinEfficacyPercent == 0 && !hasNestedKey("mutation", "min_efficacy_percent") {
 		cfg.Mutation.MinEfficacyPercent = 80
 	}
-	if cfg.Mutation.MinMutantCoveragePercent == 0 {
+	if cfg.Mutation.MinMutantCoveragePercent == 0 && !hasNestedKey("mutation", "min_mutant_coverage_percent") {
 		cfg.Mutation.MinMutantCoveragePercent = 70
 	}
 	if cfg.Mutation.CampaignTimeoutSeconds == 0 {
@@ -418,17 +445,24 @@ func validatePathSafety(cfg *RepoConfig) error {
 		}
 		return nil
 	}
-	if err := checkList("allowed_paths", cfg.AllowedPaths); err != nil {
-		return err
-	}
-	if err := checkList("protected_paths", cfg.ProtectedPaths); err != nil {
-		return err
-	}
-	if err := checkList("test_paths", cfg.TestPaths); err != nil {
-		return err
-	}
-	if err := checkList("manifest.excluded_build_dirs", cfg.Manifest.ExcludedBuildDirs); err != nil {
-		return err
+	for _, check := range []struct {
+		name  string
+		items []string
+	}{
+		{"allowed_paths", cfg.AllowedPaths},
+		{"protected_paths", cfg.ProtectedPaths},
+		{"worktree_copy_files", cfg.WorktreeCopyFiles},
+		{"test_paths", cfg.TestPaths},
+		{"infra_paths", cfg.InfraPaths},
+		{"manifest.excluded_build_dirs", cfg.Manifest.ExcludedBuildDirs},
+		{"risk_triggers.tier2_paths", cfg.RiskTriggers.Tier2Paths},
+		{"risk_triggers.lockfiles", cfg.RiskTriggers.Lockfiles},
+		{"contracts", []string{cfg.Contracts.OpenAPI, cfg.Contracts.ProtoDir, cfg.Contracts.EventsDir, cfg.Contracts.Migrations, cfg.Contracts.IndexPath}},
+		{"dast", []string{cfg.DAST.ComposeFile, cfg.DAST.Dockerfile, cfg.DAST.BuildContext}},
+	} {
+		if err := checkList(check.name, check.items); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -24,16 +24,17 @@ RUN UNAME_M="$(uname -m)"; \
     if [ -z "$ARCH" ]; then [ "$UNAME_M" = "x86_64" ] && ARCH="amd64" || ARCH="arm64"; fi; \
     [ "$ARCH" = "amd64" ] && GL_ARCH="x64" || GL_ARCH="arm64"; \
     [ "$ARCH" = "amd64" ] && OG_ARCH="x86" || OG_ARCH="aarch64"; \
+    [ "$ARCH" = "amd64" ] && CT_ARCH="x86_64" || CT_ARCH="arm64"; \
     curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${OG_ARCH}" -o /usr/local/bin/opengrep && chmod +x /usr/local/bin/opengrep && \
     curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" | tar -xz -C /usr/local/bin gitleaks && \
     curl -fsSL "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${ARCH}" -o /usr/local/bin/osv-scanner && chmod +x /usr/local/bin/osv-scanner && \
     curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_${ARCH}.tar.gz" | tar -xz -C /usr/local/bin oasdiff && \
     curl -fsSL "https://github.com/bufbuild/buf/releases/download/v${BUF_VERSION}/buf-Linux-${UNAME_M}" -o /usr/local/bin/buf && chmod +x /usr/local/bin/buf && \
-    curl -fsSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_${UNAME_M}.tar.gz" | tar -xz -C /usr/local/bin conftest && \
+    curl -fsSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_${CT_ARCH}.tar.gz" | tar -xz -C /usr/local/bin conftest && \
     curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${ARCH}.zip" -o /tmp/nuclei.zip && unzip -q /tmp/nuclei.zip -d /usr/local/bin nuclei && rm /tmp/nuclei.zip
 
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3 python3-pip openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git python3 python3-pip openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
 RUN npm install -g jscpd@4.0.5
 
 COPY --from=builder /usr/local/bin/ /usr/local/bin/

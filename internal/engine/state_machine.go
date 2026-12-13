@@ -100,12 +100,12 @@ func (e *Engine) Start(ctx context.Context, opts StartOptions) (*Response, error
 		runIDTmp := newRunID()
 		tmpStore, err := state.OpenRunStore(e.Git.RepoRoot, runIDTmp)
 		if err == nil {
+			defer os.RemoveAll(tmpStore.RunDir)
 			n, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, tmpStore.ReportsDir(), &e.Loaded.Config)
 			if gerr != nil {
 				return nil, fmt.Errorf("BASE_BRANCH_BROKEN: %w", gerr)
 			}
 			baselineTests = n
-			_ = os.RemoveAll(tmpStore.RunDir)
 		}
 	}
 	if baselineTests <= 0 {
@@ -531,6 +531,9 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (*Response, error
 
 	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_fast":      "GREEN",
+		"verify_full":      "STALE",
+		"audit":            "STALE",
+		"green_manifest":   "",
 		"detected_tier":    st.DetectedTier,
 		"tier":             newTier,
 		"pre_qa_manifest":  mEnd.CanonicalHash,
@@ -653,12 +656,15 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 	} else if mQA.CanonicalHash != st.PreQAManifest {
 		// Compare against a reconstructed preQA manifest using base entries? We stored only pre_qa_manifest hash unless we check paths;
 		// verify every changed path vs baseSHA outside preQA if we saved preQA records, or check non-test paths in delta.
-		preRecords, _ := e.loadPreQARecords(store)
-		if preRecords != nil {
-			viol, oerr := CheckQAOwnership(st.ServiceRelDir, preRecords, mQA, e.Loaded.Config.TestPaths)
-			if oerr != nil {
-				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "ownership", "OWNERSHIP_VIOLATION", viol, []string{oerr.Error()})
-			}
+		preRecords, err := e.loadPreQARecords(store)
+		if err != nil || preRecords == nil {
+			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "ownership", "OWNERSHIP_VIOLATION", mQA.VerifiedFiles, []string{
+				"OWNERSHIP_VIOLATION: pre-qa manifest records missing or unreadable while qa_edits_allowed=true",
+			})
+		}
+		viol, oerr := CheckQAOwnership(st.ServiceRelDir, preRecords, mQA, e.Loaded.Config.TestPaths)
+		if oerr != nil {
+			return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "ownership", "OWNERSHIP_VIOLATION", viol, []string{oerr.Error()})
 		}
 
 		// Mandatory Post-QA Fast-Gate Re-Verification when M_qa != M_start.
@@ -670,6 +676,14 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		}
 		if e.Hooks.RunSecretScan != nil {
 			if err := e.Hooks.RunSecretScan(ctx, store.TempGitleaksDir()); err != nil {
+				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "qa_secret_or_lint", "SECRET_DETECTED", mQA.VerifiedFiles, DistillLogs(err.Error(), nil))
+			}
+		} else if len(mQA.Entries) > 0 {
+			if err := gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.GateImage, e.CIMode, mQA.Entries); err != nil {
+				var mErr *gates.MissingToolError
+				if errors.As(err, &mErr) {
+					return nil, err
+				}
 				return e.handleVerifyFullFailure(store, st, tier, mQA.CanonicalHash, "qa_secret_or_lint", "SECRET_DETECTED", mQA.VerifiedFiles, DistillLogs(err.Error(), nil))
 			}
 		}
@@ -749,6 +763,10 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 	if tier > 0 {
 		nextStep = "steps/04-spec-audit.md + steps/05-security-audit.md"
 	}
+	attempt, maxAttempts := st.FullGateAttempts+1, 3
+	if st.ConvergenceRound > 0 {
+		attempt, maxAttempts = st.Stage5FullRepairs+1, 1
+	}
 	return &Response{
 		OK:            true,
 		RunID:         st.RunID,
@@ -756,8 +774,8 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		Stage:         "verify-full",
 		Status:        "PASS",
 		Tier:          st.Tier,
-		Attempt:       st.FullGateAttempts + 1,
-		MaxAttempts:   3,
+		Attempt:       attempt,
+		MaxAttempts:   maxAttempts,
 		NextStep:      nextStep,
 		TreeHash:      mEnd.CanonicalHash,
 		VerifiedFiles: mEnd.VerifiedFiles,
@@ -951,9 +969,27 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 			}, nil
 		}
 		var doc struct {
+			Status   string                       `json:"status"`
 			Findings []state.FingerprintedFinding `json:"findings"`
 		}
 		_ = json.Unmarshal(raw, &doc)
+		if doc.Status != "APPROVED" {
+			hasBlocker := false
+			for _, f := range doc.Findings {
+				if f.Severity == "BLOCKER" {
+					hasBlocker = true
+					break
+				}
+			}
+			if !hasBlocker {
+				allFindings = append(allFindings, state.FingerprintedFinding{
+					Category:           "AUDIT_VERDICT",
+					Severity:           "BLOCKER",
+					File:               vf,
+					InvariantOrExploit: fmt.Sprintf("%s returned status %q with no BLOCKER findings", vf, doc.Status),
+				})
+			}
+		}
 		allFindings = append(allFindings, doc.Findings...)
 	}
 
@@ -995,6 +1031,7 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 
 	if regressed {
 		nextRound := st.ConvergenceRound + 1
+		needsQA := NeedsQARerun(blockers, cur.Entries)
 		status := "REGRESSION_ROLLED_BACK"
 		runStatus := "RUNNING"
 		reason := "AUDIT_REGRESSION"
@@ -1018,6 +1055,7 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 				"stage5_full_repairs": 0,
 				"qa_retries":          0,
 				"schema_retries":      0,
+				"needs_qa_rerun":      needsQA,
 				"status":              runStatus,
 				"escalation_reason":   map[bool]string{true: reason, false: ""}[runStatus == "ESCALATED"],
 			},
@@ -1116,7 +1154,7 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 
 // VerifyCommit performs idempotent, read-only post-commit verification against green_manifest.
 func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Response, error) {
-	store, st, unlock, err := e.openLockedRun(ctx, runID)
+	store, st, unlock, err := e.openRunWithMode(ctx, runID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1271,7 +1309,11 @@ func (e *Engine) triggerStage5Exhaustion(store *state.Store, st *state.RunState,
 }
 
 func (e *Engine) openLockedRun(ctx context.Context, runID string) (*state.Store, *state.RunState, func(), error) {
-	store, err := state.OpenRunStore(e.Git.RepoRoot, runID)
+	return e.openRunWithMode(ctx, runID, false)
+}
+
+func (e *Engine) openRunWithMode(ctx context.Context, runID string, allowCompleted bool) (*state.Store, *state.RunState, func(), error) {
+	store, err := state.OpenExistingRunStore(e.Git.RepoRoot, runID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1287,6 +1329,10 @@ func (e *Engine) openLockedRun(ctx context.Context, runID string) (*state.Store,
 	if st.BaseSHA == "" {
 		unlock()
 		return nil, nil, nil, fmt.Errorf("run %s has not been started", runID)
+	}
+	if st.Status == "ESCALATED" || st.Status == "INVALIDATED" || (!allowCompleted && st.Status == "COMPLETED") {
+		unlock()
+		return nil, nil, nil, fmt.Errorf("RUN_TERMINAL (%s): run %s cannot be resumed in terminal state %s", st.Status, runID, st.Status)
 	}
 	headSHA, err := e.Git.RevParse(ctx, "HEAD")
 	if err != nil {

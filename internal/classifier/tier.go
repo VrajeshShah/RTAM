@@ -41,15 +41,40 @@ func EffectiveTier(detected, configured, requested, ai int) int {
 
 // ClassifyProvisional computes Stage 0 provisional tier from --slug and --keywords.
 func ClassifyProvisional(slug string, keywords []string, cfg *config.RepoConfig) int {
-	tokens := strings.ToLower(slug + " " + strings.Join(keywords, " "))
+	rawTokens := strings.ToLower(slug + " " + strings.Join(keywords, " "))
+	wordTokens := strings.FieldsFunc(rawTokens, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+	wordSet := make(map[string]bool, len(wordTokens))
+	for _, w := range wordTokens {
+		wordSet[w] = true
+	}
+	matchesToken := func(needle string) bool {
+		n := strings.ToLower(strings.TrimSpace(needle))
+		if n == "" {
+			return false
+		}
+		if wordSet[n] {
+			return true
+		}
+		for _, w := range wordTokens {
+			if strings.HasPrefix(w, n) && len(w) <= len(n)+1 && strings.HasSuffix(w, "s") {
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, kw := range cfg.RiskTriggers.Tier2Keywords {
-		if kw != "" && strings.Contains(tokens, strings.ToLower(kw)) {
+		if matchesToken(kw) {
 			return 2
 		}
 	}
 	for _, p := range cfg.RiskTriggers.Tier2Paths {
-		base := strings.ToLower(strings.Trim(strings.Split(strings.TrimSuffix(p, "/**"), "/")[len(strings.Split(strings.TrimSuffix(p, "/**"), "/"))-1], "*"))
-		if base != "" && strings.Contains(tokens, base) {
+		trimmed := strings.TrimSuffix(p, "/**")
+		segs := strings.Split(trimmed, "/")
+		base := strings.Trim(segs[len(segs)-1], "*")
+		if matchesToken(base) {
 			return 2
 		}
 	}
@@ -137,7 +162,7 @@ func ClassifyTargetPaths(serviceRelDir string, targetFiles []string, proposedTie
 		if config.MatchesAny(cfg.RiskTriggers.Tier2Paths, rel) || config.MatchesAny(cfg.RiskTriggers.Lockfiles, rel) {
 			return 2
 		}
-		if !isDocFile(rel) && t < 1 {
+		if !isDocFile(rel) && !config.MatchesAny(cfg.TestPaths, rel) && t < 1 {
 			t = 1
 		}
 	}
@@ -176,7 +201,12 @@ func countAddedLines(ctx context.Context, git *state.GitClient, baseSHA, repoRel
 		if len(data) == 0 {
 			return 0, nil
 		}
-		return strings.Count(string(data), "\n") + 1, nil
+		s := string(data)
+		lines := strings.Count(s, "\n")
+		if !strings.HasSuffix(s, "\n") {
+			lines++
+		}
+		return lines, nil
 	}
 	diff, err := git.DiffUnifiedZero(ctx, baseSHA, repoRelPath)
 	if err != nil {

@@ -145,6 +145,26 @@ func OpenRunStore(repoRoot, runID string) (*Store, error) {
 	}, nil
 }
 
+// OpenExistingRunStore opens an existing run directory without creating missing directories.
+func OpenExistingRunStore(repoRoot, runID string) (*Store, error) {
+	rtamHome, err := RTAMHome()
+	if err != nil {
+		return nil, err
+	}
+	repoID := ComputeRepoID(repoRoot)
+	runDir := filepath.Join(rtamHome, "runs", repoID, runID)
+	info, err := os.Stat(runDir)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("run %s not found under %s", runID, filepath.Join(rtamHome, "runs", repoID))
+	}
+	return &Store{
+		RootDir: rtamHome,
+		RepoID:  repoID,
+		RunID:   runID,
+		RunDir:  runDir,
+	}, nil
+}
+
 // ReportsDir returns the per-run 0700 directory exported via RTAM_REPORTS_DIR.
 func (s *Store) ReportsDir() string {
 	return filepath.Join(s.RunDir, "reports")
@@ -215,6 +235,9 @@ func (s *Store) AppendEvent(eventType string, payload any) (*RunState, error) {
 	line = append(line, '\n')
 
 	eventsPath := filepath.Join(s.RunDir, "events.jsonl")
+	if existing, rerr := os.ReadFile(eventsPath); rerr == nil && len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		line = append([]byte{'\n'}, line...)
+	}
 	f, err := os.OpenFile(eventsPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, FilePerm)
 	if err != nil {
 		return nil, err

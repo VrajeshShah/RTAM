@@ -68,6 +68,24 @@ func (g *GitClient) IsAncestor(ctx context.Context, baseSHA, targetSHA string) (
 	return false, fmt.Errorf("git merge-base --is-ancestor: %w", err)
 }
 
+// MergeBase resolves the common ancestor SHA of two refs (`git merge-base`).
+func (g *GitClient) MergeBase(ctx context.Context, a, b string) (string, error) {
+	out, err := runGit(ctx, g.RepoRoot, "merge-base", a, b)
+	if err != nil {
+		return "", fmt.Errorf("git merge-base %s %s: %w", a, b, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// LogMessages returns raw commit message bodies for a revision range (`git log --format=%B`).
+func (g *GitClient) LogMessages(ctx context.Context, revRange string) (string, error) {
+	out, err := runGit(ctx, g.RepoRoot, "log", "--format=%B", revRange)
+	if err != nil {
+		return "", fmt.Errorf("git log %s: %w", revRange, err)
+	}
+	return string(out), nil
+}
+
 // StatusPorcelain lists working tree & staged changes via `git status --porcelain=v1 -z -uall`.
 func (g *GitClient) StatusPorcelain(ctx context.Context) ([]PorcelainEntry, error) {
 	out, err := runGit(ctx, g.RepoRoot, "status", "--porcelain=v1", "-z", "-uall")

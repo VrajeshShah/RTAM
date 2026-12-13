@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
@@ -154,7 +158,8 @@ func RunTieredDAST(
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	var resolvedCompose string
-	stopTrap := RegisterSignalCleanup(env, runID, resolvedCompose)
+	var resolvedComposePtr atomic.Pointer[string]
+	stopTrap := RegisterSignalCleanup(env, runID, &resolvedComposePtr)
 	defer func() {
 		stopTrap()
 		CleanupRunResources(context.Background(), env, runID, resolvedCompose)
@@ -180,10 +185,36 @@ func RunTieredDAST(
 		if err != nil {
 			return &DASTOutcome{Status: "FAIL"}, err
 		}
+		resolvedComposePtr.Store(&resolvedCompose)
 		upCmd := exec.CommandContext(ctx, env.Binary, "compose", "-f", resolvedCompose, "-p", "rtam-"+runID, "up", "-d")
 		upCmd.Env = env.SubprocessEnv()
 		if out, uerr := upCmd.CombinedOutput(); uerr != nil {
 			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("compose up failed: %w\n%s", uerr, string(out))
+		}
+	} else if cfg.DAST.Dockerfile != "" {
+		dfPath := cfg.DAST.Dockerfile
+		if !filepath.IsAbs(dfPath) {
+			dfPath = filepath.Join(serviceDir, filepath.FromSlash(dfPath))
+		}
+		ctxDir := serviceDir
+		if strings.TrimSpace(cfg.DAST.BuildContext) != "" {
+			if filepath.IsAbs(cfg.DAST.BuildContext) {
+				ctxDir = cfg.DAST.BuildContext
+			} else {
+				ctxDir = filepath.Join(serviceDir, filepath.FromSlash(cfg.DAST.BuildContext))
+			}
+		}
+		appTag := "rtam-dast-" + runID
+		bCmd := exec.CommandContext(ctx, env.Binary, "build", "-f", dfPath, "-t", appTag, ctxDir)
+		bCmd.Env = env.SubprocessEnv()
+		if out, berr := bCmd.CombinedOutput(); berr != nil {
+			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("dast dockerfile build failed: %w\n%s", berr, string(out))
+		}
+		rCmd := exec.CommandContext(ctx, env.Binary, "run", "-d", "--rm", "--name", "rtam-dast-app-"+runID,
+			"--network", netName, "--label", "rtam-run-id="+runID, appTag)
+		rCmd.Env = env.SubprocessEnv()
+		if out, rerr := rCmd.CombinedOutput(); rerr != nil {
+			return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
 		}
 	}
 
@@ -201,18 +232,42 @@ func RunTieredDAST(
 		SecretValues: authSeed.ExtractSecretValues(),
 	}
 
-	// Run ZAP (zap-baseline.py on Tier 1, zap-api-scan.py + Nuclei on Tier 2).
+	// Run ZAP (zap-baseline.py on Tier 1 or when no OpenAPI spec; zap-api-scan.py with OpenAPI spec on Tier 2).
+	zapArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + runID}
 	zapScript := "zap-baseline.py"
-	if tier >= 2 {
-		zapScript = "zap-api-scan.py"
-	}
-	zapArgs := []string{
-		"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + runID,
-		cfg.GateImage, zapScript, "-t", cfg.DAST.HealthURL,
+	zapTarget := cfg.DAST.HealthURL
+	var extraZAPFlags []string
+	if tier >= 2 && strings.TrimSpace(cfg.Contracts.OpenAPI) != "" {
+		specPath := filepath.Join(serviceDir, filepath.FromSlash(cfg.Contracts.OpenAPI))
+		if _, serr := os.Stat(specPath); serr == nil {
+			zapScript = "zap-api-scan.py"
+			zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/openapi-spec:ro%s", specPath, env.SELinuxSuffix))
+			zapTarget = "/openapi-spec"
+			extraZAPFlags = append(extraZAPFlags, "-f", "openapi")
+			if u, uerr := url.Parse(cfg.DAST.HealthURL); uerr == nil && u.Scheme != "" && u.Host != "" {
+				extraZAPFlags = append(extraZAPFlags, "-O", u.Scheme+"://"+u.Host)
+			}
+		}
 	}
 	if cfg.DAST.ZapRules != "" {
-		zapArgs = append(zapArgs, "-c", cfg.DAST.ZapRules)
+		rulesArg := cfg.DAST.ZapRules
+		if !strings.HasPrefix(rulesArg, "/opt/rtam/") {
+			hostRules := rulesArg
+			if !filepath.IsAbs(hostRules) {
+				hostRules = filepath.Join(serviceDir, filepath.FromSlash(hostRules))
+			}
+			if _, rerr := os.Stat(hostRules); rerr == nil {
+				zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/zap-rules.conf:ro%s", hostRules, env.SELinuxSuffix))
+				rulesArg = "/zap-rules.conf"
+			}
+		}
+		extraZAPFlags = append(extraZAPFlags, "-c", rulesArg)
 	}
+	for _, replFlag := range buildZAPAuthReplacerFlags(authSeed) {
+		extraZAPFlags = append(extraZAPFlags, "-z", replFlag)
+	}
+	zapArgs = append(zapArgs, cfg.GateImage, zapScript, "-t", zapTarget)
+	zapArgs = append(zapArgs, extraZAPFlags...)
 	zapCmd := exec.CommandContext(ctx, env.Binary, zapArgs...)
 	zapCmd.Env = env.SubprocessEnv()
 	var zapOut bytes.Buffer
@@ -236,13 +291,21 @@ func RunTieredDAST(
 		outcome.Notes = append(outcome.Notes, "ZAP exited with code 2 (warnings logged)")
 	}
 
-	// Tier 2 targeted Nuclei.
+	// Tier 2 targeted Nuclei (-jsonl so findings fail closed even when exit code is 0).
 	if tier >= 2 {
-		nucCmd := exec.CommandContext(ctx, env.Binary, "run", "--rm", "--network", netName, "--label", "rtam-run-id="+runID,
-			cfg.GateImage, "nuclei", "-u", cfg.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-silent")
+		nucArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + runID,
+			cfg.GateImage, "nuclei", "-u", cfg.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
+		for _, hdr := range buildAuthHeaderList(authSeed) {
+			nucArgs = append(nucArgs, "-H", hdr)
+		}
+		nucCmd := exec.CommandContext(ctx, env.Binary, nucArgs...)
 		nucCmd.Env = env.SubprocessEnv()
-		if out, nerr := nucCmd.CombinedOutput(); nerr != nil {
+		out, nerr := nucCmd.CombinedOutput()
+		if nerr != nil {
 			return outcome, fmt.Errorf("DAST_NUCLEI_FAIL: %w\n%s", nerr, string(out))
+		}
+		if matches := countNucleiJSONLFindings(out); matches > 0 {
+			return outcome, fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, string(out))
 		}
 	}
 
@@ -267,4 +330,71 @@ func pollInNetworkHealth(ctx context.Context, env *ContainerEnv, netName, runID,
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+func buildAuthHeaderList(a *AuthSeedPayload) []string {
+	if a == nil {
+		return nil
+	}
+	var out []string
+	var keys []string
+	for k := range a.Headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if strings.TrimSpace(a.Headers[k]) != "" {
+			out = append(out, fmt.Sprintf("%s: %s", k, a.Headers[k]))
+		}
+	}
+	if len(a.Cookies) > 0 {
+		var cKeys, pairs []string
+		for k := range a.Cookies {
+			cKeys = append(cKeys, k)
+		}
+		sort.Strings(cKeys)
+		for _, k := range cKeys {
+			pairs = append(pairs, fmt.Sprintf("%s=%s", k, a.Cookies[k]))
+		}
+		out = append(out, "Cookie: "+strings.Join(pairs, "; "))
+	}
+	return out
+}
+
+func buildZAPAuthReplacerFlags(a *AuthSeedPayload) []string {
+	headers := buildAuthHeaderList(a)
+	if len(headers) == 0 {
+		return nil
+	}
+	var flags []string
+	for i, hdr := range headers {
+		parts := strings.SplitN(hdr, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		flags = append(flags, fmt.Sprintf(
+			"-config replacer.full_list(%d).description=rtam-%d -config replacer.full_list(%d).enabled=true -config replacer.full_list(%d).matchtype=REQ_HEADER -config replacer.full_list(%d).matchstr=%s -config replacer.full_list(%d).replacement=%s",
+			i, i, i, i, i, name, i, val,
+		))
+	}
+	return flags
+}
+
+func countNucleiJSONLFindings(raw []byte) int {
+	count := 0
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		trim := bytes.TrimSpace(line)
+		if len(trim) == 0 || trim[0] != '{' {
+			continue
+		}
+		var doc map[string]any
+		if json.Unmarshal(trim, &doc) == nil {
+			if _, ok := doc["template-id"]; ok {
+				count++
+			}
+		}
+	}
+	return count
 }

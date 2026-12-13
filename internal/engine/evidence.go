@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -103,8 +104,13 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	}
 
 	b.WriteString("\n## Gate Results\n\n| Gate | Status |\n| :--- | :--- |\n")
-	for k, v := range ev.GateResults {
-		fmt.Fprintf(&b, "| %s | `%s` |\n", k, v)
+	keys := make([]string, 0, len(ev.GateResults))
+	for k := range ev.GateResults {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "| %s | `%s` |\n", k, ev.GateResults[k])
 	}
 
 	if len(impactMapRaw) > 0 {

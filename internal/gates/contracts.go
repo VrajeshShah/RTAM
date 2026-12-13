@@ -425,14 +425,16 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 		}
 	}
 
-	// Check enum compatibility (cannot remove enum values).
-	if oldEnums, ok := toStringSet(oldFlat["enum"]); ok {
-		newEnums, nok := toStringSet(newFlat["enum"])
-		if nok {
-			for ev := range oldEnums {
-				if !newEnums[ev] {
-					return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): enum value %q removed", ctxName, ev)
-				}
+	// Check enum compatibility (cannot remove enum values or constrain a previously unconstrained field).
+	oldEnums, oldHasEnum := toStringSet(oldFlat["enum"])
+	newEnums, newHasEnum := toStringSet(newFlat["enum"])
+	if !oldHasEnum && newHasEnum && len(newEnums) > 0 {
+		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): new enum constraint added", ctxName)
+	}
+	if oldHasEnum && newHasEnum {
+		for ev := range oldEnums {
+			if !newEnums[ev] {
+				return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): enum value %q removed", ctxName, ev)
 			}
 		}
 	}
@@ -618,7 +620,7 @@ func checkAvroReaderWriter(ctxName string, writer, reader map[string]any) error 
 			}
 			continue
 		}
-		if !avroTypesCompatible(wf["type"], rf["type"]) {
+		if !avroTypesCompatible(ctxName+"."+rName, wf["type"], rf["type"]) {
 			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): incompatible Avro type change on field %q", ctxName, rName)
 		}
 	}
@@ -652,7 +654,7 @@ func findAvroWriterField(rName string, rf map[string]any, wFields map[string]map
 	return nil, false
 }
 
-func avroTypesCompatible(wType, rType any) bool {
+func avroTypesCompatible(ctxName string, wType, rType any) bool {
 	ws := strVal(wType)
 	rs := strVal(rType)
 	if ws != "" && rs != "" {
@@ -672,6 +674,23 @@ func avroTypesCompatible(wType, rType any) bool {
 			}
 		}
 		return false
+	}
+	if wm, ok1 := wType.(map[string]any); ok1 {
+		if rm, ok2 := rType.(map[string]any); ok2 {
+			wt := strVal(wm["type"])
+			rt := strVal(rm["type"])
+			if wt != rt {
+				return false
+			}
+			switch wt {
+			case "record", "enum":
+				return checkAvroReaderWriter(ctxName, wm, rm) == nil
+			case "array":
+				return avroTypesCompatible(ctxName+"[]", wm["items"], rm["items"])
+			case "map":
+				return avroTypesCompatible(ctxName+"{}", wm["values"], rm["values"])
+			}
+		}
 	}
 	// Union types (slices) or identical nested structures.
 	wb, _ := json.Marshal(wType)
@@ -742,6 +761,34 @@ func extractAsyncAPISchemas(doc map[string]any) map[string]map[string]any {
 			for k, v := range schemas {
 				if sm, ok := v.(map[string]any); ok {
 					out[k] = sm
+				}
+			}
+		}
+	}
+	if channels, ok := doc["channels"].(map[string]any); ok {
+		for chName, chRaw := range channels {
+			ch, ok := chRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, op := range []string{"publish", "subscribe"} {
+				opMap, ok := ch[op].(map[string]any)
+				if !ok {
+					continue
+				}
+				if msg, ok := opMap["message"].(map[string]any); ok {
+					if payload, ok := msg["payload"].(map[string]any); ok {
+						out[fmt.Sprintf("channel:%s.%s", chName, op)] = payload
+					}
+				}
+			}
+			if msgs, ok := ch["messages"].(map[string]any); ok {
+				for mName, mRaw := range msgs {
+					if msg, ok := mRaw.(map[string]any); ok {
+						if payload, ok := msg["payload"].(map[string]any); ok {
+							out[fmt.Sprintf("channel:%s.messages.%s", chName, mName)] = payload
+						}
+					}
 				}
 			}
 		}

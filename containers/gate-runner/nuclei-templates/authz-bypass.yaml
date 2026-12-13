@@ -4,13 +4,12 @@ info:
   name: RTAM Targeted AuthZ / Unauthenticated Sensitive Endpoint Check
   author: rtam-platform
   severity: high
-  description: Flags sensitive admin, debug, or actuator endpoints exposed without authentication.
+  description: Flags sensitive admin, debug, or env endpoints exposed without authentication.
 
 http:
   - method: GET
     path:
       - "{{BaseURL}}/actuator/env"
-      - "{{BaseURL}}/actuator/heapdump"
       - "{{BaseURL}}/debug/pprof/"
       - "{{BaseURL}}/.env"
 
@@ -20,8 +19,11 @@ http:
         status:
           - 200
       - type: word
+        case-insensitive: true
         words:
-          - "PROPERTY"
+          - "propertySources"
+          - "activeProfiles"
           - "goroutine"
-          - "SECRET"
+          - "secret"
+          - "password"
         condition: or

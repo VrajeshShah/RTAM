@@ -19,11 +19,20 @@ type PythonPlugin struct{}
 func (PythonPlugin) Name() string { return "python" }
 
 func (PythonPlugin) Lint(ctx context.Context, sc StackContext) (GateStatus, error) {
-	vultureCmd := fmt.Sprintf(`vulture . --min-confidence 80 --ignore-decorators "%s"`, defaultPythonIgnoreDecorators)
-	if wl := strings.TrimSpace(sc.Config.Quality.DeadCode.WhitelistPath); wl != "" {
-		vultureCmd += fmt.Sprintf(` "%s"`, wl)
+	changedPy := changedFilesWithExt(sc, ".py")
+	vulturePart := ""
+	if len(changedPy) > 0 {
+		quoted := make([]string, 0, len(changedPy))
+		for _, f := range changedPy {
+			quoted = append(quoted, fmt.Sprintf("%q", f))
+		}
+		vultureCmd := fmt.Sprintf(`vulture %s --min-confidence 80 --ignore-decorators "%s"`, strings.Join(quoted, " "), defaultPythonIgnoreDecorators)
+		if wl := strings.TrimSpace(sc.Config.Quality.DeadCode.WhitelistPath); wl != "" {
+			vultureCmd += fmt.Sprintf(` "%s"`, wl)
+		}
+		vulturePart = " && " + vultureCmd
 	}
-	defaultCmd := fmt.Sprintf(`ruff check --select E,F,W,F401,F841,RUF100 . && ruff format --check . && %s`, vultureCmd)
+	defaultCmd := fmt.Sprintf(`ruff check --select E,F,W,F401,F841,RUF100 . && ruff format --check .%s`, vulturePart)
 	return runSimpleGate(ctx, sc, sc.Config.Commands.Lint, defaultCmd)
 }
 
@@ -40,14 +49,8 @@ func (PythonPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus,
 }
 
 func (PythonPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
-	unitReport := filepath.Join(sc.ReportsDir, "junit.xml")
-	if sc.Config.Commands.UnitReportPath != "" {
-		unitReport = sc.Config.Commands.UnitReportPath
-	}
-	covReport := filepath.Join(sc.ReportsDir, "coverage.xml")
-	if sc.Config.Commands.CoverageReportPath != "" {
-		covReport = sc.Config.Commands.CoverageReportPath
-	}
+	unitReport := resolveReportPath(sc, sc.Config.Commands.UnitReportPath, filepath.Join(sc.ReportsDir, "junit.xml"))
+	covReport := resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, filepath.Join(sc.ReportsDir, "coverage.xml"))
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {
@@ -77,10 +80,15 @@ func (PythonPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	if !hasChangedExtension(sc, ".py") {
 		return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
 	}
+	changedPy := changedFilesWithExt(sc, ".py")
 	mutReport := filepath.Join(sc.ReportsDir, "mutmut.json")
 	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
 	if cmd == "" {
-		cmd = fmt.Sprintf(`mutmut run && mutmut results --json > "%s"`, mutReport)
+		mutateTarget := ""
+		if len(changedPy) > 0 {
+			mutateTarget = "--paths-to-mutate=" + strings.Join(changedPy, ",") + " "
+		}
+		cmd = fmt.Sprintf(`mutmut run %s; mutmut results --all true > "%s"`, mutateTarget, mutReport)
 	}
 	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)

@@ -161,6 +161,57 @@ func firstExistingFile(dir string, candidates ...string) string {
 	return ""
 }
 
+func resolveReportPath(sc StackContext, configuredPath, defaultPath string) string {
+	raw := strings.TrimSpace(configuredPath)
+	if raw == "" {
+		return defaultPath
+	}
+	replacer := strings.NewReplacer(
+		"${RTAM_REPORTS_DIR}", sc.ReportsDir,
+		"$RTAM_REPORTS_DIR", sc.ReportsDir,
+		"${BASE_SHA}", sc.BaseSHA,
+		"$BASE_SHA", sc.BaseSHA,
+	)
+	expanded := replacer.Replace(raw)
+	if filepath.IsAbs(expanded) {
+		return expanded
+	}
+	if sc.ReportsDir != "" {
+		inReports := filepath.Join(sc.ReportsDir, filepath.FromSlash(expanded))
+		if info, err := os.Stat(inReports); err == nil && !info.IsDir() {
+			return inReports
+		}
+	}
+	if sc.ServiceDir != "" {
+		return filepath.Join(sc.ServiceDir, filepath.FromSlash(expanded))
+	}
+	return expanded
+}
+
+func changedFilesWithExt(sc StackContext, exts ...string) []string {
+	var out []string
+	for _, e := range sc.Entries {
+		if e.Status == "D" {
+			continue
+		}
+		rel := e.Path
+		if stripped, ok := config.StripServiceRelDir(e.Path, sc.ServiceRelDir); ok {
+			rel = stripped
+		}
+		if config.MatchesAny(sc.Config.TestPaths, rel) {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(rel))
+		for _, target := range exts {
+			if ext == target {
+				out = append(out, rel)
+				break
+			}
+		}
+	}
+	return out
+}
+
 func runSimpleGate(ctx context.Context, sc StackContext, override, defaultCmd string) (GateStatus, error) {
 	cmd := strings.TrimSpace(override)
 	if cmd == "" {

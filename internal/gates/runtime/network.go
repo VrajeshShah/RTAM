@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/rtam-dev/rtam/internal/state"
@@ -262,14 +263,20 @@ func CleanupRunResources(ctx context.Context, env *ContainerEnv, runID, resolved
 }
 
 // RegisterSignalCleanup installs SIGINT/SIGTERM traps to forcibly prune labeled resources on abort.
-func RegisterSignalCleanup(env *ContainerEnv, runID, resolvedComposePath string) func() {
+func RegisterSignalCleanup(env *ContainerEnv, runID string, resolvedComposePath *atomic.Pointer[string]) func() {
 	sigCh := make(chan os.Signal, 2)
 	done := make(chan struct{})
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		select {
 		case <-sigCh:
-			CleanupRunResources(context.Background(), env, runID, resolvedComposePath)
+			resolved := ""
+			if resolvedComposePath != nil {
+				if p := resolvedComposePath.Load(); p != nil {
+					resolved = *p
+				}
+			}
+			CleanupRunResources(context.Background(), env, runID, resolved)
 			os.Exit(130)
 		case <-done:
 			return

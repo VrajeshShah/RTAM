@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/rtam-dev/rtam/internal/state"
 )
 
 // BreakGlassInfo captures parsed Rtam-Break-Glass commit trailers for CI verification.
@@ -26,16 +27,14 @@ func ParseBreakGlassTrailers(ctx context.Context, repoRoot, baseSHA, headSHA str
 	} else {
 		revRange = headSHA + "^!"
 	}
-	cmd := exec.CommandContext(ctx, "git", "log", "--format=%B", revRange)
-	cmd.Dir = repoRoot
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	gc := &state.GitClient{RepoRoot: repoRoot}
+	outStr, err := gc.LogMessages(ctx, revRange)
+	if err != nil {
 		return nil, fmt.Errorf("read git trailers: %w", err)
 	}
 
 	info := &BreakGlassInfo{}
-	for _, line := range strings.Split(out.String(), "\n") {
+	for _, line := range strings.Split(outStr, "\n") {
 		trim := strings.TrimSpace(line)
 		if strings.HasPrefix(trim, "Rtam-Break-Glass:") {
 			info.Active = true

@@ -102,8 +102,8 @@ func RunOpenGrep(
 		return err
 	}
 
-	hostArgs := append([]string{"scan", "--config", tmpRulesDir, "--error", "--quiet"}, targets...)
-	containerArgs := []string{"opengrep", "scan", "--config", "/rules", "--error", "--quiet"}
+	hostArgs := append([]string{"scan", "--config", tmpRulesDir, "--error", "--quiet", "--"}, targets...)
+	containerArgs := []string{"opengrep", "scan", "--config", "/rules", "--error", "--quiet", "--"}
 	for _, t := range targets {
 		containerArgs = append(containerArgs, "/workspace/"+t)
 	}
@@ -158,8 +158,26 @@ func RunJSCPD(
 		scanTargetContainer = "/workspace/" + serviceRelDir
 	}
 
-	hostArgs := []string{"--silent", "--reporters", "json", "--output", outDir, scanTargetHost}
-	containerArgs := []string{"jscpd", "--silent", "--reporters", "json", "--output", "/reports", scanTargetContainer}
+	var ignoreGlobs []string
+	for _, d := range cfg.Manifest.ExcludedBuildDirs {
+		d = strings.Trim(filepath.ToSlash(d), "/")
+		if d != "" {
+			ignoreGlobs = append(ignoreGlobs, "**/"+d+"/**")
+		}
+	}
+	if cfg.Quality.Duplication.IgnoreTestPaths == nil || *cfg.Quality.Duplication.IgnoreTestPaths {
+		ignoreGlobs = append(ignoreGlobs, cfg.TestPaths...)
+	}
+
+	hostArgs := []string{"--silent", "--reporters", "json", "--output", outDir}
+	containerArgs := []string{"jscpd", "--silent", "--reporters", "json", "--output", "/reports"}
+	if len(ignoreGlobs) > 0 {
+		joined := strings.Join(ignoreGlobs, ",")
+		hostArgs = append(hostArgs, "--ignore", joined)
+		containerArgs = append(containerArgs, "--ignore", joined)
+	}
+	hostArgs = append(hostArgs, scanTargetHost)
+	containerArgs = append(containerArgs, scanTargetContainer)
 	mounts := []containerMount{
 		{hostPath: repoRoot, containerPath: "/workspace", readOnly: true},
 		{hostPath: outDir, containerPath: "/reports", readOnly: false},
@@ -187,8 +205,8 @@ func RunJSCPD(
 		maxClone = 25
 	}
 	maxPct := cfg.Quality.Duplication.MaxDiffPercent
-	if maxPct <= 0 {
-		maxPct = 5.0
+	if maxPct < 0 {
+		maxPct = 0
 	}
 	return ParseJSCPDReport(raw, modSet, maxClone, maxPct, totalChangedNonTestLines)
 }
@@ -250,8 +268,8 @@ func RunLizardComplexity(
 }
 
 func runLizardOnFiles(ctx context.Context, resolved *ResolvedTool, rootDir string, relFiles []string) ([]LizardFunction, error) {
-	hostArgs := append([]string{"-ENS", "--csv"}, relFiles...)
-	containerArgs := []string{"lizard", "-ENS", "--csv"}
+	hostArgs := append([]string{"-ENS", "--csv", "--"}, relFiles...)
+	containerArgs := []string{"lizard", "-ENS", "--csv", "--"}
 	for _, f := range relFiles {
 		containerArgs = append(containerArgs, "/workspace/"+f)
 	}
@@ -261,8 +279,8 @@ func runLizardOnFiles(ctx context.Context, resolved *ResolvedTool, rootDir strin
 		workDir = "/workspace"
 	}
 	out, err := runResolvedTool(ctx, resolved, workDir, mounts, hostArgs, containerArgs, nil)
-	if len(bytes.TrimSpace(out)) == 0 && err != nil {
-		return nil, fmt.Errorf("lizard failed: %w", err)
+	if err != nil {
+		return nil, fmt.Errorf("lizard failed: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
 	funcs, perr := ParseLizardCSV(out)
 	if perr != nil {
@@ -415,6 +433,11 @@ func RunInfraPolicy(
 
 	mounts := []containerMount{{hostPath: tmpPolicyDir, containerPath: "/policies", readOnly: true}}
 	for _, relPath := range targets {
+		ext := strings.ToLower(filepath.Ext(relPath))
+		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+			// Skip non-YAML/JSON infra files (e.g. HCL .tf) rather than crashing YAML decode.
+			continue
+		}
 		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
 		if err != nil {
 			return err

@@ -78,7 +78,7 @@ jobs:
         run: |
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" \
             ghcr.io/rtam-dev/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST \
-            osv-scanner --format cyclonedx-1-5 -r /workspace > sbom.cdx.json
+            osv-scanner scan --format cyclonedx-1-5 -r /workspace > sbom.cdx.json
       - uses: actions/upload-artifact@v4
         with:
           name: cyclonedx-sbom-${{ github.sha }}

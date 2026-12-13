@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -343,13 +344,8 @@ func CaptureRule(platformRoot, slug, ruleType, incidentID string) (*CaptureRuleR
 
 	if ruleType == "opengrep" {
 		rulePath := filepath.Join(root, "containers", "gate-runner", "rules", "opengrep", cleanSlug+".yaml")
-		body := fmt.Sprintf(`rules:
-  - id: rtam-incident-%s
-    languages: [generic]
-    severity: ERROR
-    message: "Captured rule for %s (incident %s)"
-    pattern-regex: "REPLACE_WITH_DEFECT_REGEX"
-`, cleanSlug, cleanSlug, incidentID)
+		body := fmt.Sprintf("rules:\n  - id: rtam-incident-%s\n    languages: [generic]\n    severity: ERROR\n    message: %s\n    pattern-regex: \"REPLACE_WITH_DEFECT_REGEX\"\n",
+			cleanSlug, strconv.Quote(fmt.Sprintf("Captured rule for %s (incident %s)", cleanSlug, incidentID)))
 		if err := os.WriteFile(rulePath, []byte(body), 0o644); err != nil {
 			return nil, err
 		}
@@ -364,9 +360,9 @@ import rego.v1
 # Incident %s rule: %s
 deny contains msg if {
 	input.violation == true
-	msg := "%s policy violation"
+	msg := %s
 }
-`, incidentID, cleanSlug, cleanSlug)
+`, strings.ReplaceAll(incidentID, "\n", " "), cleanSlug, strconv.Quote(cleanSlug+" policy violation"))
 		testBody := fmt.Sprintf(`package main
 
 import rego.v1
@@ -387,22 +383,24 @@ test_%s_denies_violation if {
 	}
 
 	evalDir := filepath.Join(root, "evals", "cases", "incident-"+cleanSlug)
-	repoDir := filepath.Join(evalDir, "repo")
-	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+	baseDir := filepath.Join(evalDir, "base")
+	afterDir := filepath.Join(evalDir, "after")
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return nil, err
 	}
-	caseYAML := fmt.Sprintf(`name: incident-%s
-stack: go
-kind: positive_defect
-expected_tier: 1
-expected_outcome: FAIL
-expected_reason: SUPPRESSION_TOKEN_DETECTED
-incident_id: %q
-`, cleanSlug, incidentID)
+	if err := os.MkdirAll(afterDir, 0o755); err != nil {
+		return nil, err
+	}
+	caseYAML := fmt.Sprintf("name: incident-%s\nstack: go\nkind: positive_defect\nexpected_tier: 1\nexpected_outcome: FAIL\nexpected_reason: SUPPRESSION_TOKEN_DETECTED\nincident_id: %s\n",
+		cleanSlug, strconv.Quote(incidentID))
 	if err := os.WriteFile(filepath.Join(evalDir, "case.yaml"), []byte(caseYAML), 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Regression fixture for "+cleanSlug+"\n"), 0o644); err != nil {
+	baseCfg := "schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [none]\ntest_paths: [\"**/*_test.go\"]\n"
+	if err := os.WriteFile(filepath.Join(baseDir, "rtam.yaml"), []byte(baseCfg), 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(afterDir, "incident_sample.go"), []byte("package sample\n\n// Replace with minimal regression sample matching captured rule.\nfunc Sample() {}\n"), 0o644); err != nil {
 		return nil, err
 	}
 	res.EvalCaseDir = evalDir

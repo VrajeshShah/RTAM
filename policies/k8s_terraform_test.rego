@@ -21,3 +21,11 @@ test_allows_hardened_deployment if {
 	}
 	count(msgs) == 0
 }
+
+test_blocks_daemonset_initcontainer if {
+	msgs := deny with input as {
+		"kind": "DaemonSet",
+		"spec": {"template": {"spec": {"initContainers": [{"name": "init", "securityContext": {"privileged": true}}]}}},
+	}
+	count(msgs) == 3
+}

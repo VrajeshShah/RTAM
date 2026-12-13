@@ -23,7 +23,7 @@ var defaultSuppressionPatterns = []string{
 	`//gosec`,
 	`#nosec`,
 	`t\.Skip`,
-	`noqa`,
+	`#\s*noqa\b`,
 	`#\s*type:\s*ignore`,
 	`#\s*pyright:\s*ignore`,
 	`@pytest\.mark\.skip`,
@@ -34,10 +34,10 @@ var defaultSuppressionPatterns = []string{
 	`SuppressMessage`,
 	`#nullable\s+disable`,
 	`\[ExcludeFromCodeCoverage\]`,
-	`Skip\s*=`,
+	`(?i)\bSkip\s*=\s*"`,
 	`@SuppressWarnings`,
 	`@Disabled`,
-	`@Ignore`,
+	`@Ignore\b`,
 	`CHECKSTYLE:OFF`,
 	`NOPMD`,
 	`@SuppressFBWarnings`,
@@ -194,6 +194,7 @@ func ParseUnitTestCount(format string, data []byte) (int, error) {
 func parseGoTestJSONCount(data []byte) (int, error) {
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		var ev struct {
 			Package string `json:"Package"`

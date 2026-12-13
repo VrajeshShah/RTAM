@@ -33,7 +33,7 @@
       "type": "object",
       "additionalProperties": {
         "type": "string",
-        "enum": ["PASS", "FAIL", "SKIPPED", "NOT_APPLICABLE", "UNVERIFIED"]
+        "enum": ["PASS", "FAIL", "SKIPPED", "NOT_APPLICABLE", "UNVERIFIED", "NO_ELIGIBLE_MUTANTS"]
       }
     },
     "quality_metrics": { "type": "object", "additionalProperties": true },

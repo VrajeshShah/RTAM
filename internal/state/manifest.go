@@ -82,13 +82,23 @@ func BuildSourceManifest(
 		oldP := filepath.ToSlash(s.OldPath)
 		st := normalizePorcelainStatus(s.XY)
 		if st == "D" {
-			merged[p] = ChangedEntry{Path: p, Status: "D"}
+			if prev, ok := merged[p]; ok && prev.Status == "U" {
+				merged[p] = ChangedEntry{Path: p, Status: "M"}
+			} else {
+				merged[p] = ChangedEntry{Path: p, Status: "D"}
+			}
 		} else if st == "R" && oldP != "" {
-			delete(merged, oldP)
+			if prev, ok := merged[oldP]; !ok || prev.Status != "U" {
+				delete(merged, oldP)
+			}
 			merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: "R"}
 		} else {
-			if _, exists := merged[p]; !exists || st == "U" {
-				merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: st}
+			if prev, exists := merged[p]; !exists || st == "U" {
+				if exists && prev.Status == "D" && st == "U" {
+					merged[p] = ChangedEntry{Path: p, Status: "M"}
+				} else {
+					merged[p] = ChangedEntry{Path: p, OldPath: oldP, Status: st}
+				}
 			}
 		}
 	}
@@ -211,13 +221,11 @@ func BuildCommittedNetManifest(
 		digest := sha256Hex(blob)
 		if mode == "120000" {
 			target := strings.TrimSpace(string(blob))
-			resolved, err := resolveRepoRelativeTarget(git.RepoRoot, p, target)
+			resolved, targetBlob, err := resolveCommittedSymlinkChain(ctx, git, commitSHA, p, target)
 			if err != nil {
 				return nil, err
 			}
-			targetBlob, err := git.ShowFile(ctx, commitSHA, resolved)
-			if err != nil {
-				// Target may be untouched since base or missing inside commit.
+			if targetBlob == nil {
 				digest = sha256Hex([]byte("symlink:" + resolved + ":MISSING"))
 			} else {
 				digest = sha256Hex([]byte("symlink:" + resolved + ":" + sha256Hex(targetBlob)))
@@ -256,27 +264,38 @@ func BuildProtectedInputsManifest(repoRoot, serviceRelDir string, protectedPaths
 	sorted := append([]string(nil), protectedPaths...)
 	sort.Strings(sorted)
 	items := make(map[string]string, len(sorted))
-	for _, rel := range sorted {
-		repoRel := joinServicePath(serviceRelDir, rel)
-		full := filepath.Join(repoRoot, filepath.FromSlash(repoRel))
-		info, err := os.Lstat(full)
-		if err != nil {
-			if os.IsNotExist(err) {
-				items[repoRel] = "MISSING"
-				continue
-			}
-			return "", err
+	matchedByPattern, err := expandProtectedGlobMatches(repoRoot, serviceRelDir, sorted)
+	if err != nil {
+		return "", err
+	}
+	for _, pat := range sorted {
+		repoRelPat := joinServicePath(serviceRelDir, pat)
+		matches := matchedByPattern[repoRelPat]
+		if len(matches) == 0 {
+			items[repoRelPat] = "MISSING"
+			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			if _, err := resolveSymlinkInRepo(repoRoot, full); err != nil {
+		for _, repoRel := range matches {
+			full := filepath.Join(repoRoot, filepath.FromSlash(repoRel))
+			info, err := os.Lstat(full)
+			if err != nil {
+				if os.IsNotExist(err) {
+					items[repoRel] = "MISSING"
+					continue
+				}
 				return "", err
 			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				if _, err := resolveSymlinkInRepo(repoRoot, full); err != nil {
+					return "", err
+				}
+			}
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return "", err
+			}
+			items[repoRel] = sha256Hex(data)
 		}
-		data, err := os.ReadFile(full)
-		if err != nil {
-			return "", err
-		}
-		items[repoRel] = sha256Hex(data)
 	}
 	raw, _ := json.Marshal(items)
 	return sha256Hex(raw), nil
@@ -331,7 +350,11 @@ func hashWorkingEntries(repoRoot string, entries []ChangedEntry) ([]FileRecord, 
 			if err != nil {
 				return nil, nil, err
 			}
-			resolvedRel, _ := filepath.Rel(repoRoot, resolvedAbs)
+			rootEval := filepath.Clean(repoRoot)
+			if realRoot, eerr := filepath.EvalSymlinks(rootEval); eerr == nil {
+				rootEval = realRoot
+			}
+			resolvedRel, _ := filepath.Rel(rootEval, resolvedAbs)
 			targetBytes, err := os.ReadFile(resolvedAbs)
 			targetHash := "MISSING"
 			if err == nil {
@@ -386,10 +409,12 @@ func checkProtectedTracked(ctx context.Context, git *GitClient, serviceRelDir st
 		for _, ig := range ignored {
 			ignoredSet[ig] = struct{}{}
 		}
-		for _, p := range protectedPaths {
-			repoRel := joinServicePath(serviceRelDir, p)
-			full := filepath.Join(git.RepoRoot, filepath.FromSlash(repoRel))
-			if _, statErr := os.Lstat(full); statErr == nil {
+		matchedByPattern, err := expandProtectedGlobMatches(git.RepoRoot, serviceRelDir, protectedPaths)
+		if err != nil {
+			return err
+		}
+		for _, matches := range matchedByPattern {
+			for _, repoRel := range matches {
 				if _, isIg := ignoredSet[repoRel]; !isIg {
 					exposed = append(exposed, repoRel)
 				}
@@ -513,6 +538,79 @@ func resolveRepoRelativeTarget(repoRoot, linkRepoPath, rawTarget string) (string
 	}
 	_ = repoRoot
 	return slash, nil
+}
+
+func resolveCommittedSymlinkChain(ctx context.Context, git *GitClient, commitSHA, linkRepoPath, initialTarget string) (string, []byte, error) {
+	cur := linkRepoPath
+	target := initialTarget
+	for hop := 0; hop < 8; hop++ {
+		next, err := resolveRepoRelativeTarget(git.RepoRoot, cur, target)
+		if err != nil {
+			return "", nil, err
+		}
+		lsOut, lerr := runGit(ctx, git.RepoRoot, "ls-tree", "-z", commitSHA, "--", next)
+		if lerr != nil || len(lsOut) == 0 {
+			return next, nil, nil
+		}
+		line := strings.TrimSuffix(string(lsOut), "\x00")
+		fields := strings.Fields(line)
+		blob, berr := git.ShowFile(ctx, commitSHA, next)
+		if berr != nil {
+			return next, nil, nil
+		}
+		if len(fields) > 0 && fields[0] == "120000" {
+			cur = next
+			target = strings.TrimSpace(string(blob))
+			continue
+		}
+		return next, blob, nil
+	}
+	return "", nil, &ManifestError{Code: "SYMLINK_ESCAPE_DETECTED", Details: []string{linkRepoPath + ": symlink loop"}}
+}
+
+func expandProtectedGlobMatches(repoRoot, serviceRelDir string, protectedPaths []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(protectedPaths))
+	var globPatterns []string
+	for _, pat := range protectedPaths {
+		repoRelPat := joinServicePath(serviceRelDir, pat)
+		if strings.ContainsAny(repoRelPat, "*?[") {
+			globPatterns = append(globPatterns, repoRelPat)
+			continue
+		}
+		full := filepath.Join(repoRoot, filepath.FromSlash(repoRelPat))
+		if _, err := os.Lstat(full); err == nil {
+			out[repoRelPat] = []string{repoRelPat}
+		}
+	}
+	if len(globPatterns) == 0 {
+		return out, nil
+	}
+	err := filepath.WalkDir(repoRoot, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(repoRoot, p)
+		if rerr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		for _, gp := range globPatterns {
+			if config.GlobMatch(gp, relSlash) {
+				out[gp] = append(out[gp], relSlash)
+			}
+		}
+		return nil
+	})
+	for k := range out {
+		sort.Strings(out[k])
+	}
+	return out, err
 }
 
 func isProtectedPath(repoRelPath, serviceRelDir string, protectedPaths []string) bool {

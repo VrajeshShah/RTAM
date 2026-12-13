@@ -56,7 +56,7 @@ func (JavaPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (Uni
 	// Aggregate JUnit XML reports.
 	junitPaths := []string{}
 	if sc.Config.Commands.UnitReportPath != "" {
-		junitPaths = append(junitPaths, sc.Config.Commands.UnitReportPath)
+		junitPaths = append(junitPaths, resolveReportPath(sc, sc.Config.Commands.UnitReportPath, ""))
 	} else if gradle {
 		junitPaths, _ = filepath.Glob(filepath.Join(sc.ServiceDir, "build", "test-results", "test", "TEST-*.xml"))
 	} else {
@@ -70,7 +70,10 @@ func (JavaPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (Uni
 		}
 	}
 
-	covPath := sc.Config.Commands.CoverageReportPath
+	covPath := ""
+	if sc.Config.Commands.CoverageReportPath != "" {
+		covPath = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, "")
+	}
 	if covPath == "" {
 		if gradle {
 			covPath = firstExistingFile(sc.ServiceDir, "build/reports/jacoco/test/jacocoTestReport.xml")

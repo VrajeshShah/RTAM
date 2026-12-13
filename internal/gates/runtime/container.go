@@ -73,6 +73,7 @@ func detectPodmanSocket(ctx context.Context, podmanBin string) string {
 		cmd.Stdout = &out
 		if err := cmd.Run(); err == nil {
 			var machines []struct {
+				Running        bool `json:"Running"`
 				ConnectionInfo struct {
 					PodmanSocket struct {
 						Path string `json:"Path"`
@@ -80,8 +81,15 @@ func detectPodmanSocket(ctx context.Context, podmanBin string) string {
 				} `json:"ConnectionInfo"`
 			}
 			if json.Unmarshal(out.Bytes(), &machines) == nil && len(machines) > 0 {
-				if p := machines[0].ConnectionInfo.PodmanSocket.Path; p != "" {
-					return "unix://" + p
+				for _, m := range machines {
+					if m.Running && m.ConnectionInfo.PodmanSocket.Path != "" {
+						return "unix://" + m.ConnectionInfo.PodmanSocket.Path
+					}
+				}
+				for _, m := range machines {
+					if m.ConnectionInfo.PodmanSocket.Path != "" {
+						return "unix://" + m.ConnectionInfo.PodmanSocket.Path
+					}
 				}
 			}
 		}

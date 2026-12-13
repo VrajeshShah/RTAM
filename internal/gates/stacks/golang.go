@@ -31,14 +31,8 @@ func (GoPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus, err
 }
 
 func (GoPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
-	unitReport := filepath.Join(sc.ReportsDir, "go-unit.json")
-	if sc.Config.Commands.UnitReportPath != "" {
-		unitReport = sc.Config.Commands.UnitReportPath
-	}
-	covReport := filepath.Join(sc.ReportsDir, "coverage.out")
-	if sc.Config.Commands.CoverageReportPath != "" {
-		covReport = sc.Config.Commands.CoverageReportPath
-	}
+	unitReport := resolveReportPath(sc, sc.Config.Commands.UnitReportPath, filepath.Join(sc.ReportsDir, "go-unit.json"))
+	covReport := resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, filepath.Join(sc.ReportsDir, "coverage.out"))
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {

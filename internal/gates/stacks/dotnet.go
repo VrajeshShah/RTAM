@@ -30,14 +30,11 @@ func (DotnetPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus,
 }
 
 func (DotnetPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
-	unitReport := filepath.Join(sc.ReportsDir, "unit.trx")
-	if sc.Config.Commands.UnitReportPath != "" {
-		unitReport = sc.Config.Commands.UnitReportPath
-	}
+	unitReport := resolveReportPath(sc, sc.Config.Commands.UnitReportPath, filepath.Join(sc.ReportsDir, "unit.trx"))
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {
-		cmd = fmt.Sprintf(`dotnet test --filter Category=Unit --logger "trx;LogFileName=unit.trx" --results-directory "%s" --collect:"XPlat Code Coverage"`, sc.ReportsDir)
+		cmd = fmt.Sprintf(`dotnet test --filter "Category!=Integration" --logger "trx;LogFileName=unit.trx" --results-directory "%s" --collect:"XPlat Code Coverage"`, sc.ReportsDir)
 	}
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, 0, cmd)
 	out := UnitOutcome{RawOutput: string(res.Output)}
@@ -47,7 +44,10 @@ func (DotnetPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (U
 			out.ExecutedTests = cnt
 		}
 	}
-	covPath := sc.Config.Commands.CoverageReportPath
+	covPath := ""
+	if sc.Config.Commands.CoverageReportPath != "" {
+		covPath = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, "")
+	}
 	if covPath == "" {
 		matches, _ := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "coverage.cobertura.xml"))
 		if len(matches) > 0 {
@@ -72,7 +72,6 @@ func (DotnetPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	if !hasChangedExtension(sc, ".cs") {
 		return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
 	}
-	mutReport := filepath.Join(sc.ReportsDir, "stryker-report.json")
 	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
 	if cmd == "" {
 		cmd = fmt.Sprintf(`dotnet stryker --since:"%s" --reporter json --output "%s"`, sc.BaseSHA, sc.ReportsDir)
@@ -86,15 +85,23 @@ func (DotnetPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 		}
 		return mr, nil
 	}
-	if raw, rerr := os.ReadFile(mutReport); rerr == nil && len(raw) > 0 {
-		mr, perr := gates.ParseStrykerJSON(raw, sc.Config.Mutation)
-		if perr != nil {
-			return mr, perr
+	mutReport := firstExistingFile(sc.ReportsDir, "reports/mutation-report.json", "mutation-report.json", "stryker-report.json")
+	if mutReport == "" {
+		if matches, _ := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "reports", "mutation-report.json")); len(matches) > 0 {
+			mutReport = matches[0]
 		}
-		if mr.Status != gates.MutationPass && mr.Status != gates.MutationNoEligibleMutants {
-			return mr, fmt.Errorf("%s: %s", mr.Status, mr.Reason)
+	}
+	if mutReport != "" {
+		if raw, rerr := os.ReadFile(mutReport); rerr == nil && len(raw) > 0 {
+			mr, perr := gates.ParseStrykerJSON(raw, sc.Config.Mutation)
+			if perr != nil {
+				return mr, perr
+			}
+			if mr.Status != gates.MutationPass && mr.Status != gates.MutationNoEligibleMutants {
+				return mr, fmt.Errorf("%s: %s", mr.Status, mr.Reason)
+			}
+			return mr, nil
 		}
-		return mr, nil
 	}
 	if err != nil {
 		return gates.MutationResult{Status: gates.MutationParseError}, fmt.Errorf("stryker failed: %w\n%s", err, string(res.Output))

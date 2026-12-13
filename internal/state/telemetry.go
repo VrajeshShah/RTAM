@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // TelemetryRecord captures per-run metrics appended to ~/.rtam/telemetry.jsonl.
@@ -33,6 +35,17 @@ func EmitTelemetry(rtamHome string, rec TelemetryRecord) error {
 	if err := os.MkdirAll(rtamHome, DirPerm); err != nil {
 		return err
 	}
+	lockPath := filepath.Join(rtamHome, "telemetry.lock")
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, FilePerm)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	defer unix.Flock(int(lf.Fd()), unix.LOCK_UN)
+
 	p := filepath.Join(rtamHome, "telemetry.jsonl")
 	if exists, err := telemetryHasRunID(p, rec.RunID); err == nil && exists {
 		return nil
@@ -60,6 +73,7 @@ func telemetryHasRunID(path, runID string) (bool, error) {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		var row struct {
 			RunID string `json:"run_id"`

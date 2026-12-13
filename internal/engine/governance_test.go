@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/state"
 )
 
 func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
@@ -190,5 +191,27 @@ func TestPersonalZeroFootprintAndTeamPriority(t *testing.T) {
 	}
 	if loadedTeam.ConfigPath != teamPath || loadedTeam.Config.Stack != "go" {
 		t.Fatalf("expected team config priority (%s, go), got (%s, %s)", teamPath, loadedTeam.ConfigPath, loadedTeam.Config.Stack)
+	}
+
+	// 3. Explicit 0 thresholds must not be overwritten by applyDefaults.
+	zeroRaw := []byte("schema_version: 1\nstack: python\nservice:\n  type: cli\n  exposed_surfaces: [none]\ntest_paths: ['tests/**']\nquality:\n  diff_coverage:\n    min_line_percent: 0\n  duplication:\n    max_diff_percent: 0\nmutation:\n  min_efficacy_percent: 0\n")
+	zcfg, err := config.ParseAndValidate(zeroRaw)
+	if err != nil {
+		t.Fatalf("ParseAndValidate explicit zero thresholds: %v", err)
+	}
+	if zcfg.Quality.DiffCoverage.MinLinePercent != 0 || zcfg.Quality.Duplication.MaxDiffPercent != 0 || zcfg.Mutation.MinEfficacyPercent != 0 {
+		t.Fatalf("expected explicit 0 thresholds preserved, got cov=%v dup=%v mut=%v",
+			zcfg.Quality.DiffCoverage.MinLinePercent, zcfg.Quality.Duplication.MaxDiffPercent, zcfg.Mutation.MinEfficacyPercent)
+	}
+
+	// 4. BuildEvidence allows NO_ELIGIBLE_MUTANTS in gate_results.
+	ev, err := BuildEvidence(&state.RunState{
+		RunID:       "r1",
+		BaseSHA:     "1234567",
+		Tier:        2,
+		GateResults: map[string]string{"mutation": "NO_ELIGIBLE_MUTANTS", "verify_full": "PASS"},
+	}, "LOCAL_INFORMATIVE", "abcdef1", "1.3.2", "", false, "", "")
+	if err != nil || ev.GateResults["mutation"] != "NO_ELIGIBLE_MUTANTS" {
+		t.Fatalf("expected NO_ELIGIBLE_MUTANTS valid in BuildEvidence, got err=%v ev=%+v", err, ev)
 	}
 }

@@ -473,8 +473,10 @@ func EvaluateComplexity(
 	cfg config.ComplexityConfig,
 ) *ComplexityResult {
 	baseMap := map[string]LizardFunction{}
+	baseOverload := map[string]LizardFunction{}
 	for _, bf := range baseFuncs {
 		baseMap[bf.File+"::"+bf.Function] = bf
+		baseOverload[fmt.Sprintf("%s::%s/%d", bf.File, bf.Function, bf.Params)] = bf
 	}
 
 	res := &ComplexityResult{Status: "PASS"}
@@ -489,7 +491,11 @@ func EvaluateComplexity(
 			missingNestingWarned = true
 		}
 
-		if bf, isLegacy := baseMap[cf.File+"::"+cf.Function]; isLegacy {
+		bf, isLegacy := baseOverload[fmt.Sprintf("%s::%s/%d", cf.File, cf.Function, cf.Params)]
+		if !isLegacy {
+			bf, isLegacy = baseMap[cf.File+"::"+cf.Function]
+		}
+		if isLegacy {
 			alreadyOversized := bf.CCN > cfg.MaxCCN || bf.NLOC > cfg.MaxFunctionNLOC || bf.Params > cfg.MaxParameters || (bf.HasNesting && bf.Nesting > cfg.MaxNestingDepth)
 			if alreadyOversized {
 				if cf.CCN > bf.CCN {
@@ -497,6 +503,9 @@ func EvaluateComplexity(
 				}
 				if cf.NLOC > bf.NLOC {
 					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy NLOC regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.NLOC, cf.NLOC))
+				}
+				if cf.Params > bf.Params {
+					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy parameters regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.Params, cf.Params))
 				}
 				if cf.HasNesting && bf.HasNesting && cf.Nesting > bf.Nesting {
 					res.Violations = append(res.Violations, fmt.Sprintf("%s:%d %s: legacy nesting depth regressed (%d -> %d)", cf.File, cf.StartLine, cf.Function, bf.Nesting, cf.Nesting))

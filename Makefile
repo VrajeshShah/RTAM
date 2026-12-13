@@ -2,7 +2,7 @@ BINARY ?= rtam
 VERSION ?= 1.3.2
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build test test-race lint clean
+.PHONY: all build test test-race vet clean
 
 all: build
 
