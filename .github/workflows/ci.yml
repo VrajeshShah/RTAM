@@ -1,0 +1,89 @@
+name: RTAM CI & Self-Governance Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go-test-and-eval:
+    name: Go Vet, Race Tests & Golden Evals
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run vet, race tests, and build
+        run: |
+          make vet
+          make test-race
+          make build
+
+      - name: Run deterministic golden evals
+        run: ./bin/rtam eval --cases evals/cases
+
+  container-self-gates:
+    name: Container Build & Full-Repo Gate Scan
+    needs: go-test-and-eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build rtam-gates container image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: containers/gate-runner
+          file: containers/gate-runner/Containerfile
+          load: true
+          tags: rtam-gates:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify Python gate tools inside container
+        run: docker run --rm rtam-gates:ci sh -c "lizard --version && schemathesis --version"
+
+      - name: Run OPA / Conftest policy unit tests
+        run: docker run --rm -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates:ci conftest verify -p /policies
+
+      - name: Run OpenGrep, Gitleaks, JSCPD & OSV across entire repo
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci opengrep scan --config /opt/rtam/rules/opengrep/resilience.yaml --error --quiet /workspace/cmd /workspace/internal
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci gitleaks dir /workspace --no-banner
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci jscpd --reporters console --threshold 5 --ignore "**/*_test.go" /workspace/cmd /workspace/internal
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci osv-scanner scan -L /workspace/go.mod
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates:ci sh -c "osv-scanner scan --format cyclonedx-1-5 -L /workspace/go.mod | conftest test --parser json -p /policies/licenses.rego -"
+
+      - name: Enforce Lizard complexity ceilings across all Go functions
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci python3 -c '
+          import csv, subprocess, sys
+          out = subprocess.check_output(["lizard", "-ENS", "--csv", "/workspace/cmd", "/workspace/internal"], text=True)
+          bad = []
+          total = 0
+          for r in csv.reader(out.splitlines()):
+              if len(r) < 12 or r[0].strip().upper() == "NLOC":
+                  continue
+              total += 1
+              nloc, ccn, params = int(r[0]), int(r[1]), int(r[3])
+              raw_nest = r[11].strip()
+              nest = int(raw_nest) if raw_nest.isdigit() else None
+              if nloc > 80 or ccn > 15 or params > 6 or (nest is not None and nest > 4):
+                  bad.append((r[6], r[9], r[7], nloc, ccn, params, nest))
+          print(f"Total functions: {total}, Violations: {len(bad)}")
+          for b in bad:
+              print(b)
+          if bad:
+              sys.exit(1)
+          '

@@ -1,6 +1,9 @@
 package runtime
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +18,9 @@ func TestSanitizeComposeRejectsUnsafeAndGeneratesInternalNetwork(t *testing.T) {
 		{"host network", `{"services":{"app":{"image":"app:latest","network_mode":"host"}}}`},
 		{"privileged", `{"services":{"app":{"image":"app:latest","privileged":true}}}`},
 		{"docker socket", `{"services":{"app":{"image":"app:latest","volumes":["/var/run/docker.sock:/var/run/docker.sock"]}}}`},
+		{"relative parent traversal", `{"services":{"app":{"image":"app:latest","volumes":["../../etc:/host-etc"]}}}`},
+		{"unprefixed parent traversal", `{"services":{"app":{"image":"app:latest","volumes":["foo/../../etc:/data"]}}}`},
+		{"long syntax parent traversal", `{"services":{"app":{"image":"app:latest","volumes":[{"type":"bind","source":"../outside","target":"/data"}]}}}`},
 		{"host ports", `{"services":{"app":{"image":"app:latest","ports":["8080:8080"]}}}`},
 		{"dangerous cap", `{"services":{"app":{"image":"app:latest","cap_add":["SYS_ADMIN"]}}}`},
 		{"host-gateway", `{"services":{"app":{"image":"app:latest","extra_hosts":["host.docker.internal:host-gateway"]}}}`},
@@ -26,7 +32,7 @@ func TestSanitizeComposeRejectsUnsafeAndGeneratesInternalNetwork(t *testing.T) {
 		}
 	}
 
-	safeJSON := `{"services":{"app":{"image":"app:latest"},"redis":{"image":"redis:7"}}}`
+	safeJSON := `{"services":{"app":{"image":"app:latest","volumes":["foo/bar:/data"]},"redis":{"image":"redis:7"}}}`
 	out, err := SanitizeComposeConfig([]byte(safeJSON), "/repo", "run123")
 	if err != nil {
 		t.Fatalf("expected safe compose to pass, got %v", err)
@@ -71,11 +77,84 @@ func TestDASTApplicabilityAndZAPExitCodes(t *testing.T) {
 	if n := countNucleiJSONLFindings(jsonl); n != 1 {
 		t.Fatalf("expected 1 nuclei finding, got %d", n)
 	}
+}
+
+func TestZAPAuthPropertiesAndSecretRedaction(t *testing.T) {
 	hdrs := buildAuthHeaderList(&AuthSeedPayload{
-		Headers: map[string]string{"Authorization": "Bearer secret"},
+		Headers: map[string]string{"Authorization": "Bearer secret$quote\"'\nline\\2"},
 		Cookies: map[string]string{"sid": "abc"},
 	})
 	if len(hdrs) != 2 {
 		t.Fatalf("expected 2 formatted auth headers, got %v", hdrs)
+	}
+	zapArgs, _, _, extraFlags, propFile, err := buildZAPCommandSpec(&ContainerEnv{}, DASTContext{
+		RunDir: t.TempDir(), RunID: "run1",
+		Config: &config.RepoConfig{GateImage: "rtam-gates:ci", DAST: config.DASTConfig{HealthURL: "http://app:8080/health"}},
+	}, "rtam-net-run1", &AuthSeedPayload{Headers: map[string]string{"Authorization": "Bearer s$cr'et"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinedArgs := strings.Join(append(zapArgs, extraFlags...), " ")
+	if strings.Contains(joinedArgs, "s$cr'et") || !strings.Contains(joinedArgs, "-configfile /zap-auth.prop") {
+		t.Fatalf("expected secrets out of ZAP CLI args and written to /zap-auth.prop, got: %s", joinedArgs)
+	}
+	if propFile == "" {
+		t.Fatal("expected zap-auth.prop path returned")
+	}
+
+	seed := &AuthSeedPayload{Headers: map[string]string{"Authorization": "Bearer topsecret123"}}
+	p1, err := writeZAPAuthPropertiesFile("", seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(p1)
+	p2, err := writeZAPAuthPropertiesFile("", seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(p2)
+	if p1 == p2 {
+		t.Fatalf("expected distinct temp paths when runDir empty, got %s", p1)
+	}
+	if redacted := scrubSecrets("error: Bearer topsecret123 leaked", seed); strings.Contains(redacted, "topsecret123") || !strings.Contains(redacted, "[REDACTED]") {
+		t.Fatalf("expected secret scrubbed, got %q", redacted)
+	}
+}
+
+func TestSchemathesisAuthWrapperPreservesBaseURL(t *testing.T) {
+	dir := t.TempDir()
+	hdrFile, err := writeAuthHeadersFile(dir, "rtam-st-*.txt", &AuthSeedPayload{
+		Headers: map[string]string{"Authorization": "Bearer s$cr'et"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := buildSchemathesisArgs(&ContainerEnv{}, DASTContext{
+		RunID: "run1", Config: &config.RepoConfig{GateImage: "rtam-gates:ci"},
+	}, "rtam-net-run1", "/repo/openapi.yaml", "http://app:8080", hdrFile)
+
+	shIdx := -1
+	for i := range args {
+		if args[i] == "sh" && i+2 < len(args) && args[i+1] == "-c" {
+			shIdx = i + 2
+			break
+		}
+	}
+	if shIdx < 0 {
+		t.Fatalf("expected sh -c wrapper in args: %v", args)
+	}
+	fakeBin := filepath.Join(dir, "schemathesis")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", args[shIdx], "rtam-schemathesis", "http://app:8080", hdrFile)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("wrapper failed: %v\n%s", err, out)
+	}
+	got := string(out)
+	if !strings.Contains(got, "--base-url\nhttp://app:8080\n") || !strings.Contains(got, "-H\nAuthorization: Bearer s$cr'et\n") {
+		t.Fatalf("unexpected schemathesis argv:\n%s", got)
 	}
 }

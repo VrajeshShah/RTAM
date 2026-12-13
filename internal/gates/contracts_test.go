@@ -3,6 +3,9 @@ package gates
 import (
 	"strings"
 	"testing"
+
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/state"
 )
 
 func TestSQLSplitterDollarQuotesAndComments(t *testing.T) {
@@ -86,5 +89,33 @@ func TestDirectionAwareEventSchemaCompatibility(t *testing.T) {
 	// Malformed JSON fails closed with EVENT_SCHEMA_PARSE_ERROR.
 	if err := CompareEventSchemaBytes("events/bad.json", []byte(oldJSON), []byte(`{bad`), "backward"); err == nil || !strings.Contains(err.Error(), "EVENT_SCHEMA_PARSE_ERROR") {
 		t.Fatalf("expected EVENT_SCHEMA_PARSE_ERROR, got %v", err)
+	}
+}
+
+func TestUnionReorderingCyclesAndContractTargets(t *testing.T) {
+	oldUnion := `{"type":"object","properties":{"payload":{"oneOf":[{"type":"string"},{"type":"integer"}]}}}`
+	reorderedUnion := `{"type":"object","properties":{"payload":{"oneOf":[{"type":"integer"},{"type":"string"}]}}}`
+	if err := CompareEventSchemaBytes("events/union.json", []byte(oldUnion), []byte(reorderedUnion), "backward"); err != nil {
+		t.Fatalf("expected reordered union variants to pass, got %v", err)
+	}
+	narrowedUnion := `{"type":"object","properties":{"payload":{"oneOf":[{"type":"string"}]}}}`
+	if err := CompareEventSchemaBytes("events/union.json", []byte(oldUnion), []byte(narrowedUnion), "backward"); err == nil {
+		t.Fatal("expected removed union variant to fail")
+	}
+
+	recUnion := `{"$defs":{"Node":{"oneOf":[{"type":"null"},{"type":"object","properties":{"next":{"$ref":"#/$defs/Node"}}}]}},"$ref":"#/$defs/Node"}`
+	if err := CompareEventSchemaBytes("events/rec.json", []byte(recUnion), []byte(recUnion), "backward"); err != nil {
+		t.Fatalf("expected recursive union cycle to terminate cleanly, got %v", err)
+	}
+
+	scNoOp := ScannerContext{
+		ServiceRelDir: ".",
+		Entries: []state.ChangedEntry{
+			{Path: "migrations/001.sql", Status: "D"},
+			{Path: "migrations/README.md", Status: "M"},
+		},
+	}
+	if HasContractOrPolicyTargets(scNoOp, &config.RepoConfig{Contracts: config.ContractsConfig{Migrations: "migrations"}}) {
+		t.Fatal("expected deleted/non-sql edits in migrations to not mark contracts active")
 	}
 }

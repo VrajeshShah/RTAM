@@ -87,11 +87,15 @@ func (PythonPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	mutReport := filepath.Join(sc.ReportsDir, "mutmut.json")
 	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
 	if cmd == "" {
-		mutateTarget := ""
+		v2Args := ""
 		if len(changedPy) > 0 {
-			mutateTarget = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
+			v2Args = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
 		}
-		cmd = fmt.Sprintf(`rm -f "%s" && mutmut run %s&& mutmut results --all true > "%s"`, mutReport, mutateTarget, mutReport)
+		// Supports both mutmut v3 (no --paths-to-mutate; --all true) and v2, failing closed if crash yields empty output.
+		cmd = fmt.Sprintf(
+			`rm -rf .mutmut-cache "%s" && rc=0; if mutmut run --help 2>&1 | grep -q -- --paths-to-mutate; then mutmut run %s|| rc=$?; mutmut results > "%s" || true; else mutmut run || rc=$?; mutmut results --all true > "%s" || true; fi; if [ ! -s "%s" ] && [ "$rc" -ne 0 ]; then exit "$rc"; fi; if [ ! -s "%s" ]; then exit 1; fi`,
+			mutReport, v2Args, mutReport, mutReport, mutReport, mutReport,
+		)
 	}
 	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)

@@ -196,11 +196,12 @@ func executeFullStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 	}
 	results["native_sca"] = "PASS"
 
-	if err := runContractAndOPAGates(ctx, opts, svcDir, reportsDir, cfg, entries); err != nil {
+	scaStatus, contractsStatus, err := runContractAndOPAGates(ctx, opts, svcDir, reportsDir, cfg, entries)
+	if err != nil {
 		return nil, err
 	}
-	results["sca_licenses"] = "PASS"
-	results["contracts"] = "PASS"
+	results["sca_licenses"] = scaStatus
+	results["contracts"] = contractsStatus
 
 	return runRuntimeAndMutationGates(ctx, runtimeGateRun{
 		Opts: opts, Plugin: plugin, StackCtx: sc, ServiceDir: svcDir,
@@ -208,11 +209,11 @@ func executeFullStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 	})
 }
 
-func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, reportsDir string, cfg *config.RepoConfig, entries []state.ChangedEntry) error {
+func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, reportsDir string, cfg *config.RepoConfig, entries []state.ChangedEntry) (string, string, error) {
 	runDir := filepath.Dir(reportsDir)
 	tmpPolicyDir := filepath.Join(runDir, "tmp-policies")
 	if err := policies.MaterializeEffective(tmpPolicyDir, opts.Git.RepoRoot); err != nil {
-		return err
+		return "", "", err
 	}
 	defer os.RemoveAll(tmpPolicyDir)
 
@@ -224,8 +225,13 @@ func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, 
 		CIMode:        opts.CIMode,
 		Entries:       entries,
 	}
-	if _, err := gates.RunOSVAndLicenses(ctx, scCtx, filepath.Join(runDir, "tmp-lic-pol"), reportsDir, cfg.RiskTriggers.Lockfiles, true); err != nil {
-		return err
+	scaSummary, err := gates.RunOSVAndLicenses(ctx, scCtx, filepath.Join(runDir, "tmp-lic-pol"), reportsDir, cfg.RiskTriggers.Lockfiles, true)
+	if err != nil {
+		return "", "", err
+	}
+	scaStatus := "PASS"
+	if scaSummary == "" {
+		scaStatus = "SKIPPED"
 	}
 	if err := gates.RunContractDiffs(ctx, gates.ContractDiffReq{
 		Scanner:    scCtx,
@@ -234,7 +240,7 @@ func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, 
 		ServiceDir: svcDir,
 		Config:     cfg,
 	}); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := gates.CheckEventSchemasCompatibility(ctx, gates.EventSchemaReq{
 		Scanner:   scCtx,
@@ -243,12 +249,19 @@ func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, 
 		EventsDir: cfg.Contracts.EventsDir,
 		Mode:      cfg.Contracts.EventsCompatibilityMode,
 	}); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := gates.RunSQLMigrationPolicy(ctx, scCtx, tmpPolicyDir, cfg.Contracts.Migrations); err != nil {
-		return err
+		return "", "", err
 	}
-	return gates.RunInfraPolicy(ctx, scCtx, filepath.Join(runDir, "tmp-infra-pol"), cfg.InfraPaths)
+	if err := gates.RunInfraPolicy(ctx, scCtx, filepath.Join(runDir, "tmp-infra-pol"), cfg.InfraPaths); err != nil {
+		return "", "", err
+	}
+	contractsStatus := "PASS"
+	if !gates.HasContractOrPolicyTargets(scCtx, cfg) {
+		contractsStatus = "SKIPPED"
+	}
+	return scaStatus, contractsStatus, nil
 }
 
 type runtimeGateRun struct {

@@ -115,7 +115,7 @@ func BuildSetupPlan(ctx context.Context, stacks []string, mode, gateImage, platf
 			} else if gateImage != "" {
 				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, gateImage)
 			} else {
-				plan.ContainerCmd = fmt.Sprintf("%s pull ghcr.io/rtam-dev/rtam-gates:1.3.2", env.Binary)
+				plan.ContainerCmd = fmt.Sprintf("%s pull ghcr.io/vrajeshshah/rtam-gates:1.3.2", env.Binary)
 			}
 		}
 	} else if mode == "container" {
@@ -291,9 +291,13 @@ func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
 		if !runEntry.IsDir() {
 			continue
 		}
+		runDir := filepath.Join(repoPath, runEntry.Name())
+		if _, err := os.Stat(filepath.Join(runDir, "run.lock")); os.IsNotExist(err) {
+			continue
+		}
 		store := &state.Store{
 			RootDir: rtamHome, RepoID: repoID, RunID: runEntry.Name(),
-			RunDir: filepath.Join(repoPath, runEntry.Name()),
+			RunDir: runDir,
 		}
 		unlock, lerr := store.Lock(true)
 		if lerr != nil {

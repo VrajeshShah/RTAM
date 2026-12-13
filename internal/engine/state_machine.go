@@ -487,7 +487,11 @@ func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, 
 	qaAllowed, nextStep := resolveQARouting(newTier, st.ConvergenceRound, st.NeedsQARerun)
 	gateResults := copyMap(st.GateResults)
 	gateResults["anti_cheat"] = "PASS"
-	gateResults["gitleaks"] = "PASS"
+	gitleaksStatus := "PASS"
+	if len(mEnd.Entries) == 0 {
+		gitleaksStatus = "SKIPPED"
+	}
+	gateResults["gitleaks"] = gitleaksStatus
 	gateResults["verify_fast"] = "PASS"
 	if err := SavePreQARecords(store, mEnd); err != nil {
 		return nil, err
@@ -956,6 +960,7 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 	if st.ConvergenceRound >= 3 {
 		status, runStatus, reason = "ESCALATED", "ESCALATED", "MAX_CONVERGENCE_ROUNDS_EXCEEDED"
 		escReason = reason
+		nextRound = st.ConvergenceRound
 	}
 	snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
 	_ = store.AppendLedger(fmt.Sprintf("## Round %d — AUDIT_REGRESSION\n- Reason: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, regReason, snapPath))

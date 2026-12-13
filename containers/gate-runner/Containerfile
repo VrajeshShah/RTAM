@@ -1,7 +1,7 @@
 # Pinned multi-arch gate runner for RTAM (local Tier B fallback & CI parity)
-FROM ghcr.io/zaproxy/zaproxy:2.16.0 AS zap-base
+# Base digests are multi-platform OCI manifest-list digests supporting linux/amd64 and linux/arm64.
 
-FROM python:3.12-slim-bookworm AS builder
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS tools-builder
 ARG GITLEAKS_VERSION=8.24.2
 ARG OSV_SCANNER_VERSION=2.0.1
 ARG OASDIFF_VERSION=1.10.27
@@ -11,41 +11,99 @@ ARG NUCLEI_VERSION=3.3.9
 ARG OPENGREP_VERSION=2.1.0
 ARG TARGETARCH
 
+# Build locked jscpd distribution strictly from package-lock.json
+WORKDIR /opt/jscpd
+COPY jscpd/package.json jscpd/package-lock.json ./
+RUN npm ci --omit=dev && \
+    /usr/local/bin/node /opt/jscpd/node_modules/.bin/jscpd --version
+
+# Install minimal download tools and fetch SHA-256 verified standalone gate binaries
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar unzip && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    ARCH="${TARGETARCH:-}"; \
+    if [ -z "$ARCH" ]; then \
+      case "$(uname -m)" in \
+        x86_64|amd64) ARCH="amd64" ;; \
+        aarch64|arm64) ARCH="arm64" ;; \
+        *) echo "Unsupported host architecture: $(uname -m)" >&2; exit 1 ;; \
+      esac; \
+    fi; \
+    case "$ARCH" in \
+      amd64) \
+        GL_ARCH="x64"; OG_ARCH="x86"; CT_ARCH="x86_64"; BUF_ARCH="x86_64"; \
+        OG_SHA="d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"; \
+        GL_SHA="fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"; \
+        OSV_SHA="1b6866956362cd98449972b9ec6268674f2a83db1515ce08fea1fef8e4e4555b"; \
+        OAS_SHA="09648692362fd63658bc83188d25465b47c900f59036f77cf9ae6064d41e3ed7"; \
+        BUF_SHA="154ea883ce098eac4fa106ff9ee4e4964bb97f809dd8ec9c34a432b466ce1494"; \
+        CT_SHA="0863738f798c1850269a121ef56c2df1ab88074204c480f282f3baf2726898fd"; \
+        NUC_SHA="dfecedc31364d70b7291b347c74fd4d1d3185d30301c025b7490717d29daf28a"; \
+        ;; \
+      arm64) \
+        GL_ARCH="arm64"; OG_ARCH="aarch64"; CT_ARCH="arm64"; BUF_ARCH="aarch64"; \
+        OG_SHA="3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"; \
+        GL_SHA="574a6d52573c61173add7ddb5e3cc68c0e82cb0735818a1eeb9a0a2de1643fbc"; \
+        OSV_SHA="9ce9c96e3ae4526f8e077e6b456bc82bb2070abd5bbfac966a8dbbbb93a50fd2"; \
+        OAS_SHA="b014ddbb0cec610c24d27a17f0d19d961342d5a2707ea2cec96448874761ab38"; \
+        BUF_SHA="5d630153d4d7aae1093f964ed15f1391ce9288f2d4192a4818c18443b3565bbf"; \
+        CT_SHA="c2fc23f46275b25a0fa3e132ddea4cb48c86669a380b1faf9c99dc0877a12ce6"; \
+        NUC_SHA="f4040212673de766919fe2a9deeb77a307865124701f2f6a4ae8f4dc7b3c18e9"; \
+        ;; \
+      *) \
+        echo "Unsupported TARGETARCH: $ARCH (supported: amd64, arm64)" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /opt/rtam-tools/bin; \
+    curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${OG_ARCH}" -o /tmp/opengrep && echo "${OG_SHA}  /tmp/opengrep" | sha256sum -c - && install -m 0755 /tmp/opengrep /opt/rtam-tools/bin/opengrep && rm /tmp/opengrep; \
+    curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" -o /tmp/gl.tgz && echo "${GL_SHA}  /tmp/gl.tgz" | sha256sum -c - && tar -xzf /tmp/gl.tgz -C /opt/rtam-tools/bin gitleaks && rm /tmp/gl.tgz; \
+    curl -fsSL "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${ARCH}" -o /tmp/osv && echo "${OSV_SHA}  /tmp/osv" | sha256sum -c - && install -m 0755 /tmp/osv /opt/rtam-tools/bin/osv-scanner && rm /tmp/osv; \
+    curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_${ARCH}.tar.gz" -o /tmp/oas.tgz && echo "${OAS_SHA}  /tmp/oas.tgz" | sha256sum -c - && tar -xzf /tmp/oas.tgz -C /opt/rtam-tools/bin oasdiff && rm /tmp/oas.tgz; \
+    curl -fsSL "https://github.com/bufbuild/buf/releases/download/v${BUF_VERSION}/buf-Linux-${BUF_ARCH}" -o /tmp/buf && echo "${BUF_SHA}  /tmp/buf" | sha256sum -c - && install -m 0755 /tmp/buf /opt/rtam-tools/bin/buf && rm /tmp/buf; \
+    curl -fsSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_${CT_ARCH}.tar.gz" -o /tmp/ct.tgz && echo "${CT_SHA}  /tmp/ct.tgz" | sha256sum -c - && tar -xzf /tmp/ct.tgz -C /opt/rtam-tools/bin conftest && rm /tmp/ct.tgz; \
+    curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${ARCH}.zip" -o /tmp/nuclei.zip && echo "${NUC_SHA}  /tmp/nuclei.zip" | sha256sum -c - && unzip -q /tmp/nuclei.zip -d /opt/rtam-tools/bin nuclei && rm /tmp/nuclei.zip
 
-# Python-hosted tools (pinned)
-RUN pip install --no-cache-dir \
-    lizard==1.17.19 \
-    schemathesis==3.39.8
+# Official ZAP 2.16.0 (Debian Bookworm + OpenJDK 17 + Python 3.11 + zapv2) as runtime foundation
+FROM ghcr.io/zaproxy/zaproxy:2.16.0@sha256:391f66efa53b30de40d4a1c6e28146477263552fc828bc7613c9cd11a2949908
 
-# Go/Rust/OCaml release binaries
-RUN UNAME_M="$(uname -m)"; \
-    ARCH="${TARGETARCH}"; \
-    if [ -z "$ARCH" ]; then [ "$UNAME_M" = "x86_64" ] && ARCH="amd64" || ARCH="arm64"; fi; \
-    [ "$ARCH" = "amd64" ] && GL_ARCH="x64" || GL_ARCH="arm64"; \
-    [ "$ARCH" = "amd64" ] && OG_ARCH="x86" || OG_ARCH="aarch64"; \
-    [ "$ARCH" = "amd64" ] && CT_ARCH="x86_64" || CT_ARCH="arm64"; \
-    curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${OG_ARCH}" -o /usr/local/bin/opengrep && chmod +x /usr/local/bin/opengrep && \
-    curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" | tar -xz -C /usr/local/bin gitleaks && \
-    curl -fsSL "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${ARCH}" -o /usr/local/bin/osv-scanner && chmod +x /usr/local/bin/osv-scanner && \
-    curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_${ARCH}.tar.gz" | tar -xz -C /usr/local/bin oasdiff && \
-    curl -fsSL "https://github.com/bufbuild/buf/releases/download/v${BUF_VERSION}/buf-Linux-${UNAME_M}" -o /usr/local/bin/buf && chmod +x /usr/local/bin/buf && \
-    curl -fsSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_${CT_ARCH}.tar.gz" | tar -xz -C /usr/local/bin conftest && \
-    curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${ARCH}.zip" -o /tmp/nuclei.zip && unzip -q /tmp/nuclei.zip -d /usr/local/bin nuclei && rm /tmp/nuclei.zip
+# Rootless Podman maps container UID 0 to the host user cleanly and allows read-only access
+# to 0700/0600 per-run host temp directories (e.g. tmp-gitleaks, zap-auth.prop) across UIDs.
+USER root
 
-FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git python3 python3-pip openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
-RUN npm install -g jscpd@4.0.5
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl git python3-venv python3-pip && \
+    rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /usr/local/bin/ /usr/local/bin/
-COPY --from=builder /usr/local/lib/ /usr/local/lib/
-COPY --from=zap-base /zap /zap
-RUN ldconfig
+# Install Python scanners into an isolated venv using the native Python 3.11 runtime (leaving zapv2 untouched)
+COPY requirements-gates.txt /tmp/requirements-gates.txt
+RUN python3 -m venv /opt/rtam-venv && \
+    /opt/rtam-venv/bin/pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements-gates.txt && \
+    rm /tmp/requirements-gates.txt && \
+    ln -sf /opt/rtam-venv/bin/lizard /usr/local/bin/lizard && \
+    ln -sf /opt/rtam-venv/bin/schemathesis /usr/local/bin/schemathesis
+
+# Install Node 22 binary and locked jscpd package tree
+COPY --from=tools-builder /usr/local/bin/node /usr/local/bin/node
+COPY --from=tools-builder /opt/jscpd /opt/jscpd
+RUN ln -sf /opt/jscpd/node_modules/.bin/jscpd /usr/local/bin/jscpd
+
+# Install standalone verified gate binaries
+COPY --from=tools-builder /opt/rtam-tools/bin/ /usr/local/bin/
 
 RUN mkdir -p /opt/rtam/rules/opengrep /opt/rtam/nuclei-templates
 COPY zap-rules.conf /opt/rtam/zap-rules.conf
 COPY rules/opengrep/ /opt/rtam/rules/opengrep/
 COPY nuclei-templates/ /opt/rtam/nuclei-templates/
+RUN chmod -R a+rX /opt/rtam /opt/rtam-venv /opt/jscpd
 
-ENV PATH="/zap:${PATH}"
+ENV PATH="/zap:/usr/local/bin:${PATH}"
 WORKDIR /workspace
+
+# Verify runtime linker dependencies and every scanner binary + Python/ZAP import in-image
+RUN set -eu; \
+    ! ldd /usr/local/bin/node | grep -q "not found"; \
+    python3 -c "import zapv2; print('zapv2 ok')"; \
+    /opt/rtam-venv/bin/python -c "import lizard, schemathesis; print('venv ok')"; \
+    python3 --version; node --version; java -version; \
+    gitleaks version; osv-scanner --version; oasdiff --version; buf --version; conftest --version; nuclei -version; opengrep --version; \
+    lizard --version; jscpd --version; schemathesis --version; \
+    /zap/zap-baseline.py -h >/dev/null; \
+    /zap/zap-api-scan.py -h >/dev/null

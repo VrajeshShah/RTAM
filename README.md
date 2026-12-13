@@ -5,14 +5,32 @@
 
 RTAM (`rtam`) is a vendor-agnostic, read-only AI SDLC governance CLI written in **Go** supporting **Go, Python, C# / .NET, and Java**.
 
+## Installation
+
+### Download Prebuilt Release Binary
+Grab the latest release binary from [GitHub Releases](https://github.com/VrajeshShah/RTAM/releases) (and verify with `checksums.txt`):
+
+```bash
+# macOS (Apple Silicon) example with SHA-256 verification
+curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/rtam_darwin_arm64"
+curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt"
+grep "rtam_darwin_arm64" checksums.txt | shasum -a 256 -c -
+install -m 0755 rtam_darwin_arm64 /usr/local/bin/rtam
+
+# Optional: pull multi-arch scanner container image from GHCR
+docker pull ghcr.io/vrajeshshah/rtam-gates:latest
+```
+
+### Build From Source
+```bash
+make build
+```
+
 ## Quick Start
 
 ```bash
-# Build
-make build
-
 # One-time setup (choose stack(s), container vs host scanners, and install universal user-level AI skill)
-./bin/rtam setup
+rtam setup
 
 # Pre-flight environment check
 ./bin/rtam doctor

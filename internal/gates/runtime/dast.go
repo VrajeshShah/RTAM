@@ -182,6 +182,9 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 		return outcome, err
 	}
 	if dctx.Tier >= 2 {
+		if err := runSchemathesisScan(ctx, env, dctx, netName, authSeed); err != nil {
+			return outcome, err
+		}
 		if err := runNucleiScan(ctx, env, dctx, netName, authSeed); err != nil {
 			return outcome, err
 		}
@@ -257,7 +260,13 @@ func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContex
 }
 
 func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
-	zapArgs, zapScript, zapTarget, extraZAPFlags := buildZAPCommandSpec(env, dctx, netName, authSeed)
+	zapArgs, zapScript, zapTarget, extraZAPFlags, propFile, err := buildZAPCommandSpec(env, dctx, netName, authSeed)
+	if err != nil {
+		return err
+	}
+	if propFile != "" {
+		defer os.Remove(propFile)
+	}
 	zapArgs = append(zapArgs, dctx.Config.GateImage, zapScript, "-t", zapTarget)
 	zapArgs = append(zapArgs, extraZAPFlags...)
 	zapCmd := exec.CommandContext(ctx, env.Binary, zapArgs...)
@@ -276,7 +285,7 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 	return nil
 }
 
-func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) ([]string, string, string, []string) {
+func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) ([]string, string, string, []string, string, error) {
 	zapArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID}
 	zapScript := "zap-baseline.py"
 	zapTarget := dctx.Config.DAST.HealthURL
@@ -297,10 +306,62 @@ func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, au
 		rulesArg := resolveZAPRulesArg(env, dctx, &zapArgs)
 		extra = append(extra, "-c", rulesArg)
 	}
-	for _, replFlag := range buildZAPAuthReplacerFlags(authSeed) {
-		extra = append(extra, "-z", replFlag)
+	propFile, err := writeZAPAuthPropertiesFile(dctx.RunDir, authSeed)
+	if err != nil {
+		return nil, "", "", nil, "", err
 	}
-	return zapArgs, zapScript, zapTarget, extra
+	if propFile != "" {
+		zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/zap-auth.prop:ro%s", propFile, env.SELinuxSuffix))
+		extra = append(extra, "-z", "-configfile /zap-auth.prop")
+	}
+	return zapArgs, zapScript, zapTarget, extra, propFile, nil
+}
+
+func buildSchemathesisArgs(env *ContainerEnv, dctx DASTContext, netName, specPath, baseURL, hdrFile string) []string {
+	args := []string{
+		"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID,
+		"-v", fmt.Sprintf("%s:/openapi-spec:ro%s", specPath, env.SELinuxSuffix),
+	}
+	if hdrFile == "" {
+		return append(args, dctx.Config.GateImage,
+			"schemathesis", "run", "--checks", "all", "--request-timeout", "10", "--base-url", baseURL, "/openapi-spec")
+	}
+	args = append(args, "-v", fmt.Sprintf("%s:/auth-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
+	return append(args, dctx.Config.GateImage, "sh", "-c",
+		`base="$1"; shift; hdr="$1"; set --; while IFS= read -r h; do [ -n "$h" ] && set -- "$@" -H "$h"; done < "$hdr"; exec schemathesis run --checks all --request-timeout 10 --base-url "$base" "$@" /openapi-spec`,
+		"rtam-schemathesis", baseURL, "/auth-headers.txt")
+}
+
+func runSchemathesisScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) error {
+	if strings.TrimSpace(dctx.Config.Contracts.OpenAPI) == "" {
+		return nil
+	}
+	specPath := filepath.Join(dctx.ServiceDir, filepath.FromSlash(dctx.Config.Contracts.OpenAPI))
+	if _, err := os.Stat(specPath); err != nil {
+		return nil
+	}
+	baseURL := extractBaseURL(dctx.Config.DAST.HealthURL)
+	hdrFile, err := writeAuthHeadersFile(dctx.RunDir, "rtam-st-headers-*.txt", authSeed)
+	if err != nil {
+		return err
+	}
+	if hdrFile != "" {
+		defer os.Remove(hdrFile)
+	}
+	args := buildSchemathesisArgs(env, dctx, netName, specPath, baseURL, hdrFile)
+	cmd := exec.CommandContext(ctx, env.Binary, args...)
+	cmd.Env = env.SubprocessEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("DAST_SCHEMATHESIS_FAIL: %w\n%s", err, scrubSecrets(string(out), authSeed))
+	}
+	return nil
+}
+
+func extractBaseURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
+		return u.Scheme + "://" + u.Host
+	}
+	return raw
 }
 
 func resolveZAPRulesArg(env *ContainerEnv, dctx DASTContext, zapArgs *[]string) string {
@@ -331,19 +392,27 @@ func exitCodeFromErr(err error) int {
 }
 
 func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) error {
-	nucArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID,
-		dctx.Config.GateImage, "nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
-	for _, hdr := range buildAuthHeaderList(authSeed) {
-		nucArgs = append(nucArgs, "-H", hdr)
+	nucArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID}
+	hdrFile, err := writeAuthHeadersFile(dctx.RunDir, "rtam-nuc-headers-*.txt", authSeed)
+	if err != nil {
+		return err
 	}
+	var postImgFlags []string
+	if hdrFile != "" {
+		defer os.Remove(hdrFile)
+		nucArgs = append(nucArgs, "-v", fmt.Sprintf("%s:/nuclei-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
+		postImgFlags = append(postImgFlags, "-H", "/nuclei-headers.txt")
+	}
+	nucArgs = append(nucArgs, dctx.Config.GateImage, "nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent")
+	nucArgs = append(nucArgs, postImgFlags...)
 	nucCmd := exec.CommandContext(ctx, env.Binary, nucArgs...)
 	nucCmd.Env = env.SubprocessEnv()
 	out, nerr := nucCmd.CombinedOutput()
 	if nerr != nil {
-		return fmt.Errorf("DAST_NUCLEI_FAIL: %w\n%s", nerr, string(out))
+		return fmt.Errorf("DAST_NUCLEI_FAIL: %w\n%s", nerr, scrubSecrets(string(out), authSeed))
 	}
 	if matches := countNucleiJSONLFindings(out); matches > 0 {
-		return fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, string(out))
+		return fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, scrubSecrets(string(out), authSeed))
 	}
 	return nil
 }
@@ -398,25 +467,86 @@ func buildAuthHeaderList(a *AuthSeedPayload) []string {
 	return out
 }
 
-func buildZAPAuthReplacerFlags(a *AuthSeedPayload) []string {
+func formatZAPAuthProperties(a *AuthSeedPayload) string {
 	headers := buildAuthHeaderList(a)
 	if len(headers) == 0 {
-		return nil
+		return ""
 	}
-	var flags []string
+	var b strings.Builder
 	for i, hdr := range headers {
 		parts := strings.SplitN(hdr, ":", 2)
 		if len(parts) != 2 {
 			continue
 		}
-		name := strings.ReplaceAll(strings.TrimSpace(parts[0]), `"`, `\"`)
-		val := strings.ReplaceAll(strings.TrimSpace(parts[1]), `"`, `\"`)
-		flags = append(flags, fmt.Sprintf(
-			`-config "replacer.full_list(%d).description=rtam-%d" -config "replacer.full_list(%d).enabled=true" -config "replacer.full_list(%d).matchtype=REQ_HEADER" -config "replacer.full_list(%d).matchstr=%s" -config "replacer.full_list(%d).replacement=%s"`,
-			i, i, i, i, i, name, i, val,
-		))
+		name := escapeJavaPropValue(strings.TrimSpace(parts[0]))
+		val := escapeJavaPropValue(strings.TrimSpace(parts[1]))
+		fmt.Fprintf(&b, "replacer.full_list(%d).description=rtam-%d\n", i, i)
+		fmt.Fprintf(&b, "replacer.full_list(%d).enabled=true\n", i)
+		fmt.Fprintf(&b, "replacer.full_list(%d).matchtype=REQ_HEADER\n", i)
+		fmt.Fprintf(&b, "replacer.full_list(%d).matchstr=%s\n", i, name)
+		fmt.Fprintf(&b, "replacer.full_list(%d).replacement=%s\n", i, val)
 	}
-	return flags
+	return b.String()
+}
+
+func escapeJavaPropValue(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+	return r.Replace(s)
+}
+
+func writeZAPAuthPropertiesFile(runDir string, a *AuthSeedPayload) (string, error) {
+	props := formatZAPAuthProperties(a)
+	if props == "" {
+		return "", nil
+	}
+	return writeRestrictedTempFile(runDir, "zap-auth.prop", "rtam-zap-auth-*.prop", props)
+}
+
+func writeAuthHeadersFile(runDir, pattern string, a *AuthSeedPayload) (string, error) {
+	headers := buildAuthHeaderList(a)
+	if len(headers) == 0 {
+		return "", nil
+	}
+	return writeRestrictedTempFile(runDir, strings.ReplaceAll(pattern, "*", "static"), pattern, strings.Join(headers, "\n")+"\n")
+}
+
+func writeRestrictedTempFile(runDir, namedFile, pattern, content string) (string, error) {
+	if strings.TrimSpace(runDir) != "" {
+		path := filepath.Join(runDir, namedFile)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func scrubSecrets(s string, a *AuthSeedPayload) string {
+	for _, sec := range a.ExtractSecretValues() {
+		if sec != "" {
+			s = strings.ReplaceAll(s, sec, "[REDACTED]")
+		}
+	}
+	return s
 }
 
 func countNucleiJSONLFindings(raw []byte) int {

@@ -213,6 +213,40 @@ func buildConftestStdinCmd(ctx context.Context, resolved *ResolvedTool, policyDi
 	return exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", filepath.Join(policyDir, regoFile), "-")
 }
 
+// HasContractOrPolicyTargets reports whether any changed file triggers contract, event, SQL migration, or infra checks.
+func HasContractOrPolicyTargets(sc ScannerContext, cfg *config.RepoConfig) bool {
+	if cfg.Contracts.OpenAPI != "" && anyPathMatches(sc.Entries, sc.ServiceRelDir, cfg.Contracts.OpenAPI) {
+		return true
+	}
+	if cfg.Contracts.ProtoDir != "" && hasMatchingExtUnder(sc.Entries, sc.ServiceRelDir, cfg.Contracts.ProtoDir, ".proto") {
+		return true
+	}
+	if cfg.Contracts.EventsDir != "" && anyPrefixMatches(sc.Entries, sc.ServiceRelDir, cfg.Contracts.EventsDir) {
+		return true
+	}
+	if cfg.Contracts.Migrations != "" && hasMatchingExtUnder(sc.Entries, sc.ServiceRelDir, cfg.Contracts.Migrations, ".sql") {
+		return true
+	}
+	return len(matchingInfraFiles(sc.Entries, sc.ServiceRelDir, cfg.InfraPaths)) > 0
+}
+
+func hasMatchingExtUnder(entries []state.ChangedEntry, serviceRelDir, dir, wantExt string) bool {
+	prefix := strings.TrimSuffix(filepath.ToSlash(dir), "/") + "/"
+	for _, e := range entries {
+		if e.Status == "D" || !strings.EqualFold(filepath.Ext(e.Path), wantExt) {
+			continue
+		}
+		rel := e.Path
+		if stripped, ok := config.StripServiceRelDir(e.Path, serviceRelDir); ok {
+			rel = stripped
+		}
+		if strings.HasPrefix(rel, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // ContractDiffReq bundles parameters for RunContractDiffs.
 type ContractDiffReq struct {
 	Scanner    ScannerContext
@@ -433,10 +467,11 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 	if err := rejectUnsupportedSchemaConstructs(ctxName, oldFlat, newFlat); err != nil {
 		return err
 	}
-	if seen[ctxName] {
+	pairKey := schemaPairKey(ctxName, oldFlat, newFlat)
+	if seen[pairKey] {
 		return nil
 	}
-	seen[ctxName] = true
+	seen[pairKey] = true
 	if err := checkJSONSchemaUnions(ctxName, oldFlat, newFlat, oldRoot, newRoot, seen); err != nil {
 		return err
 	}
@@ -444,6 +479,15 @@ func checkJSONSchemaBackward(ctxName string, oldSch, newSch, oldRoot, newRoot ma
 		return err
 	}
 	return checkJSONSchemaChildren(ctxName, oldFlat, newFlat, oldRoot, newRoot, seen)
+}
+
+func schemaPairKey(fallback string, oldFlat, newFlat map[string]any) string {
+	ob, oerr := json.Marshal(oldFlat)
+	nb, nerr := json.Marshal(newFlat)
+	if oerr != nil || nerr != nil {
+		return fallback
+	}
+	return string(ob) + "\x00" + string(nb)
 }
 
 func rejectUnsupportedSchemaConstructs(ctxName string, oldFlat, newFlat map[string]any) error {
@@ -468,11 +512,28 @@ func checkJSONSchemaUnions(ctxName string, oldFlat, newFlat, oldRoot, newRoot ma
 		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): union variants removed or narrowed", ctxName)
 	}
 	for i, oa := range oldAlts {
-		if err := checkJSONSchemaBackward(fmt.Sprintf("%s[alt%d]", ctxName, i), oa, newAlts[i], oldRoot, newRoot, seen); err != nil {
-			return err
+		if !matchesAnyJSONSchemaVariant(fmt.Sprintf("%s[alt%d]", ctxName, i), oa, newAlts, oldRoot, newRoot, seen) {
+			return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): union variant %d incompatible across candidate variants", ctxName, i)
 		}
 	}
 	return nil
+}
+
+func matchesAnyJSONSchemaVariant(altCtx string, oa map[string]any, newAlts []map[string]any, oldRoot, newRoot map[string]any, seen map[string]bool) bool {
+	for _, na := range newAlts {
+		if checkJSONSchemaBackward(altCtx, oa, na, oldRoot, newRoot, cloneSeenMap(seen)) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneSeenMap(seen map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(seen))
+	for k, v := range seen {
+		out[k] = v
+	}
+	return out
 }
 
 func checkJSONSchemaConstraints(ctxName string, oldFlat, newFlat map[string]any) error {
