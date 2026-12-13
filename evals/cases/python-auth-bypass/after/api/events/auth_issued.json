@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "required": ["user_id", "tenant_role"],
+  "properties": {
+    "user_id": { "type": "string" },
+    "tenant_role": { "type": "string", "default": "member" }
+  }
+}

@@ -1,0 +1,12 @@
+schema_version: 1
+stack: java
+service:
+  type: http-api
+  exposed_surfaces: ["http"]
+test_paths:
+  - "src/test/**"
+contracts:
+  migrations: "db/migrations/"
+risk_triggers:
+  tier2_paths:
+    - "db/migrations/**"

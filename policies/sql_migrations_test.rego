@@ -1,0 +1,13 @@
+package main
+
+import rego.v1
+
+test_blocks_destructive_drop if {
+	msgs := deny with input as {"files": [{"path": "db/migrations/002.sql", "statements": ["ALTER TABLE users DROP COLUMN email"]}]}
+	count(msgs) == 1
+}
+
+test_allows_expand_contract_concurrent_index if {
+	msgs := deny with input as {"files": [{"path": "db/migrations/003.sql", "statements": ["CREATE INDEX CONCURRENTLY idx_users_email ON users(email)"]}]}
+	count(msgs) == 0
+}

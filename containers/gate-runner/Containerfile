@@ -1,0 +1,50 @@
+# Pinned multi-arch gate runner for RTAM (local Tier B fallback & CI parity)
+FROM ghcr.io/zaproxy/zaproxy:2.16.0 AS zap-base
+
+FROM python:3.12-slim-bookworm AS builder
+ARG GITLEAKS_VERSION=8.24.2
+ARG OSV_SCANNER_VERSION=2.0.1
+ARG OASDIFF_VERSION=1.10.27
+ARG BUF_VERSION=1.50.0
+ARG CONFTEST_VERSION=0.58.0
+ARG NUCLEI_VERSION=3.3.9
+ARG OPENGREP_VERSION=2.1.0
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar unzip && rm -rf /var/lib/apt/lists/*
+
+# Python-hosted tools (pinned)
+RUN pip install --no-cache-dir \
+    lizard==1.17.19 \
+    schemathesis==3.39.8
+
+# Go/Rust/OCaml release binaries
+RUN UNAME_M="$(uname -m)"; \
+    ARCH="${TARGETARCH}"; \
+    if [ -z "$ARCH" ]; then [ "$UNAME_M" = "x86_64" ] && ARCH="amd64" || ARCH="arm64"; fi; \
+    [ "$ARCH" = "amd64" ] && GL_ARCH="x64" || GL_ARCH="arm64"; \
+    [ "$ARCH" = "amd64" ] && OG_ARCH="x86" || OG_ARCH="aarch64"; \
+    curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_linux_${OG_ARCH}" -o /usr/local/bin/opengrep && chmod +x /usr/local/bin/opengrep && \
+    curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" | tar -xz -C /usr/local/bin gitleaks && \
+    curl -fsSL "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${ARCH}" -o /usr/local/bin/osv-scanner && chmod +x /usr/local/bin/osv-scanner && \
+    curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_${ARCH}.tar.gz" | tar -xz -C /usr/local/bin oasdiff && \
+    curl -fsSL "https://github.com/bufbuild/buf/releases/download/v${BUF_VERSION}/buf-Linux-${UNAME_M}" -o /usr/local/bin/buf && chmod +x /usr/local/bin/buf && \
+    curl -fsSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_${UNAME_M}.tar.gz" | tar -xz -C /usr/local/bin conftest && \
+    curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${ARCH}.zip" -o /tmp/nuclei.zip && unzip -q /tmp/nuclei.zip -d /usr/local/bin nuclei && rm /tmp/nuclei.zip
+
+FROM node:22-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3 python3-pip openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
+RUN npm install -g jscpd@4.0.5
+
+COPY --from=builder /usr/local/bin/ /usr/local/bin/
+COPY --from=builder /usr/local/lib/ /usr/local/lib/
+COPY --from=zap-base /zap /zap
+RUN ldconfig
+
+RUN mkdir -p /opt/rtam/rules/opengrep /opt/rtam/nuclei-templates
+COPY zap-rules.conf /opt/rtam/zap-rules.conf
+COPY rules/opengrep/ /opt/rtam/rules/opengrep/
+COPY nuclei-templates/ /opt/rtam/nuclei-templates/
+
+ENV PATH="/zap:${PATH}"
+WORKDIR /workspace

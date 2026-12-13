@@ -1,0 +1,291 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/rtam-dev/rtam/internal/state"
+	"gopkg.in/yaml.v3"
+)
+
+var dangerousCapabilities = map[string]bool{
+	"ALL":             true,
+	"SYS_ADMIN":       true,
+	"NET_ADMIN":       true,
+	"SYS_PTRACE":      true,
+	"SYS_MODULE":      true,
+	"DAC_OVERRIDE":    true,
+	"DAC_READ_SEARCH": true,
+	"SYS_RAWIO":       true,
+}
+
+var forbiddenMountPrefixes = []string{
+	"/var/run/docker.sock",
+	"/run/podman",
+	"/etc",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/var/run",
+}
+
+// SanitizeComposeConfig validates a Compose manifest (parsed JSON from `<runtime> compose config --format json`)
+// against all host-escape & network-escape vectors and returns a sanitized `dast-resolved.yaml`.
+func SanitizeComposeConfig(composeJSON []byte, repoRoot, runID string) ([]byte, error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(composeJSON, &doc); err != nil {
+		return nil, fmt.Errorf("COMPOSESANITIZE_ERROR: parse compose config: %w", err)
+	}
+	if doc == nil {
+		return nil, fmt.Errorf("COMPOSESANITIZE_ERROR: empty compose document")
+	}
+
+	// Reject external networks or external top-level volumes.
+	if nets, ok := doc["networks"].(map[string]any); ok {
+		for name, raw := range nets {
+			if nm, ok := raw.(map[string]any); ok {
+				if ext, _ := nm["external"].(bool); ext {
+					return nil, fmt.Errorf("COMPOSE_REJECTED: external network %q is disallowed", name)
+				}
+			}
+		}
+	}
+	if vols, ok := doc["volumes"].(map[string]any); ok {
+		for name, raw := range vols {
+			if vm, ok := raw.(map[string]any); ok {
+				if ext, _ := vm["external"].(bool); ext {
+					return nil, fmt.Errorf("COMPOSE_REJECTED: external volume %q is disallowed", name)
+				}
+			}
+		}
+	}
+
+	services, ok := doc["services"].(map[string]any)
+	if !ok || len(services) == 0 {
+		return nil, fmt.Errorf("COMPOSE_REJECTED: compose file defines no services")
+	}
+
+	netName := "rtam-net-" + runID
+	sanitizedServices := map[string]any{}
+
+	for svcName, rawSvc := range services {
+		svc, ok := rawSvc.(map[string]any)
+		if !ok {
+			continue
+		}
+		if nm, _ := svc["network_mode"].(string); strings.TrimSpace(nm) != "" {
+			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): network_mode %q is disallowed", svcName, nm)
+		}
+		if pid, _ := svc["pid"].(string); strings.TrimSpace(pid) == "host" {
+			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): pid: host is disallowed", svcName)
+		}
+		if ipc, _ := svc["ipc"].(string); strings.TrimSpace(ipc) == "host" {
+			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): ipc: host is disallowed", svcName)
+		}
+		if priv, _ := svc["privileged"].(bool); priv {
+			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): privileged: true is disallowed", svcName)
+		}
+		if devs, ok := svc["devices"].([]any); ok && len(devs) > 0 {
+			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host devices are disallowed", svcName)
+		}
+		if ports, ok := svc["ports"].([]any); ok && len(ports) > 0 {
+			return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host-published ports are disallowed", svcName)
+		}
+		if caps, ok := svc["cap_add"].([]any); ok {
+			for _, c := range caps {
+				cs := strings.ToUpper(strings.TrimPrefix(fmt.Sprint(c), "CAP_"))
+				if dangerousCapabilities[cs] {
+					return nil, fmt.Errorf("COMPOSE_REJECTED (%s): dangerous cap_add %q is disallowed", svcName, cs)
+				}
+			}
+		}
+		if hosts, ok := svc["extra_hosts"].([]any); ok {
+			for _, h := range hosts {
+				if strings.Contains(fmt.Sprint(h), "host-gateway") {
+					return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host-gateway in extra_hosts is disallowed", svcName)
+				}
+			}
+		} else if hostsMap, ok := svc["extra_hosts"].(map[string]any); ok {
+			for _, v := range hostsMap {
+				if strings.Contains(fmt.Sprint(v), "host-gateway") {
+					return nil, fmt.Errorf("COMPOSE_REJECTED (%s): host-gateway in extra_hosts is disallowed", svcName)
+				}
+			}
+		}
+		if err := validateComposeVolumes(svcName, svc["volumes"], repoRoot); err != nil {
+			return nil, err
+		}
+
+		// Attach exclusively to internal rtam_net and inject rtam-run-id label.
+		svcCopy := map[string]any{}
+		for k, v := range svc {
+			if k == "networks" || k == "ports" {
+				continue
+			}
+			svcCopy[k] = v
+		}
+		svcCopy["networks"] = []string{"rtam_net"}
+		labels := map[string]any{}
+		if existing, ok := svc["labels"].(map[string]any); ok {
+			for lk, lv := range existing {
+				labels[lk] = lv
+			}
+		}
+		labels["rtam-run-id"] = runID
+		svcCopy["labels"] = labels
+		sanitizedServices[svcName] = svcCopy
+	}
+
+	resolved := map[string]any{
+		"services": sanitizedServices,
+		"networks": map[string]any{
+			"rtam_net": map[string]any{
+				"external": true,
+				"name":     netName,
+			},
+		},
+	}
+	if vols, ok := doc["volumes"].(map[string]any); ok {
+		labeledVols := map[string]any{}
+		for vn, vraw := range vols {
+			vm := map[string]any{}
+			if m, ok := vraw.(map[string]any); ok {
+				for k, v := range m {
+					vm[k] = v
+				}
+			}
+			vm["labels"] = map[string]any{"rtam-run-id": runID}
+			labeledVols[vn] = vm
+		}
+		resolved["volumes"] = labeledVols
+	}
+
+	return yaml.Marshal(resolved)
+}
+
+func validateComposeVolumes(svcName string, rawVols any, repoRoot string) error {
+	vols, ok := rawVols.([]any)
+	if !ok {
+		return nil
+	}
+	cleanRoot := filepath.Clean(repoRoot)
+	for _, v := range vols {
+		var src, vtype string
+		switch item := v.(type) {
+		case string:
+			parts := strings.Split(item, ":")
+			if len(parts) >= 2 && (strings.HasPrefix(parts[0], "/") || strings.HasPrefix(parts[0], ".")) {
+				src = parts[0]
+				vtype = "bind"
+			}
+		case map[string]any:
+			vtype, _ = item["type"].(string)
+			src, _ = item["source"].(string)
+		}
+		if vtype == "bind" || strings.HasPrefix(src, "/") {
+			for _, bad := range forbiddenMountPrefixes {
+				if strings.HasPrefix(src, bad) || strings.Contains(src, "podman.sock") {
+					return fmt.Errorf("COMPOSE_REJECTED (%s): forbidden host mount %q", svcName, src)
+				}
+			}
+			if filepath.IsAbs(src) && cleanRoot != "" {
+				rel, err := filepath.Rel(cleanRoot, filepath.Clean(src))
+				if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					return fmt.Errorf("COMPOSE_REJECTED (%s): host bind mount %q escapes repository root", svcName, src)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// CreateIsolatedNetwork creates an internal-only container network labeled with rtam-run-id=<runID>.
+func CreateIsolatedNetwork(ctx context.Context, env *ContainerEnv, runID string) (string, error) {
+	netName := "rtam-net-" + runID
+	cmd := exec.CommandContext(ctx, env.Binary, "network", "create", "--internal", "--label", "rtam-run-id="+runID, netName)
+	cmd.Env = env.SubprocessEnv()
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("create internal network %s: %w\n%s", netName, err, out.String())
+	}
+	return netName, nil
+}
+
+// CleanupRunResources removes only containers, networks, and RTAM-labeled volumes matching rtam-run-id=<runID>.
+func CleanupRunResources(ctx context.Context, env *ContainerEnv, runID, resolvedComposePath string) {
+	if env == nil {
+		return
+	}
+	if resolvedComposePath != "" {
+		// Never pass `-v` by default; label pruning removes only RTAM-created volumes.
+		down := exec.CommandContext(ctx, env.Binary, "compose", "-f", resolvedComposePath, "-p", "rtam-"+runID, "down", "--remove-orphans")
+		down.Env = env.SubprocessEnv()
+		_ = down.Run()
+		_ = os.Remove(resolvedComposePath)
+	}
+
+	labelFilter := "label=rtam-run-id=" + runID
+	for _, kind := range []string{"ps", "network", "volume"} {
+		listCmd := exec.CommandContext(ctx, env.Binary, kind, "-q", "--filter", labelFilter)
+		if kind == "ps" {
+			listCmd = exec.CommandContext(ctx, env.Binary, "ps", "-aq", "--filter", labelFilter)
+		}
+		listCmd.Env = env.SubprocessEnv()
+		out, err := listCmd.Output()
+		if err != nil {
+			continue
+		}
+		for _, id := range strings.Fields(string(out)) {
+			var rmArgs []string
+			switch kind {
+			case "ps":
+				rmArgs = []string{"rm", "-f", id}
+			case "network":
+				rmArgs = []string{"network", "rm", id}
+			case "volume":
+				rmArgs = []string{"volume", "rm", "-f", id}
+			}
+			rm := exec.CommandContext(ctx, env.Binary, rmArgs...)
+			rm.Env = env.SubprocessEnv()
+			_ = rm.Run()
+		}
+	}
+}
+
+// RegisterSignalCleanup installs SIGINT/SIGTERM traps to forcibly prune labeled resources on abort.
+func RegisterSignalCleanup(env *ContainerEnv, runID, resolvedComposePath string) func() {
+	sigCh := make(chan os.Signal, 2)
+	done := make(chan struct{})
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-sigCh:
+			CleanupRunResources(context.Background(), env, runID, resolvedComposePath)
+			os.Exit(130)
+		case <-done:
+			return
+		}
+	}()
+	return func() {
+		signal.Stop(sigCh)
+		close(done)
+	}
+}
+
+// WriteResolvedCompose writes dast-resolved.yaml with 0600 permissions inside the run directory.
+func WriteResolvedCompose(runDir string, content []byte) (string, error) {
+	p := filepath.Join(runDir, "dast-resolved.yaml")
+	if err := os.WriteFile(p, content, state.FilePerm); err != nil {
+		return "", err
+	}
+	return p, nil
+}

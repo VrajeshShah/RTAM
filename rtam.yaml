@@ -1,0 +1,48 @@
+schema_version: 1
+stack: go
+owners: ["@rtam-platform"]
+gate_image: "ghcr.io/rtam-dev/rtam-gates@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+service:
+  type: cli
+  exposed_surfaces: ["none"]
+allowed_paths:
+  - "**"
+test_paths:
+  - "**/*_test.go"
+manifest:
+  excluded_build_dirs: ["bin", "dist", ".gocache"]
+quality:
+  diff_coverage:
+    enabled: true
+    min_line_percent: 80
+  duplication:
+    enabled: true
+    max_clone_lines: 25
+    max_diff_percent: 5
+    ignore_test_paths: true
+  complexity:
+    enabled: true
+    max_ccn: 15
+    max_nesting_depth: 4
+    max_function_nloc: 80
+    max_parameters: 6
+  dead_code:
+    enabled: true
+commands:
+  unit: "go test -race -json -coverprofile=\"$RTAM_REPORTS_DIR/coverage.out\" ./..."
+  unit_report_format: "go-json"
+  coverage_report_path: "coverage.out"
+risk_triggers:
+  tier2_paths:
+    - "internal/state/**"
+    - "internal/engine/**"
+    - "internal/gates/runtime/**"
+  tier2_loc_threshold: 400
+  lockfiles:
+    - "go.mod"
+    - "go.sum"
+mutation:
+  min_efficacy_percent: 80
+  min_mutant_coverage_percent: 70
+  campaign_timeout_seconds: 120
+  on_timeout: fail

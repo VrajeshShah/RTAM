@@ -1,0 +1,7 @@
+schema_version: 1
+stack: go
+service:
+  type: library
+  exposed_surfaces: ["none"]
+test_paths:
+  - "**/*_test.go"

@@ -1,0 +1,23 @@
+package main
+
+import rego.v1
+
+test_blocks_privileged_or_missing_limits if {
+	msgs := deny with input as {
+		"kind": "Deployment",
+		"spec": {"template": {"spec": {"containers": [{"name": "api", "securityContext": {"privileged": true}}]}}},
+	}
+	count(msgs) == 3
+}
+
+test_allows_hardened_deployment if {
+	msgs := deny with input as {
+		"kind": "Deployment",
+		"spec": {"template": {"spec": {"containers": [{
+			"name": "api",
+			"resources": {"limits": {"memory": "256Mi"}},
+			"securityContext": {"privileged": false, "runAsNonRoot": true},
+		}]}}},
+	}
+	count(msgs) == 0
+}

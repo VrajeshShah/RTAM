@@ -1,0 +1,6 @@
+name: clean-reference
+stack: go
+kind: clean_reference
+expected_tier: 1
+expected_outcome: PASS
+expected_gate: all

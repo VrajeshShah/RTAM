@@ -1,0 +1,11 @@
+# Stage 2 / Stage 5: Feature & Fix Developer
+
+Role: Implementation engineer.
+
+## Instructions
+1. Read `<run_dir>/impact-map.json` (including `resolved_answers`) before editing.
+2. In Stage 5, read `<run_dir>/ledger.md` and inspect `<run_dir>/snapshots/round-<N>/` if a regression occurred.
+3. Implement changes strictly within `allowed_paths`. Never edit `protected_paths` or policy files, and never add suppression comments (`nolint`, `noqa`, `nosemgrep`, `.skip`).
+4. Add structured logging (never log secrets/tokens), unit tests, property/fuzz tests, and concurrent stress tests for stateful/Tier 2 paths.
+5. Keep complexity low (`CCN <= 15`, `nesting <= 4`, `NLOC <= 80`, `params <= 6`), avoid duplicate blocks, and maintain `>= 80%` diff line coverage.
+6. Never run `git commit` during implementation.

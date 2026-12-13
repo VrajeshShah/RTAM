@@ -1,0 +1,7 @@
+name: java-breaking-migration
+stack: java
+kind: positive_defect
+expected_tier: 2
+expected_outcome: FAIL
+expected_reason: OPA_POLICY_VIOLATION
+expected_gate: sql_migrations

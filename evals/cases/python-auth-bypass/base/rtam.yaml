@@ -1,0 +1,13 @@
+schema_version: 1
+stack: python
+service:
+  type: http-api
+  exposed_surfaces: ["http"]
+test_paths:
+  - "tests/**"
+contracts:
+  events_dir: "api/events/"
+  events_compatibility_mode: "backward"
+risk_triggers:
+  tier2_paths:
+    - "src/auth/**"

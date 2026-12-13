@@ -1,0 +1,145 @@
+package engine
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/state"
+)
+
+// EvidenceDoc matches schemas/evidence.schema.json (v1).
+type EvidenceDoc struct {
+	SchemaVersion      int                        `json:"schema_version"`
+	Authority          string                     `json:"authority"`
+	RunID              string                     `json:"run_id,omitempty"`
+	CommitSHA          string                     `json:"commit_sha"`
+	BaseSHA            string                     `json:"base_sha"`
+	RTAMVersion        string                     `json:"rtam_version"`
+	GateImageDigest    string                     `json:"gate_image_digest,omitempty"`
+	PolicyDigest       string                     `json:"policy_digest,omitempty"`
+	GreenManifest      string                     `json:"green_manifest,omitempty"`
+	Tier               int                        `json:"tier"`
+	BreakGlass         bool                       `json:"break_glass,omitempty"`
+	BreakGlassIncident string                     `json:"break_glass_incident,omitempty"`
+	BreakGlassReason   string                     `json:"break_glass_reason,omitempty"`
+	VerifiedFiles      []string                   `json:"verified_files,omitempty"`
+	GateResults        map[string]string          `json:"gate_results"`
+	QualityMetrics     map[string]any             `json:"quality_metrics,omitempty"`
+	MutationResult     map[string]any             `json:"mutation_result,omitempty"`
+	AIAttestations     []map[string]any           `json:"ai_attestations,omitempty"`
+	NITs               []state.FingerprintedFinding `json:"nits,omitempty"`
+	GeneratedAt        string                     `json:"generated_at"`
+}
+
+// BuildEvidence constructs and schema-validates an EvidenceDoc.
+func BuildEvidence(
+	st *state.RunState,
+	authority, commitSHA, rtamVersion, gateImageDigest string,
+	breakGlass bool, bgIncident, bgReason string,
+) (*EvidenceDoc, error) {
+	gateResults := map[string]string{}
+	for k, v := range st.GateResults {
+		gateResults[k] = v
+	}
+	if len(gateResults) == 0 {
+		gateResults["verify_fast"] = mapStatus(st.VerifyFast)
+		gateResults["verify_full"] = mapStatus(st.VerifyFull)
+		gateResults["audit"] = mapStatus(st.Audit)
+	}
+
+	var attestations []map[string]any
+	if st.Architect == "GREEN" {
+		attestations = append(attestations, map[string]any{"stage": "architect", "status": "GREEN"})
+	}
+	if st.Audit == "GREEN" {
+		attestations = append(attestations, map[string]any{"stage": "audit", "status": "GREEN"})
+	}
+
+	ev := &EvidenceDoc{
+		SchemaVersion:      1,
+		Authority:          authority,
+		RunID:              st.RunID,
+		CommitSHA:          commitSHA,
+		BaseSHA:            st.BaseSHA,
+		RTAMVersion:        rtamVersion,
+		GateImageDigest:    gateImageDigest,
+		PolicyDigest:       st.PolicyManifestDigest,
+		GreenManifest:      st.GreenManifest,
+		Tier:               st.Tier,
+		BreakGlass:         breakGlass,
+		BreakGlassIncident: bgIncident,
+		BreakGlassReason:   bgReason,
+		VerifiedFiles:      st.VerifiedFiles,
+		GateResults:        gateResults,
+		QualityMetrics:     st.QualityMetrics,
+		MutationResult:     st.MutationResult,
+		AIAttestations:     attestations,
+		NITs:               st.LoggedNITs,
+		GeneratedAt:        time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := config.ValidateValue("evidence.schema.json", ev); err != nil {
+		return nil, err
+	}
+	return ev, nil
+}
+
+// RenderPREvidenceMarkdown renders a deterministic pr-evidence.md summary.
+func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
+	var b strings.Builder
+	b.WriteString("# RTAM Verification Evidence\n\n")
+	fmt.Fprintf(&b, "- **Authority:** `%s`\n", ev.Authority)
+	fmt.Fprintf(&b, "- **Run ID:** `%s`\n", ev.RunID)
+	fmt.Fprintf(&b, "- **Base SHA:** `%s`\n", ev.BaseSHA)
+	fmt.Fprintf(&b, "- **Commit SHA:** `%s`\n", ev.CommitSHA)
+	fmt.Fprintf(&b, "- **Effective Tier:** `Tier %d`\n", ev.Tier)
+	if ev.GreenManifest != "" {
+		fmt.Fprintf(&b, "- **Canonical Manifest:** `%s`\n", ev.GreenManifest)
+	}
+	if ev.BreakGlass {
+		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", ev.BreakGlassIncident, ev.BreakGlassReason)
+	}
+
+	b.WriteString("\n## Gate Results\n\n| Gate | Status |\n| :--- | :--- |\n")
+	for k, v := range ev.GateResults {
+		fmt.Fprintf(&b, "| %s | `%s` |\n", k, v)
+	}
+
+	if len(impactMapRaw) > 0 {
+		var im struct {
+			Criteria []struct {
+				Given string `json:"given"`
+				When  string `json:"when"`
+				Then  string `json:"then"`
+			} `json:"behavioral_acceptance_criteria"`
+		}
+		if json.Unmarshal(impactMapRaw, &im) == nil && len(im.Criteria) > 0 {
+			b.WriteString("\n## Acceptance Criteria\n\n")
+			for i, c := range im.Criteria {
+				fmt.Fprintf(&b, "%d. **Given** %s, **When** %s, **Then** %s\n", i+1, c.Given, c.When, c.Then)
+			}
+		}
+	}
+
+	if len(ev.NITs) > 0 {
+		b.WriteString("\n## Logged NITs (Non-Blocking)\n\n")
+		for _, n := range ev.NITs {
+			fmt.Fprintf(&b, "- `%s:%d` — %s\n", n.File, n.Line, n.InvariantOrExploit)
+		}
+	}
+
+	return b.String()
+}
+
+func mapStatus(s string) string {
+	switch s {
+	case "GREEN":
+		return "PASS"
+	case "FAILED":
+		return "FAIL"
+	default:
+		return "UNVERIFIED"
+	}
+}

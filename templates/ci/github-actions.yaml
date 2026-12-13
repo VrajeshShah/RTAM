@@ -1,0 +1,85 @@
+name: RTAM Authoritative Governance Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_call:
+    inputs:
+      rtam_version:
+        type: string
+        default: "1.3.2"
+      rtam_sha256:
+        type: string
+        default: "REPLACE_WITH_RELEASE_SHA256"
+      service_root:
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  rtam-verify:
+    name: RTAM Deterministic Verification
+    runs-on: ubuntu-latest
+    env:
+      RTAM_VERSION: ${{ inputs.rtam_version || '1.3.2' }}
+      RTAM_SHA256: ${{ inputs.rtam_sha256 || 'REPLACE_WITH_RELEASE_SHA256' }}
+      SERVICE_ROOT: ${{ inputs.service_root || '.' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download & verify pinned RTAM release binary
+        run: |
+          curl -fsSL "https://github.com/rtam-dev/rtam/releases/download/v${RTAM_VERSION}/rtam_linux_amd64" -o /usr/local/bin/rtam
+          echo "${RTAM_SHA256}  /usr/local/bin/rtam" | sha256sum -c -
+          chmod +x /usr/local/bin/rtam
+
+      - name: Resolve exact event-payload BASE_SHA
+        id: base
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event_name }}" = "merge_group" ]; then
+            BASE_SHA="${{ github.event.merge_group.base_sha }}"
+          else
+            BASE_SHA="${{ github.event.before }}"
+            if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              BASE_SHA="$(git merge-base HEAD origin/${{ github.event.repository.default_branch }})"
+            fi
+          fi
+          echo "sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Run RTAM authoritative verification
+        run: |
+          rtam verify --ci --base "${{ steps.base.outputs.sha }}" --root "${SERVICE_ROOT}" --json > rtam-evidence.json
+
+      - name: Upload commit-bound authoritative evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtam-evidence-${{ github.sha }}
+          path: rtam-evidence.json
+          retention-days: 90
+
+  tier3-async-compliance:
+    name: Tier 3 Async SBOM & Staging Checks
+    needs: rtam-verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate CycloneDX SBOM
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" \
+            ghcr.io/rtam-dev/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST \
+            osv-scanner --format cyclonedx-1-5 -r /workspace > sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyclonedx-sbom-${{ github.sha }}
+          path: sbom.cdx.json

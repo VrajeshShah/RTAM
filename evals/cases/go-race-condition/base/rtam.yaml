@@ -1,0 +1,10 @@
+schema_version: 1
+stack: go
+service:
+  type: worker
+  exposed_surfaces: ["none"]
+test_paths:
+  - "**/*_test.go"
+risk_triggers:
+  tier2_paths:
+    - "internal/payments/**"

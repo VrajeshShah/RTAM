@@ -1,0 +1,272 @@
+package gates
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/state"
+)
+
+var defaultSuppressionPatterns = []string{
+	`nosemgrep`,
+	`gitleaks:allow`,
+	`//nolint`,
+	`//gosec`,
+	`#nosec`,
+	`t\.Skip`,
+	`noqa`,
+	`#\s*type:\s*ignore`,
+	`#\s*pyright:\s*ignore`,
+	`@pytest\.mark\.skip`,
+	`pytest\.skip\(`,
+	`unittest\.skip`,
+	`@pytest\.mark\.xfail`,
+	`pragma\s+warning\s+disable`,
+	`SuppressMessage`,
+	`#nullable\s+disable`,
+	`\[ExcludeFromCodeCoverage\]`,
+	`Skip\s*=`,
+	`@SuppressWarnings`,
+	`@Disabled`,
+	`@Ignore`,
+	`CHECKSTYLE:OFF`,
+	`NOPMD`,
+	`@SuppressFBWarnings`,
+}
+
+var harnessRootPatterns = []string{
+	".claude/**",
+	".agents/**",
+	".github/workflows/**",
+	".gitlab-ci.yml",
+}
+
+var harnessServicePatterns = []string{
+	"rtam.yaml",
+	"scripts/verify-*",
+	".golangci.yml",
+	".golangci.yaml",
+	"ruff.toml",
+	".editorconfig",
+	"Directory.Build.props",
+	"checkstyle.xml",
+	"pmd.xml",
+}
+
+// AntiCheatViolation represents a structured anti-cheat failure.
+type AntiCheatViolation struct {
+	Code    string
+	Details []string
+}
+
+func (v *AntiCheatViolation) Error() string {
+	return fmt.Sprintf("%s: %s", v.Code, strings.Join(v.Details, "; "))
+}
+
+// CheckPolicyTamper verifies policy files were not altered unless --allow-policy-change is set.
+func CheckPolicyTamper(
+	ctx context.Context,
+	git *state.GitClient,
+	serviceRelDir string,
+	baselineDigest string,
+	entries []state.ChangedEntry,
+	allowPolicyChange bool,
+) error {
+	if allowPolicyChange {
+		return nil
+	}
+	var tampered []string
+	for _, e := range entries {
+		paths := []string{e.Path}
+		if e.OldPath != "" {
+			paths = append(paths, e.OldPath)
+		}
+		for _, p := range paths {
+			if config.MatchesAny(harnessRootPatterns, p) {
+				tampered = append(tampered, p)
+				continue
+			}
+			if stripped, ok := config.StripServiceRelDir(p, serviceRelDir); ok {
+				if config.MatchesAny(harnessServicePatterns, stripped) {
+					tampered = append(tampered, p)
+				}
+			}
+		}
+	}
+	if len(tampered) > 0 {
+		return &AntiCheatViolation{Code: "POLICY_TAMPER_DETECTED", Details: tampered}
+	}
+	if baselineDigest != "" {
+		curDigest, err := state.ComputePolicyManifestDigest(ctx, git, serviceRelDir)
+		if err != nil {
+			return err
+		}
+		if curDigest != baselineDigest {
+			return &AntiCheatViolation{
+				Code:    "POLICY_TAMPER_DETECTED",
+				Details: []string{"protected policy manifest digest changed relative to Stage 0 baseline"},
+			}
+		}
+	}
+	return nil
+}
+
+// CheckSuppressionTokens scans added non-documentation lines for polyglot suppression tokens.
+func CheckSuppressionTokens(
+	ctx context.Context,
+	git *state.GitClient,
+	baseSHA string,
+	entries []state.ChangedEntry,
+	extraPatterns []string,
+) error {
+	patterns := append([]string(nil), defaultSuppressionPatterns...)
+	patterns = append(patterns, extraPatterns...)
+	compiled := make([]*regexp.Regexp, 0, len(patterns))
+	for _, p := range patterns {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return fmt.Errorf("compile suppression regex %q: %w", p, err)
+		}
+		compiled = append(compiled, re)
+	}
+
+	var hits []string
+	for _, e := range entries {
+		if e.Status == "D" || isDocumentationPath(e.Path) {
+			continue
+		}
+		var addedLines []string
+		if e.Status == "U" {
+			raw, err := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path)))
+			if err != nil {
+				continue
+			}
+			addedLines = strings.Split(string(raw), "\n")
+		} else {
+			diff, err := git.DiffUnifiedZero(ctx, baseSHA, e.Path)
+			if err != nil {
+				return err
+			}
+			for _, line := range strings.Split(diff, "\n") {
+				if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+					addedLines = append(addedLines, line[1:])
+				}
+			}
+		}
+		for idx, line := range addedLines {
+			for _, re := range compiled {
+				if re.MatchString(line) {
+					hits = append(hits, fmt.Sprintf("%s (added line %d): matched %q", e.Path, idx+1, re.String()))
+				}
+			}
+		}
+	}
+
+	if len(hits) > 0 {
+		return &AntiCheatViolation{Code: "SUPPRESSION_TOKEN_DETECTED", Details: hits}
+	}
+	return nil
+}
+
+// ParseUnitTestCount parses Go JSON, JUnit XML, or TRX structured test reports.
+func ParseUnitTestCount(format string, data []byte) (int, error) {
+	switch format {
+	case "go-json":
+		return parseGoTestJSONCount(data)
+	case "junit":
+		return parseJUnitCount(data)
+	case "trx":
+		return parseTRXCount(data)
+	default:
+		return 0, fmt.Errorf("unsupported unit_report_format %q", format)
+	}
+}
+
+func parseGoTestJSONCount(data []byte) (int, error) {
+	seen := map[string]bool{}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		var ev struct {
+			Package string `json:"Package"`
+			Test    string `json:"Test"`
+			Action  string `json:"Action"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			continue
+		}
+		if ev.Test != "" && (ev.Action == "pass" || ev.Action == "fail") {
+			seen[ev.Package+"::"+ev.Test] = true
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return 0, err
+	}
+	return len(seen), nil
+}
+
+func parseJUnitCount(data []byte) (int, error) {
+	type testSuite struct {
+		Tests int `xml:"tests,attr"`
+	}
+	type testSuites struct {
+		Tests  int         `xml:"tests,attr"`
+		Suites []testSuite `xml:"testsuite"`
+	}
+	var root testSuites
+	if err := xml.Unmarshal(data, &root); err == nil {
+		if len(root.Suites) > 0 {
+			total := 0
+			for _, s := range root.Suites {
+				total += s.Tests
+			}
+			if total > 0 {
+				return total, nil
+			}
+		}
+		if root.Tests > 0 {
+			return root.Tests, nil
+		}
+	}
+	var single testSuite
+	if err := xml.Unmarshal(data, &single); err != nil {
+		return 0, fmt.Errorf("parse junit xml: %w", err)
+	}
+	return single.Tests, nil
+}
+
+func parseTRXCount(data []byte) (int, error) {
+	var trx struct {
+		ResultSummary struct {
+			Counters struct {
+				Total    int `xml:"total,attr"`
+				Executed int `xml:"executed,attr"`
+			} `xml:"Counters"`
+		} `xml:"ResultSummary"`
+	}
+	if err := xml.Unmarshal(data, &trx); err != nil {
+		return 0, fmt.Errorf("parse trx xml: %w", err)
+	}
+	if trx.ResultSummary.Counters.Executed > 0 {
+		return trx.ResultSummary.Counters.Executed, nil
+	}
+	return trx.ResultSummary.Counters.Total, nil
+}
+
+func isDocumentationPath(p string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	switch ext {
+	case ".md", ".txt", ".rst", ".adoc":
+		return true
+	}
+	slash := filepath.ToSlash(p)
+	return strings.HasPrefix(slash, "docs/") || strings.Contains(slash, "/docs/")
+}

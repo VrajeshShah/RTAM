@@ -1,0 +1,417 @@
+package engine
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/gates"
+	gateRuntime "github.com/rtam-dev/rtam/internal/gates/runtime"
+	"github.com/rtam-dev/rtam/internal/state"
+)
+
+// DoctorCheck represents one pre-flight diagnostic item.
+type DoctorCheck struct {
+	Name          string `json:"name"`
+	Status        string `json:"status"` // OK | WARN | FALLBACK | FAIL
+	TrustBoundary string `json:"trust_boundary"` // HOST | CONTAINER
+	Detail        string `json:"detail"`
+}
+
+// DoctorReport aggregates pre-flight diagnostics for rtam doctor.
+type DoctorReport struct {
+	OK     bool          `json:"ok"`
+	Checks []DoctorCheck `json:"checks"`
+}
+
+var scannerTools = []string{
+	"opengrep", "gitleaks", "osv-scanner", "oasdiff", "buf",
+	"conftest", "jscpd", "lizard", "schemathesis", "zap-baseline.py", "nuclei",
+}
+
+// RunDoctor executes pre-flight diagnostics across Git, container runtime, pinned image, scanners, stale resources, and SDKs.
+func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
+	rep := &DoctorReport{OK: true}
+
+	// 1. Git check.
+	if out, err := exec.CommandContext(ctx, "git", "--version").Output(); err != nil {
+		rep.Checks = append(rep.Checks, DoctorCheck{Name: "git", Status: "FAIL", TrustBoundary: "HOST", Detail: "git not found"})
+		rep.OK = false
+	} else {
+		rep.Checks = append(rep.Checks, DoctorCheck{Name: "git", Status: "OK", TrustBoundary: "HOST", Detail: strings.TrimSpace(string(out))})
+	}
+
+	// 2. Container runtime & stale rtam-run-id resources.
+	env, cerr := gateRuntime.DetectContainerEnv(ctx)
+	gateImage := ""
+	stack := ""
+	if cfg != nil {
+		gateImage = cfg.GateImage
+		stack = cfg.Stack
+	}
+	if cerr != nil {
+		rep.Checks = append(rep.Checks, DoctorCheck{Name: "container_runtime", Status: "WARN", TrustBoundary: "CONTAINER", Detail: cerr.Error()})
+	} else {
+		status := "OK"
+		if env.Binary == "docker" {
+			status = "FALLBACK"
+		}
+		rep.Checks = append(rep.Checks, DoctorCheck{
+			Name:          "container_runtime",
+			Status:        status,
+			TrustBoundary: "CONTAINER",
+			Detail:        fmt.Sprintf("binary=%s rootless=%v selinux=%q", env.Binary, env.Rootless, env.SELinuxSuffix),
+		})
+		stale := countStaleResources(ctx, env)
+		if stale > 0 {
+			rep.Checks = append(rep.Checks, DoctorCheck{
+				Name:          "stale_containers",
+				Status:        "WARN",
+				TrustBoundary: "CONTAINER",
+				Detail:        fmt.Sprintf("%d stale rtam-run-id resource(s) found (run `rtam clean`)", stale),
+			})
+		} else {
+			rep.Checks = append(rep.Checks, DoctorCheck{Name: "stale_containers", Status: "OK", TrustBoundary: "CONTAINER", Detail: "0 stale resources"})
+		}
+	}
+
+	// 3. Pinned gate_image digest check.
+	if gateImage != "" {
+		if strings.Contains(gateImage, "@sha256:") && !strings.Contains(gateImage, "REPLACE_WITH_PINNED_DIGEST") {
+			rep.Checks = append(rep.Checks, DoctorCheck{Name: "gate_image", Status: "OK", TrustBoundary: "CONTAINER", Detail: gateImage})
+		} else {
+			rep.Checks = append(rep.Checks, DoctorCheck{
+				Name:          "gate_image",
+				Status:        "WARN",
+				TrustBoundary: "CONTAINER",
+				Detail:        fmt.Sprintf("gate_image %q lacks pinned @sha256: digest (required in --ci mode)", gateImage),
+			})
+		}
+	}
+
+	// 4. Per-tool resolution mode (Tier A vs Tier B vs FAIL).
+	for _, tool := range scannerTools {
+		res, err := gates.ResolveTool(ctx, gates.ToolSpec{Name: tool}, gateImage, false)
+		if err != nil {
+			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "FAIL", TrustBoundary: "CONTAINER", Detail: err.Error()})
+			rep.OK = false
+			continue
+		}
+		if res.Mode == gates.ModeContainer {
+			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "FALLBACK", TrustBoundary: "CONTAINER", Detail: "container fallback via " + res.ContainerRuntime})
+		} else {
+			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "HOST", TrustBoundary: "HOST", Detail: res.BinaryPath})
+			rep.Checks[len(rep.Checks)-1].Status = "OK"
+		}
+	}
+
+	// 5. Host language SDK compatibility check.
+	rep.Checks = append(rep.Checks, checkStackSDK(ctx, stack)...)
+	return rep
+}
+
+func checkStackSDK(ctx context.Context, stack string) []DoctorCheck {
+	var checks []DoctorCheck
+	addCmd := func(name, bin string, args ...string) {
+		if _, err := exec.LookPath(bin); err != nil {
+			checks = append(checks, DoctorCheck{Name: "sdk:" + name, Status: "WARN", TrustBoundary: "HOST", Detail: bin + " not in PATH"})
+			return
+		}
+		out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
+		if err != nil {
+			checks = append(checks, DoctorCheck{Name: "sdk:" + name, Status: "WARN", TrustBoundary: "HOST", Detail: strings.TrimSpace(string(out))})
+			return
+		}
+		firstLine := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
+		checks = append(checks, DoctorCheck{Name: "sdk:" + name, Status: "OK", TrustBoundary: "HOST", Detail: firstLine})
+	}
+
+	switch stack {
+	case "go":
+		addCmd("go", "go", "version")
+	case "python":
+		addCmd("python", "python3", "--version")
+	case "dotnet":
+		addCmd("dotnet", "dotnet", "--version")
+	case "java":
+		addCmd("java", "java", "-version")
+	default:
+		addCmd("go", "go", "version")
+	}
+	return checks
+}
+
+func countStaleResources(ctx context.Context, env *gateRuntime.ContainerEnv) int {
+	total := 0
+	for _, kind := range []string{"ps", "network", "volume"} {
+		args := []string{kind, "-q", "--filter", "label=rtam-run-id"}
+		if kind == "ps" {
+			args = []string{"ps", "-aq", "--filter", "label=rtam-run-id"}
+		}
+		cmd := exec.CommandContext(ctx, env.Binary, args...)
+		cmd.Env = env.SubprocessEnv()
+		if out, err := cmd.Output(); err == nil {
+			total += len(strings.Fields(string(out)))
+		}
+	}
+	return total
+}
+
+// BootstrapTool describes one pinned downloadable native tool for `rtam bootstrap`.
+type BootstrapTool struct {
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	SHA256     string `json:"sha256"`
+	BinaryName string `json:"binary_name,omitempty"`
+}
+
+// InstallVerifiedTool downloads (or copies from file://) a binary or archive into ~/.rtam/cache/tools/<name> after SHA-256 verification.
+func InstallVerifiedTool(ctx context.Context, tool BootstrapTool) (string, error) {
+	rtamHome, err := state.RTAMHome()
+	if err != nil {
+		return "", err
+	}
+	toolsDir := filepath.Join(rtamHome, "cache", "tools")
+	if err := os.MkdirAll(toolsDir, state.DirPerm); err != nil {
+		return "", err
+	}
+
+	var data []byte
+	if strings.HasPrefix(tool.URL, "file://") {
+		data, err = os.ReadFile(strings.TrimPrefix(tool.URL, "file://"))
+		if err != nil {
+			return "", err
+		}
+	} else {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, tool.URL, nil)
+		if err != nil {
+			return "", err
+		}
+		client := &http.Client{Timeout: 60 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return "", fmt.Errorf("download %s returned HTTP %d", tool.Name, resp.StatusCode)
+		}
+		data, err = io.ReadAll(resp.Body)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	sum := sha256.Sum256(data)
+	got := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(got, tool.SHA256) {
+		return "", fmt.Errorf("BOOTSTRAP_SHA256_MISMATCH (%s): got %s, want %s", tool.Name, got, tool.SHA256)
+	}
+
+	binName := tool.BinaryName
+	if binName == "" {
+		binName = tool.Name
+	}
+	extracted, err := extractToolBinaryIfArchive(tool.URL, binName, data)
+	if err != nil {
+		return "", err
+	}
+
+	dest := filepath.Join(toolsDir, tool.Name)
+	if err := os.WriteFile(dest, extracted, 0o755); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+func extractToolBinaryIfArchive(srcURL, binName string, data []byte) ([]byte, error) {
+	lowerURL := strings.ToLower(srcURL)
+	if strings.HasSuffix(lowerURL, ".tar.gz") || strings.HasSuffix(lowerURL, ".tgz") || (len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b) {
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("open gzip archive: %w", err)
+		}
+		defer gz.Close()
+		tr := tar.NewReader(gz)
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read tar archive: %w", err)
+			}
+			if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == binName {
+				return io.ReadAll(tr)
+			}
+		}
+		return nil, fmt.Errorf("binary %q not found inside tar.gz archive", binName)
+	}
+	if strings.HasSuffix(lowerURL, ".zip") || (len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03 && data[3] == 0x04) {
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return nil, fmt.Errorf("open zip archive: %w", err)
+		}
+		for _, f := range zr.File {
+			if !f.FileInfo().IsDir() && filepath.Base(f.Name) == binName {
+				rc, err := f.Open()
+				if err != nil {
+					return nil, err
+				}
+				defer rc.Close()
+				return io.ReadAll(rc)
+			}
+		}
+		return nil, fmt.Errorf("binary %q not found inside zip archive", binName)
+	}
+	return data, nil
+}
+
+// DefaultBootstrapManifest returns platform-aware pinned tool entries (overridable by org mirror).
+func DefaultBootstrapManifest() []BootstrapTool {
+	osName := runtime.GOOS
+	arch := runtime.GOARCH
+	return []BootstrapTool{
+		{
+			Name:   "gitleaks",
+			URL:    fmt.Sprintf("https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_%s_%s.tar.gz", osName, arch),
+			SHA256: "", // Verified against pinned manifest when mirror/checksums provided
+		},
+	}
+}
+
+// CaptureRuleResult summarizes generated rule and eval fixture paths.
+type CaptureRuleResult struct {
+	OK           bool   `json:"ok"`
+	PlatformRoot string `json:"platform_root"`
+	RulePath     string `json:"rule_path"`
+	TestPath     string `json:"test_path,omitempty"`
+	EvalCaseDir  string `json:"eval_case_dir"`
+}
+
+// FindPlatformRoot locates the RTAM platform repository by walking up from startDir.
+func FindPlatformRoot(startDir string) (string, error) {
+	cur, err := filepath.Abs(startDir)
+	if err != nil {
+		return "", err
+	}
+	for {
+		m1 := filepath.Join(cur, "policies", "incident-rules")
+		m2 := filepath.Join(cur, "containers", "gate-runner", "rules", "opengrep")
+		if isDir(m1) && isDir(m2) {
+			return cur, nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return "", errors.New("NOT_PLATFORM_REPO: Run inside the rtam platform repository or pass --platform-root <path-to-rtam-repo>")
+}
+
+// CaptureRule scaffolds a permanent deterministic rule and matching eval regression fixture inside the RTAM platform repo.
+func CaptureRule(platformRoot, slug, ruleType, incidentID string) (*CaptureRuleResult, error) {
+	root, err := FindPlatformRoot(platformRoot)
+	if err != nil {
+		return nil, err
+	}
+	cleanSlug := sanitizeSlug(slug)
+	if ruleType != "opengrep" && ruleType != "rego" {
+		return nil, fmt.Errorf("invalid --type %q (want opengrep or rego)", ruleType)
+	}
+
+	res := &CaptureRuleResult{
+		OK:           true,
+		PlatformRoot: root,
+	}
+
+	if ruleType == "opengrep" {
+		rulePath := filepath.Join(root, "containers", "gate-runner", "rules", "opengrep", cleanSlug+".yaml")
+		body := fmt.Sprintf(`rules:
+  - id: rtam-incident-%s
+    languages: [generic]
+    severity: ERROR
+    message: "Captured rule for %s (incident %s)"
+    pattern-regex: "REPLACE_WITH_DEFECT_REGEX"
+`, cleanSlug, cleanSlug, incidentID)
+		if err := os.WriteFile(rulePath, []byte(body), 0o644); err != nil {
+			return nil, err
+		}
+		res.RulePath = rulePath
+	} else {
+		rulePath := filepath.Join(root, "policies", "incident-rules", cleanSlug+".rego")
+		testPath := filepath.Join(root, "policies", "incident-rules", cleanSlug+"_test.rego")
+		ruleBody := fmt.Sprintf(`package main
+
+import rego.v1
+
+# Incident %s rule: %s
+deny contains msg if {
+	input.violation == true
+	msg := "%s policy violation"
+}
+`, incidentID, cleanSlug, cleanSlug)
+		testBody := fmt.Sprintf(`package main
+
+import rego.v1
+
+test_%s_denies_violation if {
+	msgs := deny with input as {"violation": true}
+	count(msgs) == 1
+}
+`, strings.ReplaceAll(cleanSlug, "-", "_"))
+		if err := os.WriteFile(rulePath, []byte(ruleBody), 0o644); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(testPath, []byte(testBody), 0o644); err != nil {
+			return nil, err
+		}
+		res.RulePath = rulePath
+		res.TestPath = testPath
+	}
+
+	evalDir := filepath.Join(root, "evals", "cases", "incident-"+cleanSlug)
+	repoDir := filepath.Join(evalDir, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		return nil, err
+	}
+	caseYAML := fmt.Sprintf(`name: incident-%s
+stack: go
+kind: positive_defect
+expected_tier: 1
+expected_outcome: FAIL
+expected_reason: SUPPRESSION_TOKEN_DETECTED
+incident_id: %q
+`, cleanSlug, incidentID)
+	if err := os.WriteFile(filepath.Join(evalDir, "case.yaml"), []byte(caseYAML), 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Regression fixture for "+cleanSlug+"\n"), 0o644); err != nil {
+		return nil, err
+	}
+	res.EvalCaseDir = evalDir
+	return res, nil
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+var _ = bytes.Compare

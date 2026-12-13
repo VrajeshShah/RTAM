@@ -1,0 +1,51 @@
+---
+name: rtam
+description: Deterministic AI SDLC governance workflow using the read-only rtam CLI and modular verification steps.
+---
+
+# RTAM Feature Governance Workflow
+
+You are orchestrating a deterministic software engineering pipeline using the read-only `rtam` CLI.
+Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add suppression tokens (`nosemgrep`, `nolint`, `noqa`, `.skip`). Never run `git commit` until `rtam check-audit` passes.
+
+## Stage Workflow
+
+1. **Stage 0 — Baseline (`rtam start`):**
+   Run `rtam start --slug <kebab-slug> --keywords "<comma-keywords>" --json`.
+   Save `run_id` and `run_dir` (`~/.rtam/runs/<repo_id>/<run_id>`).
+
+2. **Stage 1 — Architect (`steps/01-architect.md`):**
+   Spawn a **read-only** subagent with `steps/01-architect.md` to inspect the codebase and write `<run_dir>/impact-map.json`.
+   Run `rtam check-architect --run-id <id> --json`.
+
+3. **Stage 1.5 — Clarification (ASD-STE100):**
+   If `status == "NEEDS_CLARIFICATION"`, ask **one question at a time** (`Question X/Y`), using active voice, $\le 20$ words per sentence, 2–3 short options, max 8 lines.
+   Write `<run_dir>/answers.json` and run `rtam save-answers --run-id <id> --file <run_dir>/answers.json --json`.
+
+4. **Stage 2 — Implementation (`steps/02-developer.md`):**
+   Delegate implementation + unit/property/concurrent tests to a subagent using `steps/02-developer.md` and `impact-map.json`.
+
+5. **Stage 3 — Fast Gate (`rtam verify-fast`):**
+   Run `rtam verify-fast --run-id <id> --json`.
+   * If `NEEDS_DEPENDENCY_APPROVAL`: ask the developer to run `rtam approve-deps --run-id <id>` in their terminal, then re-run `rtam verify-fast`.
+   * If `FAIL`: pass `distilled_errors` to `steps/02-developer.md` (max 3 attempts).
+   * If `ESCALATED`: stop and report `run_dir/ledger.md` to the user.
+
+6. **Stage 3.5 — QA Integration (`steps/03-qa.md`):**
+   If `next_step == "steps/03-qa.md"`, spawn a subagent with `steps/03-qa.md` scoped strictly to `test_paths`.
+
+7. **Stage 3.8 — Full Gate (`rtam verify-full`):**
+   Run `rtam verify-full --run-id <id> --json`.
+   If `FAIL`, follow `next_step` (`steps/03-qa.md` or `steps/02-developer.md` followed by `rtam verify-fast`).
+
+8. **Stage 4 — Parallel Blind Audits (`steps/04-spec-audit.md`, `steps/05-security-audit.md`):**
+   Spawn fresh-context **read-only** subagents in parallel (skip `05-security-audit.md` on Tier 0) to write `<run_dir>/spec-verdict.json` and `<run_dir>/security-verdict.json`.
+   Run `rtam check-audit --run-id <id> --json`.
+
+9. **Stage 5 — Convergence Loop:**
+   On `BLOCKER`s, `REGRESSION_ROLLED_BACK`, or `STAGE5_GATE_EXHAUSTED`, pass `<run_dir>/ledger.md` (and any `<run_dir>/snapshots/round-<N>/` reference path) to `steps/02-developer.md`, then re-run Stages 3 → (conditional 3.5) → 3.8 → 4. Halt cleanly if `ESCALATED`.
+
+10. **Stage 6 — Commit & Verify (`rtam verify-commit`):**
+    Stage and commit **only** `verified_files` from `check-audit`:
+    `git add -- <verified_files> && git commit -m "<conventional-commit>"`
+    Then run `rtam verify-commit --run-id <id> --json` and report `evidence_file` and logged `nits`.

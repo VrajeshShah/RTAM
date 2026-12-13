@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rtam.dev/schemas/verdict.schema.json",
+  "title": "RTAM Stage 4 Audit Verdict",
+  "type": "object",
+  "required": ["schema_version", "auditor", "status", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "auditor": { "type": "string", "enum": ["spec-auditor", "security-redteamer"] },
+    "status": { "type": "string", "enum": ["APPROVED", "CHANGES_REQUESTED"] },
+    "attestation_note": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "category",
+          "file",
+          "line",
+          "invariant_or_exploit",
+          "caller_mitigation_proof"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": { "type": "string" },
+          "severity": { "type": "string", "enum": ["BLOCKER", "NIT"] },
+          "category": {
+            "type": "string",
+            "enum": [
+              "Security / Data Integrity",
+              "Backward Compatibility",
+              "Spec / Contract",
+              "Performance / Resources",
+              "Style"
+            ]
+          },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "symbol": { "type": "string" },
+          "invariant_or_exploit": { "type": "string", "minLength": 1 },
+          "caller_mitigation_proof": { "type": "string", "minLength": 1 },
+          "suggested_fix": { "type": "string" },
+          "touches_contract_or_error_path": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

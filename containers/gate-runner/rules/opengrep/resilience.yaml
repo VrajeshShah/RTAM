@@ -1,0 +1,62 @@
+# RTAM-authored default OpenGrep resilience & security rules
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 RTAM Contributors
+rules:
+  - id: rtam-go-http-default-client-no-timeout
+    languages: [go]
+    severity: ERROR
+    message: "Do not use http.DefaultClient or http.Get/Post without an explicit Timeout or context deadline."
+    pattern-either:
+      - pattern: http.Get(...)
+      - pattern: http.Post(...)
+      - pattern: http.DefaultClient.Do(...)
+
+  - id: rtam-go-swallowed-error
+    languages: [go]
+    severity: ERROR
+    message: "Do not silently discard returned errors with `_`."
+    pattern: $X, _ := $CALL(...)
+
+  - id: rtam-python-requests-no-timeout
+    languages: [python]
+    severity: ERROR
+    message: "Outbound requests call must specify an explicit timeout."
+    patterns:
+      - pattern-either:
+          - pattern: requests.get($URL, ...)
+          - pattern: requests.post($URL, ...)
+      - pattern-not: requests.$METHOD($URL, ..., timeout=$T, ...)
+
+  - id: rtam-python-bare-except-pass
+    languages: [python]
+    severity: ERROR
+    message: "Do not swallow exceptions with bare except/pass."
+    pattern: |
+      try:
+          ...
+      except ...:
+          pass
+
+  - id: rtam-csharp-sync-over-async
+    languages: [csharp]
+    severity: ERROR
+    message: "Avoid sync-over-async blocking with .Result or .Wait(); await the Task asynchronously."
+    pattern-either:
+      - pattern: $TASK.Result
+      - pattern: $TASK.Wait(...)
+
+  - id: rtam-java-empty-catch-block
+    languages: [java]
+    severity: ERROR
+    message: "Do not silently swallow exceptions in an empty catch block."
+    pattern: |
+      try {
+          ...
+      } catch ($EX $E) {
+      }
+
+  - id: rtam-sql-unbounded-select
+    languages: [generic]
+    severity: WARNING
+    message: "Unbounded SELECT * without LIMIT/TOP/FETCH may cause memory exhaustion."
+    pattern-regex: "(?i)SELECT\\s+\\*\\s+FROM\\s+[A-Za-z0-9_.]+\\s*(?:;|$)"

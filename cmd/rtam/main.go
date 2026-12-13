@@ -1,0 +1,1109 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/rtam-dev/rtam/internal/classifier"
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/engine"
+	"github.com/rtam-dev/rtam/internal/eval"
+	"github.com/rtam-dev/rtam/internal/gates"
+	"github.com/rtam-dev/rtam/internal/state"
+	"github.com/rtam-dev/rtam/templates"
+)
+
+var version = engine.RTAMVersion
+
+type multiStringFlag []string
+
+func (m *multiStringFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiStringFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	ctx := context.Background()
+	sub := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch sub {
+	case "init":
+		err = cmdInit(args)
+	case "setup":
+		err = cmdSetup(ctx, args)
+	case "uninstall":
+		err = cmdUninstall(ctx, args)
+	case "doctor":
+		err = cmdDoctor(ctx, args)
+	case "bootstrap":
+		err = cmdBootstrap(ctx, args)
+	case "start":
+		err = cmdStart(ctx, args)
+	case "check-architect":
+		err = cmdCheckArchitect(ctx, args)
+	case "save-answers":
+		err = cmdSaveAnswers(ctx, args)
+	case "approve-deps":
+		err = cmdApproveDeps(ctx, args)
+	case "verify-fast":
+		err = cmdVerifyFast(ctx, args)
+	case "verify-full":
+		err = cmdVerifyFull(ctx, args)
+	case "check-audit":
+		err = cmdCheckAudit(ctx, args)
+	case "verify-commit":
+		err = cmdVerifyCommit(ctx, args)
+	case "evidence":
+		err = cmdEvidence(ctx, args)
+	case "verify":
+		err = cmdVerify(ctx, args)
+	case "clean":
+		err = cmdClean(ctx, args)
+	case "capture-rule":
+		err = cmdCaptureRule(args)
+	case "eval":
+		err = cmdEval(ctx, args)
+	case "version", "--version":
+		fmt.Printf("rtam %s\n", version)
+		return
+	case "help", "-h", "--help":
+		printUsage()
+		return
+	default:
+		err = fmt.Errorf("unknown subcommand %q", sub)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "rtam %s error: %v\n", sub, err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Fprintln(os.Stderr, `rtam — Deterministic Governance for AI-Generated Software
+
+Usage:
+  rtam setup [--stack go|python|dotnet|java|all] [--mode container|host] [--skill-target claude|antigravity|copilot|codex|all] [--yes] [--json]
+  rtam init [--team] [--root <dir>] [--with-skill] [--scope user|repo] [--target claude|antigravity|copilot|codex|all]
+  rtam uninstall [--yes] [--remove-image] [--remove-binary] [--json]
+  rtam doctor [--root <dir>] [--json]
+  rtam bootstrap [--json]
+  rtam start --slug <name> [--tier 0|1|2] [--keywords "<csv>"] [--allow-path <glob>...] [--allow-policy-change] [--allow-dirty-baseline] [--baseline-tests <N>] [--root <dir>] [--json]
+  rtam check-architect --run-id <id> [--root <dir>] [--json]
+  rtam save-answers --run-id <id> --file <path> [--root <dir>] [--json]
+  rtam approve-deps --run-id <id> [--root <dir>]
+  rtam verify-fast --run-id <id> [--root <dir>] [--json]
+  rtam verify-full --run-id <id> [--tier 2] [--root <dir>] [--json]
+  rtam check-audit --run-id <id> [--root <dir>] [--json]
+  rtam verify-commit --run-id <id> [--commit <sha>] [--root <dir>] [--json]
+  rtam evidence export --run-id <id> --output <path> [--format json|md] [--root <dir>]
+  rtam verify [--fast|--full] [--ci] [--base <sha>] [--baseline-tests <N>] [--tier 0|1|2] [--allow-policy-change] [--root <dir>] [--json]
+  rtam clean [--run-id <id> | --all] [--root <dir>] [--json]
+  rtam capture-rule --id <name> --type <opengrep|rego> [--incident <ID>] [--platform-root <dir>] [--json]
+  rtam eval [--cases <dir>] [--json]`)
+}
+
+func cmdInit(args []string) error {
+	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
+	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
+	withSkill := fsFlags.Bool("with-skill", false, "also install universal SKILL.md and steps/ (default already installed once via `rtam setup`)")
+	scope := fsFlags.String("scope", "user", "skill install scope: user|repo")
+	target := fsFlags.String("target", "all", "claude|antigravity|copilot|codex|all")
+	root := fsFlags.String("root", ".", "target service directory")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+
+	absRoot, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	stack := detectStack(absRoot)
+
+	cfgPath := filepath.Join(absRoot, "rtam.yaml")
+	perm := os.FileMode(0o644)
+	if !*team {
+		personalPath, perr := config.PersonalConfigPath(absRoot)
+		if perr != nil {
+			return perr
+		}
+		if _, serr := os.Stat(cfgPath); serr == nil {
+			fmt.Fprintf(os.Stderr, "note: repository team config already exists at %s (repo rtam.yaml always takes priority over personal config)\n", cfgPath)
+		}
+		cfgPath = personalPath
+		perm = state.FilePerm
+	}
+
+	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Dir(cfgPath), state.DirPerm); err != nil {
+			return err
+		}
+		raw, err := templates.FS.ReadFile("rtam-" + stack + ".yaml")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(cfgPath, raw, perm); err != nil {
+			return err
+		}
+		if *team {
+			fmt.Fprintf(os.Stderr, "created team config %s (stack=%s)\n", cfgPath, stack)
+		} else {
+			fmt.Fprintf(os.Stderr, "created personal zero-footprint config %s (stack=%s; zero files added to repo)\n", cfgPath, stack)
+		}
+	}
+
+	if *withSkill {
+		dirs, err := engine.SkillTargetDirs(*scope, absRoot, *target)
+		if err != nil {
+			return err
+		}
+		for _, destDir := range dirs {
+			if err := engine.InstallEmbeddedSkill(destDir); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "installed universal skill (%s scope) to %s\n", *scope, destDir)
+		}
+	}
+	return nil
+}
+
+func cmdStart(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("start", flag.ContinueOnError)
+	slug := fsFlags.String("slug", "", "short kebab-case slug")
+	tier := fsFlags.Int("tier", -1, "minimum requested tier (0|1|2)")
+	keywords := fsFlags.String("keywords", "", "comma-separated keywords")
+	var allowPaths multiStringFlag
+	fsFlags.Var(&allowPaths, "allow-path", "extra allowed repo-relative glob")
+	allowPolicy := fsFlags.Bool("allow-policy-change", false, "allow policy file changes")
+	allowDirty := fsFlags.Bool("allow-dirty-baseline", false, "allow pre-existing dirty files inside allowed_paths")
+	baselineTests := fsFlags.Int("baseline-tests", 0, "baseline unit test count override")
+	root := fsFlags.String("root", "", "service directory containing rtam.yaml")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON output")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+
+	eng, err := loadEngine(ctx, *root, false)
+	if err != nil {
+		return err
+	}
+
+	var kwList []string
+	for _, k := range strings.Split(*keywords, ",") {
+		if t := strings.TrimSpace(k); t != "" {
+			kwList = append(kwList, t)
+		}
+	}
+
+	opts := engine.StartOptions{
+		Slug:               *slug,
+		HasRequestedTier:   *tier >= 0,
+		RequestedTier:      *tier,
+		Keywords:           kwList,
+		AllowPaths:         allowPaths,
+		AllowPolicyChange:  *allowPolicy,
+		AllowDirtyBaseline: *allowDirty,
+		BaselineUnitTests:  *baselineTests,
+	}
+	resp, err := eng.Start(ctx, opts)
+	if err != nil {
+		return err
+	}
+	return printResponse(resp, *jsonOut)
+}
+
+func cmdCheckArchitect(ctx context.Context, args []string) error {
+	runID, root, jsonOut, err := parseRunArgs("check-architect", args)
+	if err != nil {
+		return err
+	}
+	eng, err := loadEngine(ctx, root, false)
+	if err != nil {
+		return err
+	}
+	resp, err := eng.CheckArchitect(ctx, runID)
+	if err != nil {
+		return err
+	}
+	return printResponse(resp, jsonOut)
+}
+
+func cmdSaveAnswers(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("save-answers", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	file := fsFlags.String("file", "", "path to answers.json")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" || *file == "" {
+		return errors.New("--run-id and --file are required")
+	}
+	eng, err := loadEngine(ctx, *root, false)
+	if err != nil {
+		return err
+	}
+	resp, err := eng.SaveAnswers(ctx, *runID, *file)
+	if err != nil {
+		return err
+	}
+	return printResponse(resp, *jsonOut)
+}
+
+func cmdApproveDeps(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("approve-deps", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	root := fsFlags.String("root", "", "service root")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" {
+		return errors.New("--run-id is required")
+	}
+
+	eng, err := loadEngine(ctx, *root, false)
+	if err != nil {
+		return err
+	}
+	store, err := state.OpenRunStore(eng.Git.RepoRoot, *runID)
+	if err != nil {
+		return err
+	}
+	st, _, err := store.LoadOrRecover()
+	if err != nil {
+		return err
+	}
+	cur, err := state.BuildSourceManifest(ctx, eng.Git, st.ServiceRelDir, st.BaseSHA, st.AllowedPaths, st.ProtectedPaths, eng.Loaded.Config.Manifest.ExcludedBuildDirs)
+	if err != nil {
+		return err
+	}
+	digest, changed, err := gates.ComputeLockfileDigest(eng.Git.RepoRoot, st.ServiceRelDir, cur.Entries, eng.Loaded.Config.RiskTriggers.Lockfiles)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		fmt.Fprintln(os.Stderr, "No lockfile changes detected.")
+		return nil
+	}
+	prefix := digest
+	if len(prefix) > 8 {
+		prefix = prefix[:8]
+	}
+
+	// Enforce interactive TTY confirmation.
+	fi, err := os.Stdin.Stat()
+	if err != nil || (fi.Mode()&os.ModeCharDevice) == 0 {
+		return fmt.Errorf("NON_INTERACTIVE_TTY: `rtam approve-deps` requires an interactive terminal to confirm digest prefix %s", prefix)
+	}
+	fmt.Fprintf(os.Stderr, "Lockfile SHA-256 digest: %s\nType prefix %q to approve dependency changes: ", digest, prefix)
+	sc := bufio.NewScanner(os.Stdin)
+	if !sc.Scan() || strings.TrimSpace(sc.Text()) != prefix {
+		return errors.New("DEPENDENCY_APPROVAL_REJECTED: confirmation prefix did not match")
+	}
+	resp, err := eng.ApproveDeps(ctx, *runID, digest)
+	if err != nil {
+		return err
+	}
+	return printResponse(resp, false)
+}
+
+func cmdVerifyFast(ctx context.Context, args []string) error {
+	runID, root, jsonOut, err := parseRunArgs("verify-fast", args)
+	if err != nil {
+		return err
+	}
+	eng, err := loadEngine(ctx, root, false)
+	if err != nil {
+		return err
+	}
+	resp, err := eng.VerifyFast(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if err := printResponse(resp, jsonOut); err != nil {
+		return err
+	}
+	if !resp.OK {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func cmdVerifyFull(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("verify-full", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	tier := fsFlags.Int("tier", -1, "minimum tier floor")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" {
+		return errors.New("--run-id is required")
+	}
+	eng, err := loadEngine(ctx, *root, false)
+	if err != nil {
+		return err
+	}
+	var tierPtr *int
+	if *tier >= 0 {
+		tierPtr = tier
+	}
+	resp, err := eng.VerifyFull(ctx, *runID, tierPtr)
+	if err != nil {
+		return err
+	}
+	if err := printResponse(resp, *jsonOut); err != nil {
+		return err
+	}
+	if !resp.OK {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func cmdCheckAudit(ctx context.Context, args []string) error {
+	runID, root, jsonOut, err := parseRunArgs("check-audit", args)
+	if err != nil {
+		return err
+	}
+	eng, err := loadEngine(ctx, root, false)
+	if err != nil {
+		return err
+	}
+	resp, err := eng.CheckAudit(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if err := printResponse(resp, jsonOut); err != nil {
+		return err
+	}
+	if !resp.OK {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func cmdVerifyCommit(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("verify-commit", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	commitRef := fsFlags.String("commit", "HEAD", "commit SHA or ref")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" {
+		return errors.New("--run-id is required")
+	}
+	eng, err := loadEngine(ctx, *root, false)
+	if err != nil {
+		return err
+	}
+	resp, err := eng.VerifyCommit(ctx, *runID, *commitRef)
+	if err != nil {
+		return err
+	}
+	if err := printResponse(resp, *jsonOut); err != nil {
+		return err
+	}
+	if !resp.OK {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func cmdEvidence(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "export" {
+		return errors.New("usage: rtam evidence export --run-id <id> --output <path> [--format json|md]")
+	}
+	fsFlags := flag.NewFlagSet("evidence export", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	output := fsFlags.String("output", "", "output file path")
+	format := fsFlags.String("format", "json", "json|md")
+	root := fsFlags.String("root", "", "service root")
+	if err := fsFlags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *runID == "" || *output == "" {
+		return errors.New("--run-id and --output are required")
+	}
+	eng, err := loadEngine(ctx, *root, false)
+	if err != nil {
+		return err
+	}
+	store, err := state.OpenRunStore(eng.Git.RepoRoot, *runID)
+	if err != nil {
+		return err
+	}
+	srcName := "evidence.json"
+	if *format == "md" {
+		srcName = "pr-evidence.md"
+	}
+	data, err := store.ReadRunFile(srcName)
+	if err != nil {
+		return fmt.Errorf("read %s (run `rtam verify-commit` first): %w", srcName, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(*output), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(*output, data, 0o644)
+}
+
+func cmdVerify(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fastOnly := fsFlags.Bool("fast", false, "run fast gates only")
+	_ = fsFlags.Bool("full", false, "run full gates")
+	ciMode := fsFlags.Bool("ci", false, "authoritative CI mode")
+	baseFlag := fsFlags.String("base", "", "base commit SHA")
+	baselineTests := fsFlags.Int("baseline-tests", 0, "baseline unit test count")
+	tierFlag := fsFlags.Int("tier", -1, "minimum requested tier")
+	allowPolicy := fsFlags.Bool("allow-policy-change", false, "allow policy change with CODEOWNERS approval")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+
+	eng, err := loadEngine(ctx, *root, *ciMode)
+	if err != nil {
+		return err
+	}
+	baseSHA, err := resolveCIBaseSHA(ctx, eng.Git, *baseFlag)
+	if err != nil {
+		return err
+	}
+	headSHA, err := eng.Git.RevParse(ctx, "HEAD")
+	if err != nil {
+		return err
+	}
+
+	// In CI mode, enforce a repo-committed team rtam.yaml and load trusted policy from $BASE_SHA unless --allow-policy-change is set.
+	if *ciMode {
+		repoPrefix := filepath.Clean(eng.Git.RepoRoot) + string(filepath.Separator)
+		if !strings.HasPrefix(filepath.Clean(eng.Loaded.ConfigPath), repoPrefix) {
+			return errors.New("CI mode requires a repository-committed rtam.yaml (run `rtam init --team` and commit rtam.yaml)")
+		}
+	}
+	cfg := eng.Loaded.Config
+	if *ciMode && !*allowPolicy {
+		cfgRel := "rtam.yaml"
+		if eng.Loaded.ServiceRelDir != "." && eng.Loaded.ServiceRelDir != "" {
+			cfgRel = eng.Loaded.ServiceRelDir + "/rtam.yaml"
+		}
+		if baseCfgRaw, showErr := eng.Git.ShowFile(ctx, baseSHA, cfgRel); showErr == nil {
+			if parsed, perr := config.ParseAndValidate(baseCfgRaw); perr == nil {
+				cfg = *parsed
+			}
+		}
+	}
+
+	allowedGlobs := config.ResolveAllowedRepoGlobs(eng.Loaded.ServiceRelDir, cfg.AllowedPaths, nil)
+	net, err := state.BuildCommittedNetManifest(ctx, eng.Git, eng.Loaded.ServiceRelDir, baseSHA, headSHA, allowedGlobs, cfg.ProtectedPaths)
+	if err != nil {
+		return err
+	}
+	if err := gates.CheckPolicyTamper(ctx, eng.Git, eng.Loaded.ServiceRelDir, "", net.Entries, *allowPolicy); err != nil {
+		return err
+	}
+	if err := gates.CheckSuppressionTokens(ctx, eng.Git, baseSHA, net.Entries, cfg.AntiCheat.ExtraSuppressionPatterns); err != nil {
+		return err
+	}
+
+	bgInfo, err := engine.ParseBreakGlassTrailers(ctx, eng.Git.RepoRoot, baseSHA, headSHA)
+	if err != nil {
+		return err
+	}
+
+	detectedTier, err := classifier.ClassifyDiff(ctx, eng.Git, baseSHA, eng.Loaded.ServiceRelDir, net.Entries, &cfg)
+	if err != nil {
+		return err
+	}
+	reqTier := 0
+	if *tierFlag >= 0 {
+		reqTier = *tierFlag
+	}
+	effTier := classifier.EffectiveTier(detectedTier, 0, reqTier, 0)
+
+	gateResults := map[string]string{
+		"anti_cheat": "PASS",
+	}
+
+	tmpVerifyDir, err := os.MkdirTemp("", "rtam-verify-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpVerifyDir)
+	reportsDir := filepath.Join(tmpVerifyDir, "reports")
+	if err := os.MkdirAll(reportsDir, state.DirPerm); err != nil {
+		return err
+	}
+	if len(net.Entries) > 0 {
+		if err := gates.RunScopedGitleaks(ctx, eng.Git.RepoRoot, filepath.Join(tmpVerifyDir, "tmp-gitleaks"), cfg.GateImage, *ciMode, net.Entries); err != nil {
+			return err
+		}
+		gateResults["gitleaks"] = "PASS"
+	} else {
+		gateResults["gitleaks"] = "SKIPPED"
+	}
+
+	hooks := buildLiveGateHooks(eng.Git, eng.Loaded, baseSHA, net.Entries, *ciMode)
+	executedTests, err := hooks.RunFastStackGates(ctx, eng.Loaded.ServiceDir, reportsDir, &cfg)
+	if err != nil {
+		return err
+	}
+	gateResults["verify_fast"] = "PASS"
+
+	if *baselineTests > 0 {
+		if executedTests > 0 && executedTests < *baselineTests {
+			return fmt.Errorf("TEST_COUNT_FLOOR_VIOLATED: executed %d < baseline %d", executedTests, *baselineTests)
+		}
+		gateResults["test_count_floor"] = "PASS"
+	} else {
+		gateResults["test_count_floor"] = "UNVERIFIED"
+	}
+	if *fastOnly {
+		gateResults["verify_full"] = "SKIPPED"
+	} else {
+		fullRes, err := hooks.RunFullStackGates(ctx, eng.Loaded.ServiceDir, reportsDir, effTier, &cfg)
+		if err != nil {
+			return err
+		}
+		for k, v := range fullRes {
+			gateResults[k] = v
+		}
+		gateResults["verify_full"] = "PASS"
+	}
+
+	authority := "LOCAL_INFORMATIVE"
+	if *ciMode {
+		authority = "CI_AUTHORITATIVE"
+	}
+	st := &state.RunState{
+		RunID:         "verify-" + headSHA[:8],
+		BaseSHA:       baseSHA,
+		GreenManifest: net.CanonicalHash,
+		Tier:          effTier,
+		VerifiedFiles: net.VerifiedFiles,
+		GateResults:   gateResults,
+	}
+	evDoc, err := engine.BuildEvidence(st, authority, headSHA, version, cfg.GateImage, bgInfo.Active, bgInfo.IncidentID, bgInfo.Reason)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(evDoc, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Printf("VERIFIED (%s) | commit=%s | tier=%d | manifest=%s\n", authority, headSHA[:8], effTier, net.CanonicalHash[:12])
+	}
+	return nil
+}
+
+func cmdClean(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("clean", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "specific run ID to remove")
+	all := fsFlags.Bool("all", false, "remove all runs for this repository")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" && !*all {
+		return errors.New("pass --run-id <id> or --all")
+	}
+
+	startDir := *root
+	if startDir == "" {
+		startDir, _ = os.Getwd()
+	}
+	gitClient, err := state.NewGitClient(ctx, startDir)
+	if err != nil {
+		return err
+	}
+	rtamHome, err := state.RTAMHome()
+	if err != nil {
+		return err
+	}
+	repoRunsDir := filepath.Join(rtamHome, "runs", state.ComputeRepoID(gitClient.RepoRoot))
+
+	var removed []string
+	if *runID != "" {
+		store, err := state.OpenRunStore(gitClient.RepoRoot, *runID)
+		if err != nil {
+			return err
+		}
+		unlock, err := store.Lock(true)
+		if err != nil {
+			return fmt.Errorf("run %s is locked/active: %w", *runID, err)
+		}
+		unlock()
+		if err := os.RemoveAll(store.RunDir); err != nil {
+			return err
+		}
+		removed = append(removed, *runID)
+	} else {
+		entries, err := os.ReadDir(repoRunsDir)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			store, err := state.OpenRunStore(gitClient.RepoRoot, e.Name())
+			if err != nil {
+				continue
+			}
+			unlock, lerr := store.Lock(true)
+			if lerr != nil {
+				return fmt.Errorf("run %s is active: %w", e.Name(), lerr)
+			}
+			unlock()
+			if err := os.RemoveAll(store.RunDir); err != nil {
+				return err
+			}
+			removed = append(removed, e.Name())
+		}
+	}
+
+	if jsonOut != nil && *jsonOut {
+		b, _ := json.MarshalIndent(map[string]any{"ok": true, "removed": removed}, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Printf("cleaned %d run(s)\n", len(removed))
+	}
+	return nil
+}
+
+func cmdDoctor(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	var cfg *config.RepoConfig
+	if eng, err := loadEngine(ctx, *root, false); err == nil {
+		cfg = &eng.Loaded.Config
+	}
+	rep := engine.RunDoctor(ctx, cfg)
+	if *jsonOut {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		for _, c := range rep.Checks {
+			fmt.Printf("[%s] [%s] %s: %s\n", c.Status, c.TrustBoundary, c.Name, c.Detail)
+		}
+	}
+	if !rep.OK {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func cmdBootstrap(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	manifestFlag := fsFlags.String("manifest", "", "optional JSON manifest of {name, url, sha256}")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	var tools []engine.BootstrapTool
+	if *manifestFlag != "" {
+		raw, err := os.ReadFile(*manifestFlag)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &tools); err != nil {
+			return err
+		}
+	} else {
+		tools = engine.DefaultBootstrapManifest()
+	}
+	var installed []string
+	for _, tl := range tools {
+		if tl.SHA256 == "" {
+			return fmt.Errorf("bootstrap requires pinned SHA-256 checksums (pass --manifest <path> with sha256)")
+		}
+		p, err := engine.InstallVerifiedTool(ctx, tl)
+		if err != nil {
+			return err
+		}
+		installed = append(installed, p)
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(map[string]any{"ok": true, "installed": installed}, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		for _, p := range installed {
+			fmt.Printf("installed %s\n", p)
+		}
+	}
+	return nil
+}
+
+func cmdCaptureRule(args []string) error {
+	fsFlags := flag.NewFlagSet("capture-rule", flag.ContinueOnError)
+	id := fsFlags.String("id", "", "rule slug")
+	name := fsFlags.String("name", "", "alias for --id")
+	ruleType := fsFlags.String("type", "opengrep", "opengrep|rego")
+	incident := fsFlags.String("incident", "", "optional incident/PR ID")
+	platformRoot := fsFlags.String("platform-root", ".", "path inside rtam platform repository")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	slug := *id
+	if slug == "" {
+		slug = *name
+	}
+	if slug == "" {
+		return errors.New("--id (or --name) is required")
+	}
+	res, err := engine.CaptureRule(*platformRoot, slug, *ruleType, *incident)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Printf("captured rule: %s\neval fixture: %s\n", res.RulePath, res.EvalCaseDir)
+	}
+	return nil
+}
+
+func cmdSetup(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("setup", flag.ContinueOnError)
+	stackFlag := fsFlags.String("stack", "", "go|python|dotnet|java|all (or comma-separated)")
+	modeFlag := fsFlags.String("mode", "", "container|host")
+	skillTarget := fsFlags.String("skill-target", "all", "claude|antigravity|copilot|codex|all")
+	skipSkill := fsFlags.Bool("skip-skill", false, "skip installing universal user-level AI skill")
+	autoYes := fsFlags.Bool("yes", false, "execute install commands after showing plan without prompting")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON setup plan")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+
+	cwd, _ := os.Getwd()
+	detected := detectStack(cwd)
+	platformRoot, _ := engine.FindPlatformRoot(cwd)
+
+	stackInput := *stackFlag
+	modeInput := *modeFlag
+	if stackInput == "" && !*jsonOut {
+		stackInput = engine.PromptChoice(os.Stdin, os.Stderr,
+			"Which language stack(s) do you want to set up? (go, python, dotnet, java, all)", detected)
+	} else if stackInput == "" {
+		stackInput = detected
+	}
+	stacks, err := engine.ParseSetupStacks(stackInput)
+	if err != nil {
+		return err
+	}
+
+	if modeInput == "" && !*jsonOut {
+		modeInput = engine.PromptChoice(os.Stdin, os.Stderr,
+			"Scanner execution mode? (container = shared rtam-gates image, host = optional ~/.rtam/cache/tools fallback)", "container")
+	} else if modeInput == "" {
+		modeInput = "container"
+	}
+
+	var gateImage string
+	if eng, lerr := loadEngine(ctx, "", false); lerr == nil {
+		gateImage = eng.Loaded.Config.GateImage
+	}
+	plan := engine.BuildSetupPlan(ctx, stacks, modeInput, gateImage, platformRoot)
+
+	if *jsonOut {
+		b, _ := json.MarshalIndent(plan, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+
+	fmt.Printf("RTAM Setup Plan (stacks=%s, scanner_mode=%s)\n", strings.Join(plan.Stacks, ","), plan.ScannerMode)
+	fmt.Println("  Policies: Embedded MIT defaults (OpenGrep + OPA/Conftest) — no manual policy download required.")
+	fmt.Println("  AI Skill: Language-agnostic (installed once at user level across all repos).")
+	if plan.ScannerMode == "container" {
+		fmt.Printf("  Shared Scanners (Container): %s\n", plan.ContainerCmd)
+	} else {
+		fmt.Println("  Shared Scanners (Host fallback): Provide checksum manifest to `rtam bootstrap --manifest <path>` (installs into ~/.rtam/cache/tools/).")
+	}
+
+	if !*skipSkill {
+		installSkill := *autoYes
+		if !installSkill {
+			ans := engine.PromptChoice(os.Stdin, os.Stderr,
+				fmt.Sprintf("Install universal RTAM skill once at user level (%s)? (Y/n)", *skillTarget), "y")
+			installSkill = strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes")
+		}
+		if installSkill {
+			dirs, serr := engine.SkillTargetDirs("user", "", *skillTarget)
+			if serr != nil {
+				return serr
+			}
+			for _, d := range dirs {
+				if ierr := engine.InstallEmbeddedSkill(d); ierr != nil {
+					return ierr
+				}
+				fmt.Printf("  installed universal skill to %s\n", d)
+			}
+		}
+	}
+
+	var pendingCmds []string
+	if plan.ScannerMode == "container" && plan.ContainerRuntime != "" && plan.ContainerCmd != "" {
+		pendingCmds = append(pendingCmds, plan.ContainerCmd)
+	}
+	fmt.Println("\nPer-Stack Prerequisites:")
+	for _, p := range plan.Prerequisites {
+		status := "MISSING"
+		if p.Installed {
+			status = "OK"
+		}
+		fmt.Printf("  [%s] (%s) %s\n", status, p.Stack, p.Name)
+		if !p.Installed {
+			if p.InstallCmd != "" {
+				fmt.Printf("      install: %s\n", p.InstallCmd)
+				pendingCmds = append(pendingCmds, p.InstallCmd)
+			}
+			if p.Notes != "" {
+				fmt.Printf("      note:    %s\n", p.Notes)
+			}
+		}
+	}
+
+	if len(pendingCmds) > 0 {
+		runNow := *autoYes
+		if !runNow {
+			ans := engine.PromptChoice(os.Stdin, os.Stderr, "\nRun missing setup/install commands now? (y/N)", "n")
+			runNow = strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes")
+		}
+		if runNow {
+			for _, cmdStr := range pendingCmds {
+				fmt.Printf("==> %s\n", cmdStr)
+				c := exec.CommandContext(ctx, "sh", "-c", cmdStr)
+				c.Stdout = os.Stdout
+				c.Stderr = os.Stderr
+				c.Stdin = os.Stdin
+				if rerr := c.Run(); rerr != nil {
+					return fmt.Errorf("setup step failed (%s): %w", cmdStr, rerr)
+				}
+			}
+		} else {
+			fmt.Println("\nSkipped tool execution. Re-run `rtam setup --yes` or run the commands above manually, then run `rtam doctor`.")
+		}
+	}
+
+	fmt.Println("\nNext: run `rtam doctor`, then `rtam init` inside any service repo (personal zero-footprint, no repo files) or `rtam init --team` to commit rtam.yaml for CI.")
+	return nil
+}
+
+func cmdUninstall(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	autoYes := fsFlags.Bool("yes", false, "skip confirmation prompt")
+	removeImage := fsFlags.Bool("remove-image", false, "also remove local rtam-gates:local container image")
+	removeBinary := fsFlags.Bool("remove-binary", false, "also remove the rtam executable itself if writable")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+
+	if !*autoYes && !*jsonOut {
+		ans := engine.PromptChoice(os.Stdin, os.Stderr,
+			"Remove ~/.rtam/ (runs + cache/tools), user-level RTAM skills, and stale RTAM containers? (y/N)", "n")
+		if !strings.EqualFold(ans, "y") && !strings.EqualFold(ans, "yes") {
+			fmt.Println("Uninstall cancelled.")
+			return nil
+		}
+	}
+
+	res, err := engine.Uninstall(ctx, *removeImage, *removeBinary)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("Cleaned %d path(s):\n", len(res.RemovedPaths))
+	for _, p := range res.RemovedPaths {
+		fmt.Printf("  - removed %s\n", p)
+	}
+	if res.RemovedImage != "" {
+		fmt.Printf("  - removed container image %s\n", res.RemovedImage)
+	}
+	if !res.BinaryRemoved && res.BinaryPath != "" {
+		fmt.Printf("To remove the binary itself, run: rm %s (or re-run with --remove-binary)\n", res.BinaryPath)
+	}
+	return nil
+}
+
+func cmdEval(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("eval", flag.ContinueOnError)
+	casesDir := fsFlags.String("cases", "evals/cases", "directory containing eval cases")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	sc, err := eval.RunSuite(ctx, *casesDir)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(sc, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		fmt.Print(eval.RenderMarkdownScorecard(sc))
+	}
+	if sc.PassedCases != sc.TotalCases {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func loadEngine(ctx context.Context, rootOverride string, ciMode bool) (*engine.Engine, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	startDir := cwd
+	if rootOverride != "" {
+		startDir = rootOverride
+	}
+	gitClient, err := state.NewGitClient(ctx, startDir)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := config.DiscoverAndLoad(cwd, rootOverride, gitClient.RepoRoot)
+	if err != nil {
+		return nil, err
+	}
+	eng := &engine.Engine{
+		Git:    gitClient,
+		Loaded: loaded,
+		CIMode: ciMode,
+	}
+	baseSHA, _ := gitClient.RevParse(ctx, "HEAD")
+	allowedGlobs := config.ResolveAllowedRepoGlobs(loaded.ServiceRelDir, loaded.Config.AllowedPaths, nil)
+	var entries []state.ChangedEntry
+	if m, merr := state.BuildSourceManifest(ctx, gitClient, loaded.ServiceRelDir, baseSHA, allowedGlobs, loaded.Config.ProtectedPaths, loaded.Config.Manifest.ExcludedBuildDirs); merr == nil {
+		entries = m.Entries
+	}
+	eng.Hooks = buildLiveGateHooks(gitClient, loaded, baseSHA, entries, ciMode)
+	return eng, nil
+}
+
+func parseRunArgs(name string, args []string) (string, string, bool, error) {
+	fsFlags := flag.NewFlagSet(name, flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return "", "", false, err
+	}
+	if *runID == "" {
+		return "", "", false, errors.New("--run-id is required")
+	}
+	return *runID, *root, *jsonOut, nil
+}
+
+func printResponse(resp *engine.Response, asJSON bool) error {
+	if asJSON {
+		b, err := json.MarshalIndent(resp, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("[%s] %s (run_id=%s tier=%d attempt=%d/%d)\n", resp.Stage, resp.Status, resp.RunID, resp.Tier, resp.Attempt, resp.MaxAttempts)
+	for _, e := range resp.DistilledErrors {
+		fmt.Fprintf(os.Stderr, "  - %s\n", e)
+	}
+	return nil
+}
+
+func resolveCIBaseSHA(ctx context.Context, git *state.GitClient, baseFlag string) (string, error) {
+	if baseFlag != "" {
+		return git.RevParse(ctx, baseFlag)
+	}
+	if evPath := os.Getenv("GITHUB_EVENT_PATH"); evPath != "" {
+		if raw, err := os.ReadFile(evPath); err == nil {
+			var ev struct {
+				Before      string `json:"before"`
+				PullRequest struct {
+					Base struct {
+						SHA string `json:"sha"`
+					} `json:"base"`
+				} `json:"pull_request"`
+				MergeGroup struct {
+					BaseSHA string `json:"base_sha"`
+				} `json:"merge_group"`
+			}
+			if json.Unmarshal(raw, &ev) == nil {
+				if ev.PullRequest.Base.SHA != "" {
+					return ev.PullRequest.Base.SHA, nil
+				}
+				if ev.MergeGroup.BaseSHA != "" {
+					return ev.MergeGroup.BaseSHA, nil
+				}
+				if ev.Before != "" && ev.Before != strings.Repeat("0", 40) {
+					return ev.Before, nil
+				}
+			}
+		}
+	}
+	if sha := os.Getenv("CI_MERGE_REQUEST_DIFF_BASE_SHA"); sha != "" {
+		return git.RevParse(ctx, sha)
+	}
+	if baseRef := os.Getenv("GITHUB_BASE_REF"); baseRef != "" {
+		cmd := exec.CommandContext(ctx, "git", "merge-base", "HEAD", "origin/"+baseRef)
+		cmd.Dir = git.RepoRoot
+		if out, err := cmd.Output(); err == nil {
+			return strings.TrimSpace(string(out)), nil
+		}
+	}
+	return "", errors.New("cannot resolve BASE_SHA (pass --base <sha>)")
+}
+
+func detectStack(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		return "go"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
+		return "python"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pom.xml")); err == nil {
+		return "java"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "build.gradle")); err == nil {
+		return "java"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "build.gradle.kts")); err == nil {
+		return "java"
+	}
+	if matches, _ := filepath.Glob(filepath.Join(dir, "*.csproj")); len(matches) > 0 {
+		return "dotnet"
+	}
+	return "go"
+}

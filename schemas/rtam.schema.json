@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rtam.dev/schemas/rtam.schema.json",
+  "title": "RTAM Repository Configuration",
+  "type": "object",
+  "required": ["schema_version", "stack", "service", "test_paths"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "stack": { "type": "string", "enum": ["go", "python", "dotnet", "java"] },
+    "owners": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "gate_image": { "type": "string" },
+    "service": {
+      "type": "object",
+      "required": ["type", "exposed_surfaces"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["http-api", "grpc-api", "worker", "library", "cli"]
+        },
+        "exposed_surfaces": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["http", "grpc", "none"] }
+        }
+      }
+    },
+    "allowed_paths": { "type": "array", "items": { "type": "string" } },
+    "protected_paths": { "type": "array", "items": { "type": "string" } },
+    "worktree_copy_files": { "type": "array", "items": { "type": "string" } },
+    "test_paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "infra_paths": { "type": "array", "items": { "type": "string" } },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "excluded_build_dirs": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "anti_cheat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extra_suppression_patterns": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "diff_coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "min_line_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+          }
+        },
+        "duplication": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "max_clone_lines": { "type": "integer", "minimum": 1 },
+            "max_diff_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "ignore_test_paths": { "type": "boolean" }
+          }
+        },
+        "complexity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "max_ccn": { "type": "integer", "minimum": 1 },
+            "max_nesting_depth": { "type": "integer", "minimum": 1 },
+            "max_function_nloc": { "type": "integer", "minimum": 1 },
+            "max_parameters": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "dead_code": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "whitelist_path": { "type": "string" }
+          }
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lint": { "type": "string" },
+        "static_analyze": { "type": "string" },
+        "native_sca": { "type": "string" },
+        "unit": { "type": "string" },
+        "unit_report_format": { "type": "string", "enum": ["", "go-json", "junit", "trx"] },
+        "unit_report_path": { "type": "string" },
+        "coverage_report_path": { "type": "string" },
+        "integration": { "type": "string" },
+        "mutate": { "type": "string" },
+        "arch_fitness": { "type": "string" }
+      }
+    },
+    "contracts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "openapi": { "type": "string" },
+        "proto_dir": { "type": "string" },
+        "events_dir": { "type": "string" },
+        "events_compatibility_mode": { "type": "string", "enum": ["", "backward", "forward", "full"] },
+        "migrations": { "type": "string" },
+        "index_path": { "type": "string" }
+      }
+    },
+    "risk_triggers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tier2_paths": { "type": "array", "items": { "type": "string" } },
+        "tier2_keywords": { "type": "array", "items": { "type": "string" } },
+        "tier2_loc_threshold": { "type": "integer", "minimum": 1 },
+        "lockfiles": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "mutation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_efficacy_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "min_mutant_coverage_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "campaign_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "on_timeout": { "type": "string", "enum": ["fail", "warn"] }
+      }
+    },
+    "dast": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "compose_file": { "type": "string" },
+        "dockerfile": { "type": "string" },
+        "build_context": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "startup_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "health_url": { "type": "string" },
+        "auth_seed_cmd": { "type": "string" },
+        "auth_seed_in_network": { "type": "boolean" },
+        "zap_rules": { "type": "string" }
+      }
+    }
+  }
+}

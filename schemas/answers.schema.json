@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rtam.dev/schemas/answers.schema.json",
+  "title": "RTAM Stage 1.5 Clarification Answers",
+  "type": "object",
+  "required": ["schema_version", "answers"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "answers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "answer"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "question": { "type": "string" },
+          "answer": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+name: python-auth-bypass
+stack: python
+kind: positive_defect
+expected_tier: 2
+expected_outcome: FAIL
+expected_reason: EVENT_SCHEMA_BREAKING
+expected_gate: contracts

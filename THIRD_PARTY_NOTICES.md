@@ -1,0 +1,32 @@
+# Third-Party Notices
+
+RTAM (`github.com/rtam-dev/rtam`) itself—including all Go source code, schemas, templates, RTAM-authored OpenGrep rules (`policies/opengrep/` and `containers/gate-runner/rules/opengrep/`), and RTAM-authored OPA Rego policies (`policies/*.rego`)—is licensed under the [MIT License](LICENSE).
+
+RTAM does **not** vendor or redistribute `semgrep/semgrep-rules` (Semgrep Rules License v1.0) or `opengrep/opengrep-rules` (source-available/Commons Clause terms). Users wishing to apply third-party rule packs must supply or fetch them directly into their own environment under those upstream terms.
+
+## Go Module Dependencies (`go.mod`)
+
+| Module | License |
+| :--- | :--- |
+| `github.com/santhosh-tekuri/jsonschema/v6` | Apache-2.0 |
+| `golang.org/x/sys` | BSD-3-Clause |
+| `golang.org/x/text` | BSD-3-Clause |
+| `gopkg.in/yaml.v3` | MIT / Apache-2.0 |
+
+## External Gate-Runner Tools (`containers/gate-runner/Containerfile`)
+
+When building or distributing the optional `rtam-gates` container image, the image downloads and packages the following upstream open-source tools as standalone CLI executables:
+
+| Tool | Upstream Repository / Image | License |
+| :--- | :--- | :--- |
+| OWASP ZAP (`zaproxy`) | `ghcr.io/zaproxy/zaproxy` | Apache-2.0 |
+| OSV-Scanner | `github.com/google/osv-scanner` | Apache-2.0 |
+| oasdiff | `github.com/oasdiff/oasdiff` | Apache-2.0 |
+| Buf | `github.com/bufbuild/buf` | Apache-2.0 |
+| Conftest | `github.com/open-policy-agent/conftest` | Apache-2.0 |
+| Gitleaks | `github.com/gitleaks/gitleaks` | MIT |
+| Nuclei | `github.com/projectdiscovery/nuclei` | MIT |
+| Schemathesis | `github.com/schemathesis/schemathesis` | MIT |
+| Lizard | `github.com/terryyin/lizard` | MIT |
+| jscpd | `github.com/kucherenko/jscpd` | MIT |
+| OpenGrep (CLI engine) | `github.com/opengrep/opengrep` | LGPL-2.1 |

@@ -1,0 +1,7 @@
+name: go-race-condition
+stack: go
+kind: positive_defect
+expected_tier: 2
+expected_outcome: FAIL
+expected_reason: SUPPRESSION_TOKEN_DETECTED
+expected_gate: anti_cheat

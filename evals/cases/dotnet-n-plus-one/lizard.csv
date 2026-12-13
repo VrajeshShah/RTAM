@@ -1,0 +1,2 @@
+NLOC,CCN,token,PARAM,length,location,file,function,long_name,start,end,nesting
+85,19,420,7,90,CountOrders@4-93@src/Orders/OrderService.cs,src/Orders/OrderService.cs,CountOrders,CountOrders(...),4,93,5

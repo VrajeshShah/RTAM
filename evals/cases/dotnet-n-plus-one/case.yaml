@@ -1,0 +1,7 @@
+name: dotnet-n-plus-one
+stack: dotnet
+kind: positive_defect
+expected_tier: 1
+expected_outcome: FAIL
+expected_reason: COMPLEXITY_VIOLATION
+expected_gate: quality

@@ -1,0 +1,78 @@
+schema_version: 1
+stack: java
+owners: ["@platform-team"]
+gate_image: "ghcr.io/org/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST"
+service:
+  type: http-api
+  exposed_surfaces: ["http"]
+allowed_paths:
+  - "**"
+protected_paths:
+  - ".env.test"
+test_paths:
+  - "src/test/**"
+infra_paths:
+  - "infra/**/*.tf"
+  - "deploy/k8s/**/*.yaml"
+manifest:
+  excluded_build_dirs: ["target", "build", ".gradle"]
+anti_cheat:
+  extra_suppression_patterns: []
+quality:
+  diff_coverage:
+    enabled: true
+    min_line_percent: 80
+  duplication:
+    enabled: true
+    max_clone_lines: 25
+    max_diff_percent: 5
+    ignore_test_paths: true
+  complexity:
+    enabled: true
+    max_ccn: 15
+    max_nesting_depth: 4
+    max_function_nloc: 80
+    max_parameters: 6
+  dead_code:
+    enabled: true
+commands:
+  unit_report_format: "junit"
+contracts:
+  openapi: "api/openapi.yaml"
+  proto_dir: "api/proto/"
+  events_dir: "api/events/"
+  events_compatibility_mode: "backward"
+  migrations: "db/migrations/"
+risk_triggers:
+  tier2_paths:
+    - "src/main/**/auth/**"
+    - "src/main/**/payments/**"
+    - "db/migrations/**"
+  tier2_keywords:
+    - "auth"
+    - "authz"
+    - "oauth"
+    - "jwt"
+    - "payment"
+    - "billing"
+    - "crypto"
+    - "migration"
+    - "schema"
+    - "sql"
+    - "upload"
+    - "deserialize"
+    - "secret"
+    - "token"
+  tier2_loc_threshold: 400
+  lockfiles:
+    - "pom.xml"
+    - "build.gradle*"
+    - "gradle/libs.versions.toml"
+mutation:
+  min_efficacy_percent: 80
+  min_mutant_coverage_percent: 70
+  campaign_timeout_seconds: 120
+  on_timeout: fail
+dast:
+  startup_timeout_seconds: 60
+  zap_rules: "/opt/rtam/zap-rules.conf"

@@ -1,0 +1,194 @@
+package engine
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rtam-dev/rtam/internal/config"
+)
+
+func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("RTAM_HOME", t.TempDir())
+
+	cfg := &config.RepoConfig{
+		Stack:     "go",
+		GateImage: "localhost/rtam-gates:dev",
+	}
+	rep := RunDoctor(ctx, cfg)
+	if len(rep.Checks) == 0 {
+		t.Fatal("expected doctor checks")
+	}
+
+	// Bootstrap SHA-256 verification (file:// fixture).
+	srcBin := filepath.Join(t.TempDir(), "dummy-tool")
+	content := []byte("#!/bin/sh\necho ok\n")
+	if err := os.WriteFile(srcBin, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	goodHash := hex.EncodeToString(sum[:])
+
+	if _, err := InstallVerifiedTool(ctx, BootstrapTool{
+		Name:   "dummy",
+		URL:    "file://" + srcBin,
+		SHA256: strings.Repeat("0", 64),
+	}); err == nil || !strings.Contains(err.Error(), "BOOTSTRAP_SHA256_MISMATCH") {
+		t.Fatalf("expected BOOTSTRAP_SHA256_MISMATCH, got %v", err)
+	}
+
+	installed, err := InstallVerifiedTool(ctx, BootstrapTool{
+		Name:   "dummy",
+		URL:    "file://" + srcBin,
+		SHA256: goodHash,
+	})
+	if err != nil {
+		t.Fatalf("expected verified bootstrap install, got %v", err)
+	}
+	if _, err := os.Stat(installed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bootstrap .tar.gz archive extraction with SHA-256 verification.
+	var tgzBuf bytes.Buffer
+	gw := gzip.NewWriter(&tgzBuf)
+	tw := tar.NewWriter(gw)
+	binBytes := []byte("#!/bin/sh\necho extracted\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "bin/mytool", Mode: 0o755, Size: int64(len(binBytes))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(binBytes); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	tgzPath := filepath.Join(t.TempDir(), "mytool.tar.gz")
+	if err := os.WriteFile(tgzPath, tgzBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tgzSum := sha256.Sum256(tgzBuf.Bytes())
+	extractedPath, err := InstallVerifiedTool(ctx, BootstrapTool{
+		Name:   "mytool",
+		URL:    "file://" + tgzPath,
+		SHA256: hex.EncodeToString(tgzSum[:]),
+	})
+	if err != nil {
+		t.Fatalf("expected tar.gz bootstrap install, got %v", err)
+	}
+	gotBin, _ := os.ReadFile(extractedPath)
+	if string(gotBin) != string(binBytes) {
+		t.Fatalf("unexpected extracted binary content: %q", string(gotBin))
+	}
+
+	// CaptureRule fails outside platform repo, succeeds inside one.
+	if _, err := CaptureRule(t.TempDir(), "bad-sql", "rego", "INC-1"); err == nil || !strings.Contains(err.Error(), "NOT_PLATFORM_REPO") {
+		t.Fatalf("expected NOT_PLATFORM_REPO, got %v", err)
+	}
+
+	plat := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(plat, "policies", "incident-rules"), 0o755)
+	_ = os.MkdirAll(filepath.Join(plat, "containers", "gate-runner", "rules", "opengrep"), 0o755)
+	_ = os.MkdirAll(filepath.Join(plat, "evals", "cases"), 0o755)
+
+	res, err := CaptureRule(plat, "no-raw-sleep", "opengrep", "SEV-42")
+	if err != nil {
+		t.Fatalf("CaptureRule failed: %v", err)
+	}
+	if _, err := os.Stat(res.RulePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(res.EvalCaseDir, "case.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Setup plan parsing and prerequisite discovery.
+	allStacks, err := ParseSetupStacks("all")
+	if err != nil || len(allStacks) != 4 {
+		t.Fatalf("expected 4 stacks for all, got %v (err=%v)", allStacks, err)
+	}
+	plan := BuildSetupPlan(ctx, []string{"go", "python"}, "container", "", plat)
+	if plan.ScannerMode != "container" || len(plan.Prerequisites) == 0 {
+		t.Fatalf("unexpected setup plan: %+v", plan)
+	}
+
+	// User-level universal skill installation + complete uninstall cleanup.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("RTAM_HOME", filepath.Join(fakeHome, ".rtam"))
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".rtam", "cache", "tools"), 0o700)
+	_ = os.WriteFile(filepath.Join(fakeHome, ".rtam", "cache", "tools", "gitleaks"), []byte("bin"), 0o755)
+
+	userSkillDirs, err := SkillTargetDirs("user", "", "all")
+	if err != nil || len(userSkillDirs) != 4 {
+		t.Fatalf("expected 4 user skill dirs, got %v (err=%v)", userSkillDirs, err)
+	}
+	for _, d := range userSkillDirs {
+		if err := InstallEmbeddedSkill(d); err != nil {
+			t.Fatalf("InstallEmbeddedSkill(%s): %v", d, err)
+		}
+		if _, err := os.Stat(filepath.Join(d, "SKILL.md")); err != nil {
+			t.Fatalf("missing SKILL.md in %s", d)
+		}
+	}
+
+	ures, err := Uninstall(ctx, false, false)
+	if err != nil || !ures.OK {
+		t.Fatalf("Uninstall failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fakeHome, ".rtam")); !os.IsNotExist(err) {
+		t.Fatalf("expected ~/.rtam to be completely removed, got err=%v", err)
+	}
+	for _, d := range userSkillDirs {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("expected user skill dir %s to be removed, got err=%v", d, err)
+		}
+	}
+}
+
+func TestPersonalZeroFootprintAndTeamPriority(t *testing.T) {
+	t.Setenv("RTAM_HOME", t.TempDir())
+	repo := t.TempDir()
+
+	personalPath, err := config.PersonalConfigPath(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(personalPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	personalCfg := "schema_version: 1\nstack: python\nservice:\n  type: cli\n  exposed_surfaces: [none]\ntest_paths: ['tests/**']\n"
+	if err := os.WriteFile(personalPath, []byte(personalCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Personal zero-footprint fallback resolves when repo has no rtam.yaml.
+	loaded, err := config.DiscoverAndLoad(repo, "", repo)
+	if err != nil {
+		t.Fatalf("DiscoverAndLoad personal fallback: %v", err)
+	}
+	if loaded.ConfigPath != personalPath || loaded.Config.Stack != "python" || loaded.ServiceDir != repo {
+		t.Fatalf("unexpected personal loaded config: %+v", loaded)
+	}
+
+	// 2. Repo/team rtam.yaml takes higher priority whenever both exist.
+	teamPath := filepath.Join(repo, "rtam.yaml")
+	teamCfg := "schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [none]\ntest_paths: ['**/*_test.go']\n"
+	if err := os.WriteFile(teamPath, []byte(teamCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedTeam, err := config.DiscoverAndLoad(repo, "", repo)
+	if err != nil {
+		t.Fatalf("DiscoverAndLoad team priority: %v", err)
+	}
+	if loadedTeam.ConfigPath != teamPath || loadedTeam.Config.Stack != "go" {
+		t.Fatalf("expected team config priority (%s, go), got (%s, %s)", teamPath, loadedTeam.ConfigPath, loadedTeam.Config.Stack)
+	}
+}

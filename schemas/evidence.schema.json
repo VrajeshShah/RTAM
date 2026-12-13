@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rtam.dev/schemas/evidence.schema.json",
+  "title": "RTAM Commit-Bound Evidence",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "authority",
+    "commit_sha",
+    "base_sha",
+    "rtam_version",
+    "tier",
+    "gate_results",
+    "generated_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "authority": { "type": "string", "enum": ["LOCAL_INFORMATIVE", "CI_AUTHORITATIVE"] },
+    "run_id": { "type": "string" },
+    "commit_sha": { "type": "string", "minLength": 7 },
+    "base_sha": { "type": "string", "minLength": 7 },
+    "rtam_version": { "type": "string", "minLength": 1 },
+    "gate_image_digest": { "type": "string" },
+    "policy_digest": { "type": "string" },
+    "green_manifest": { "type": "string" },
+    "tier": { "type": "integer", "minimum": 0, "maximum": 2 },
+    "break_glass": { "type": "boolean" },
+    "break_glass_incident": { "type": "string" },
+    "break_glass_reason": { "type": "string" },
+    "verified_files": { "type": "array", "items": { "type": "string" } },
+    "gate_results": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": ["PASS", "FAIL", "SKIPPED", "NOT_APPLICABLE", "UNVERIFIED"]
+      }
+    },
+    "quality_metrics": { "type": "object", "additionalProperties": true },
+    "mutation_result": { "type": "object", "additionalProperties": true },
+    "ai_attestations": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "nits": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "generated_at": { "type": "string", "format": "date-time" }
+  }
+}
