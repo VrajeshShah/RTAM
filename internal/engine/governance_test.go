@@ -201,7 +201,7 @@ func assertZeroThresholdsAndNoEligibleMutants(t *testing.T) {
 			Tier:        2,
 			GateResults: map[string]string{"mutation": "NO_ELIGIBLE_MUTANTS", "verify_full": "PASS"},
 		},
-		Authority: "LOCAL_INFORMATIVE", CommitSHA: "abcdef1", RTAMVersion: "1.3.2",
+		Authority: "LOCAL_INFORMATIVE", CommitSHA: "abcdef1", RTAMVersion: "1.0.0",
 	})
 	if err != nil || ev.GateResults["mutation"] != "NO_ELIGIBLE_MUTANTS" {
 		t.Fatalf("expected NO_ELIGIBLE_MUTANTS valid in BuildEvidence, got err=%v ev=%+v", err, ev)

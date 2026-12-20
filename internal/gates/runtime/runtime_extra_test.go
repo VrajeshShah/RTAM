@@ -84,7 +84,7 @@ esac`)
 	}
 
 	cfg := &config.RepoConfig{
-		GateImage: "ghcr.io/vrajeshshah/rtam-gates:1.3.2",
+		GateImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.0",
 		Service:   config.ServiceConfig{Type: "http-api", ExposedSurfaces: []string{"http"}},
 		Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"},
 		DAST: config.DASTConfig{
@@ -118,7 +118,7 @@ case "$*" in
   *) exit 0 ;;
 esac`)
 	cfgDF := &config.RepoConfig{
-		GateImage: "ghcr.io/vrajeshshah/rtam-gates:1.3.2",
+		GateImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.0",
 		Service:   config.ServiceConfig{Type: "http-api", ExposedSurfaces: []string{"http"}},
 		DAST:      config.DASTConfig{Dockerfile: "Dockerfile", BuildContext: ".", HealthURL: "http://app:8080/health"},
 	}

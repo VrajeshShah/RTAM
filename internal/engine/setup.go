@@ -115,7 +115,7 @@ func BuildSetupPlan(ctx context.Context, stacks []string, mode, gateImage, platf
 			} else if gateImage != "" {
 				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, gateImage)
 			} else {
-				plan.ContainerCmd = fmt.Sprintf("%s pull ghcr.io/vrajeshshah/rtam-gates:1.3.2", env.Binary)
+				plan.ContainerCmd = fmt.Sprintf("%s pull ghcr.io/vrajeshshah/rtam-gates:1.0.0", env.Binary)
 			}
 		}
 	} else if mode == "container" {

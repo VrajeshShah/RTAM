@@ -18,7 +18,7 @@ import (
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
-const RTAMVersion = "1.3.2"
+const RTAMVersion = "1.0.0"
 
 // Response is the uniform --json envelope returned by all RTAM workflow commands.
 type Response struct {

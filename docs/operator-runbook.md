@@ -6,7 +6,7 @@
 
 ## Building the Pinned Gate Image
 ```bash
-docker build -f containers/gate-runner/Containerfile -t ghcr.io/vrajeshshah/rtam-gates:1.3.2 containers/gate-runner
+docker build -f containers/gate-runner/Containerfile -t ghcr.io/vrajeshshah/rtam-gates:1.0.0 containers/gate-runner
 ```
 Pin the resulting `@sha256:...` digest into `rtam.yaml` (`gate_image`) and `templates/ci/github-actions.yaml`.
 
