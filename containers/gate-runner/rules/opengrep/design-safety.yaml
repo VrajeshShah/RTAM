@@ -1,0 +1,52 @@
+# RTAM-authored design-safety & NASA-inspired OpenGrep rules
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 RTAM Contributors
+rules:
+  - id: rtam-go-no-goto
+    languages: [go]
+    severity: ERROR
+    message: "Avoid goto (NASA Power of 10 Rule 1: keep control flow simple and structured)."
+    pattern: goto $LABEL
+
+  - id: rtam-csharp-no-goto
+    languages: [csharp]
+    severity: ERROR
+    message: "Avoid goto (NASA Power of 10 Rule 1: keep control flow simple and structured)."
+    pattern: goto $LABEL;
+
+  - id: rtam-python-unsafe-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: "Avoid dynamic code execution or unsafe deserialization (eval/exec/pickle)."
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+
+  - id: rtam-csharp-binary-formatter
+    languages: [csharp]
+    severity: ERROR
+    message: "Avoid BinaryFormatter (unsafe deserialization)."
+    pattern: new BinaryFormatter()
+
+  - id: rtam-java-runtime-exec
+    languages: [java]
+    severity: ERROR
+    message: "Avoid Runtime.getRuntime().exec; use ProcessBuilder with explicit argument lists."
+    pattern: Runtime.getRuntime().exec(...)
+
+  - id: rtam-go-http-client-no-timeout
+    languages: [go]
+    severity: WARNING
+    message: "http.Client literal omits Timeout (set an explicit Timeout to bound outbound I/O)."
+    patterns:
+      - pattern: http.Client{}
+
+  - id: rtam-python-sql-fstring
+    languages: [python]
+    severity: WARNING
+    message: "Do not interpolate f-strings directly into SQL execute calls; use parameterized queries."
+    pattern-either:
+      - pattern: $CUR.execute(f"...", ...)
+      - pattern: $CUR.executemany(f"...", ...)

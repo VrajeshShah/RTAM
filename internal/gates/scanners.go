@@ -144,6 +144,92 @@ func RunOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage string, c
 	return nil
 }
 
+// RunWholeTreeOpenGrep runs embedded MIT + repo-override OpenGrep rules across the full repository.
+func RunWholeTreeOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage string, ciMode bool) error {
+	if err := containers.MaterializeOpenGrepRules(tmpRulesDir, repoRoot); err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmpRulesDir) }()
+
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "opengrep"}, gateImage, ciMode)
+	if err != nil {
+		return err
+	}
+	out, err := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      resolved,
+		WorkDir:       containerWorkDir(resolved, repoRoot),
+		Mounts:        []containerMount{{repoRoot, "/workspace", true}, {tmpRulesDir, "/rules", true}},
+		HostArgs:      []string{"scan", "--config", tmpRulesDir, "--error", "--exclude", "evals/cases", "."},
+		ContainerArgs: []string{"opengrep", "scan", "--config", "/rules", "--error", "--exclude", "evals/cases", "/workspace"},
+	})
+	if err != nil {
+		return fmt.Errorf("OPENGREP_FINDING: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// RunWholeTreeJSCPD runs copy-paste detection across the whole repository.
+func RunWholeTreeJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig) (int, error) {
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "jscpd"}, sc.GateImage, sc.CIMode)
+	if err != nil {
+		return 0, err
+	}
+	outDir := filepath.Join(sc.ReportsDir, "jscpd")
+	if err := os.MkdirAll(outDir, state.DirPerm); err != nil {
+		return 0, err
+	}
+	raw, err := execJSCPD(ctx, resolved, sc, cfg, outDir)
+	if err != nil {
+		return 0, err
+	}
+	var report struct {
+		Duplicates []json.RawMessage `json:"duplicates"`
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return 0, fmt.Errorf("parse jscpd report: %w", err)
+	}
+	return len(report.Duplicates), nil
+}
+
+// RunWholeTreeLizard runs complexity checks across the whole repository against the configured ceilings.
+func RunWholeTreeLizard(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig) ([]string, error) {
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "lizard"}, sc.GateImage, sc.CIMode)
+	if err != nil {
+		return nil, err
+	}
+	excludes := []string{"*/.git/*", "*/evals/cases/*", "*/node_modules/*", "*/.venv/*", "*/venv/*", "*/vendor/*"}
+	for _, d := range cfg.Manifest.ExcludedBuildDirs {
+		if d = strings.Trim(filepath.ToSlash(d), "/"); d != "" {
+			excludes = append(excludes, "*/"+d+"/*")
+		}
+	}
+	hostArgs := []string{"-ENS", "--csv"}
+	contArgs := []string{"lizard", "-ENS", "--csv"}
+	for _, ex := range excludes {
+		hostArgs = append(hostArgs, "-x", ex)
+		contArgs = append(contArgs, "-x", ex)
+	}
+	hostArgs = append(hostArgs, ".")
+	contArgs = append(contArgs, "/workspace")
+
+	out, err := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      resolved,
+		WorkDir:       containerWorkDir(resolved, sc.RepoRoot),
+		Mounts:        []containerMount{{sc.RepoRoot, "/workspace", true}},
+		HostArgs:      hostArgs,
+		ContainerArgs: contArgs,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("lizard failed: %w\n%s", err, strings.TrimSpace(string(out)))
+	}
+	funcs, err := ParseLizardCSV(out)
+	if err != nil {
+		return nil, err
+	}
+	res := EvaluateComplexity(nil, funcs, nil, cfg.Quality.Complexity)
+	return res.Violations, nil
+}
+
 // RunJSCPD executes diff-scoped copy-paste duplication detection over changed non-test source files.
 func RunJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig, totalChangedNonTestLines int) (*DuplicationResult, error) {
 	if cfg.Quality.Duplication.Enabled != nil && !*cfg.Quality.Duplication.Enabled {

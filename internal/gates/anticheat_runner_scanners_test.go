@@ -390,3 +390,52 @@ func TestBuildOSVScopeArgsAndSplitStderr(t *testing.T) {
 		t.Fatalf("stderr leaked into sbom.cdx.json: %s", string(rawSBOM))
 	}
 }
+
+func TestWholeTreeScannersWithFakeTools(t *testing.T) {
+	ctx := context.Background()
+	binDir := t.TempDir()
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	installFakeBin(t, binDir, "gitleaks", "exit 0")
+	installFakeBin(t, binDir, "opengrep", "exit 0")
+	installFakeBin(t, binDir, "jscpd", `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`)
+	installFakeBin(t, binDir, "lizard", `echo '10,2,20,1,10,Foo@1-10,main.go,Foo,Foo,1,10,1'`)
+
+	repo := t.TempDir()
+	writeGatesFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Foo() {}\n")
+	if err := RunWholeTreeGitleaks(ctx, repo, "", false); err != nil {
+		t.Fatalf("RunWholeTreeGitleaks: %v", err)
+	}
+	if err := RunWholeTreeOpenGrep(ctx, repo, filepath.Join(t.TempDir(), "rules"), "", false); err != nil {
+		t.Fatalf("RunWholeTreeOpenGrep: %v", err)
+	}
+	cfg := &config.RepoConfig{
+		Stack:    "go",
+		Manifest: config.ManifestConfig{ExcludedBuildDirs: []string{"bin"}},
+		Quality:  config.QualityConfig{Complexity: config.ComplexityConfig{MaxCCN: 15, MaxNestingDepth: 4, MaxFunctionNLOC: 80, MaxParameters: 6}},
+	}
+	sc := ScannerContext{RepoRoot: repo, ServiceRelDir: ".", ReportsDir: t.TempDir()}
+	if dups, err := RunWholeTreeJSCPD(ctx, sc, cfg); err != nil || dups != 0 {
+		t.Fatalf("RunWholeTreeJSCPD: %d %v", dups, err)
+	}
+	if viols, err := RunWholeTreeLizard(ctx, sc, cfg); err != nil || len(viols) != 0 {
+		t.Fatalf("RunWholeTreeLizard: %v %v", viols, err)
+	}
+
+	// Failure paths.
+	installFakeBin(t, binDir, "gitleaks", "echo leak; exit 1")
+	if err := RunWholeTreeGitleaks(ctx, repo, "", false); err == nil {
+		t.Fatal("expected gitleaks failure")
+	}
+	installFakeBin(t, binDir, "opengrep", "echo og; exit 1")
+	if err := RunWholeTreeOpenGrep(ctx, repo, filepath.Join(t.TempDir(), "rules2"), "", false); err == nil {
+		t.Fatal("expected opengrep failure")
+	}
+	installFakeBin(t, binDir, "lizard", "echo liz; exit 1")
+	if _, err := RunWholeTreeLizard(ctx, sc, cfg); err == nil {
+		t.Fatal("expected lizard failure")
+	}
+	installFakeBin(t, binDir, "jscpd", `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo 'not-json' > "$a/jscpd-report.json"; fi; prev="$a"; done`)
+	if _, err := RunWholeTreeJSCPD(ctx, sc, cfg); err == nil {
+		t.Fatal("expected jscpd parse error")
+	}
+}

@@ -130,6 +130,29 @@ func RunScopedGitleaks(ctx context.Context, repoRoot, tmpDir, gateImage string, 
 	return nil
 }
 
+// RunWholeTreeGitleaks runs gitleaks dir across the entire target directory without mutating it.
+func RunWholeTreeGitleaks(ctx context.Context, targetDir, gateImage string, ciMode bool) error {
+	resolved, err := ResolveTool(ctx, ToolSpec{Name: "gitleaks"}, gateImage, ciMode)
+	if err != nil {
+		return err
+	}
+	var cmd *exec.Cmd
+	if resolved.Mode == ModeContainer {
+		mountOpt := fmt.Sprintf("%s:/scan:ro%s", targetDir, resolved.SELinuxSuffix)
+		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-v", mountOpt, resolved.GateImage,
+			"gitleaks", "dir", "/scan", "--no-banner", "--redact")
+	} else {
+		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "dir", targetDir, "--no-banner", "--redact")
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("SECRET_DETECTED: gitleaks failed:\n%s", out.String())
+	}
+	return nil
+}
+
 // InvarianceReq specifies the baseline and expected digests for VerifyManifestInvariance.
 type InvarianceReq struct {
 	Git                     *state.GitClient
