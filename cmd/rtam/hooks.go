@@ -56,11 +56,11 @@ func buildLiveGateHooks(opts liveHooksOptions) gates.GateHooks {
 			return gates.RunScopedGitleaks(ctx, opts.Git.RepoRoot, dir, opts.Loaded.Config.GateImage, opts.CIMode, entries)
 		},
 		RunDependencyScan: func(ctx context.Context, curEntries []state.ChangedEntry) (string, error) {
-			tmpPol, err := os.MkdirTemp("", "rtam-dep-pol-*")
+			tmpPol, err := state.MkdirTemp("rtam-dep-pol-*")
 			if err != nil {
 				return "", err
 			}
-			defer os.RemoveAll(tmpPol)
+			defer func() { _ = os.RemoveAll(tmpPol) }()
 			return gates.RunOSVAndLicenses(ctx, gates.ScannerContext{
 				RepoRoot:      opts.Git.RepoRoot,
 				ServiceRelDir: opts.Loaded.ServiceRelDir,
@@ -215,7 +215,7 @@ func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, 
 	if err := policies.MaterializeEffective(tmpPolicyDir, opts.Git.RepoRoot); err != nil {
 		return "", "", err
 	}
-	defer os.RemoveAll(tmpPolicyDir)
+	defer func() { _ = os.RemoveAll(tmpPolicyDir) }()
 
 	scCtx := gates.ScannerContext{
 		RepoRoot:      opts.Git.RepoRoot,

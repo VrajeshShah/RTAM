@@ -55,10 +55,8 @@ func CheckQAOwnership(serviceRelDir string, preQA, current *state.ManifestResult
 
 	var violations []string
 	for _, p := range deltaPaths {
-		rel := p
-		if stripped, ok := config.StripServiceRelDir(p, serviceRelDir); ok {
-			rel = stripped
-		} else {
+		rel, ok := config.StripServiceRelDir(p, serviceRelDir)
+		if !ok {
 			violations = append(violations, p)
 			continue
 		}

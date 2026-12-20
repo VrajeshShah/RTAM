@@ -67,7 +67,10 @@ func TestEventsLedgerCrashRecoveryAndLocking(t *testing.T) {
 	}
 
 	// Corrupt an earlier complete record -> must fail closed with STATE_LEDGER_CORRUPTED.
-	raw, _ := os.ReadFile(eventsPath)
+	raw, err := os.ReadFile(eventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw[2] = 'X'
 	_ = os.WriteFile(eventsPath, raw, FilePerm)
 	if _, _, err := store.LoadOrRecover(); !errors.Is(err, ErrStateLedgerCorrupted) {

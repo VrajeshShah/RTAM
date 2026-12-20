@@ -23,23 +23,23 @@ var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
 // DiffCoverageResult summarizes differential line coverage over changed non-test lines.
 type DiffCoverageResult struct {
-	Status          string   `json:"status"`
-	LinePercent     float64  `json:"line_percent"`
-	CoveredLines    int      `json:"covered_lines"`
-	CoverableLines  int      `json:"coverable_lines"`
-	BranchPercent   *float64 `json:"branch_percent,omitempty"`
-	BranchNote      string   `json:"branch_note"`
-	Note            string   `json:"note,omitempty"`
-	UncoveredLines  []string `json:"uncovered_lines,omitempty"`
+	Status         string   `json:"status"`
+	LinePercent    float64  `json:"line_percent"`
+	CoveredLines   int      `json:"covered_lines"`
+	CoverableLines int      `json:"coverable_lines"`
+	BranchPercent  *float64 `json:"branch_percent,omitempty"`
+	BranchNote     string   `json:"branch_note"`
+	Note           string   `json:"note,omitempty"`
+	UncoveredLines []string `json:"uncovered_lines,omitempty"`
 }
 
 // DuplicationResult summarizes diff-scoped copy-paste detection.
 type DuplicationResult struct {
-	Status         string   `json:"status"`
-	CloneCount     int      `json:"clone_count"`
-	MaxCloneLines  int      `json:"max_clone_lines"`
-	DiffPercent    float64  `json:"diff_percent"`
-	Violations     []string `json:"violations,omitempty"`
+	Status        string   `json:"status"`
+	CloneCount    int      `json:"clone_count"`
+	MaxCloneLines int      `json:"max_clone_lines"`
+	DiffPercent   float64  `json:"diff_percent"`
+	Violations    []string `json:"violations,omitempty"`
 }
 
 // LizardFunction holds parsed metrics for one function from `lizard -ENS --csv`.

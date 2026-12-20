@@ -29,7 +29,7 @@ import (
 // DoctorCheck represents one pre-flight diagnostic item.
 type DoctorCheck struct {
 	Name          string `json:"name"`
-	Status        string `json:"status"` // OK | WARN | FALLBACK | FAIL
+	Status        string `json:"status"`         // OK | WARN | FALLBACK | FAIL
 	TrustBoundary string `json:"trust_boundary"` // HOST | CONTAINER
 	Detail        string `json:"detail"`
 }
@@ -208,7 +208,7 @@ func InstallVerifiedTool(ctx context.Context, tool BootstrapTool) (string, error
 		if err != nil {
 			return "", err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode >= 300 {
 			return "", fmt.Errorf("download %s returned HTTP %d", tool.Name, resp.StatusCode)
 		}
@@ -267,7 +267,7 @@ func extractTarGzBinary(binName string, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open gzip archive: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -295,7 +295,7 @@ func extractZipBinary(binName string, data []byte) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			defer rc.Close()
+			defer func() { _ = rc.Close() }()
 			return io.ReadAll(rc)
 		}
 	}

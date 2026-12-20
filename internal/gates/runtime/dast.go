@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/state"
 )
 
 // AuthSeedPayload is the strict stdout JSON contract from dast.auth_seed_cmd.
@@ -265,7 +266,7 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 		return err
 	}
 	if propFile != "" {
-		defer os.Remove(propFile)
+		defer func() { _ = os.Remove(propFile) }()
 	}
 	zapArgs = append(zapArgs, dctx.Config.GateImage, zapScript, "-t", zapTarget)
 	zapArgs = append(zapArgs, extraZAPFlags...)
@@ -346,7 +347,7 @@ func runSchemathesisScan(ctx context.Context, env *ContainerEnv, dctx DASTContex
 		return err
 	}
 	if hdrFile != "" {
-		defer os.Remove(hdrFile)
+		defer func() { _ = os.Remove(hdrFile) }()
 	}
 	args := buildSchemathesisArgs(env, dctx, netName, specPath, baseURL, hdrFile)
 	cmd := exec.CommandContext(ctx, env.Binary, args...)
@@ -399,7 +400,7 @@ func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, net
 	}
 	var postImgFlags []string
 	if hdrFile != "" {
-		defer os.Remove(hdrFile)
+		defer func() { _ = os.Remove(hdrFile) }()
 		nucArgs = append(nucArgs, "-v", fmt.Sprintf("%s:/nuclei-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
 		postImgFlags = append(postImgFlags, "-H", "/nuclei-headers.txt")
 	}
@@ -518,7 +519,7 @@ func writeRestrictedTempFile(runDir, namedFile, pattern, content string) (string
 		}
 		return path, nil
 	}
-	f, err := os.CreateTemp("", pattern)
+	f, err := state.CreateTemp(pattern)
 	if err != nil {
 		return "", err
 	}

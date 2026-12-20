@@ -19,15 +19,15 @@ import (
 
 // GateOutcome captures deterministic gate execution results and failure metadata.
 type GateOutcome struct {
-	OK                 bool
-	FailureCode        string
-	FailedGate         string
-	FailingFiles       []string
-	Logs               string
-	LockfileDigest     string
-	ExecutedUnitTests  int
-	GateResults        map[string]string
-	VerificationHash   string
+	OK                bool
+	FailureCode       string
+	FailedGate        string
+	FailingFiles      []string
+	Logs              string
+	LockfileDigest    string
+	ExecutedUnitTests int
+	GateResults       map[string]string
+	VerificationHash  string
 }
 
 // ExecuteHook allows Milestone 2a/2b plugins to wire stack/quality/mutation/DAST execution into Runner.
@@ -80,7 +80,7 @@ func RunScopedGitleaks(ctx context.Context, repoRoot, tmpDir, gateImage string, 
 	if err := os.MkdirAll(tmpDir, state.DirPerm); err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	copied := 0
 	for _, e := range entries {

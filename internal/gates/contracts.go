@@ -136,7 +136,7 @@ func readDollarTag(s string) (string, bool) {
 		if c == '$' {
 			return s[:i+1], true
 		}
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
 			return "", false
 		}
 	}
@@ -281,11 +281,11 @@ func runOpenAPIBreakingCheck(ctx context.Context, req ContractDiffReq) error {
 	if berr != nil {
 		return nil
 	}
-	tmpBase, err := os.CreateTemp("", "rtam-oas-base-*.yaml")
+	tmpBase, err := state.CreateTemp("rtam-oas-base-*.yaml")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmpBase.Name())
+	defer func() { _ = os.Remove(tmpBase.Name()) }()
 	if _, err := tmpBase.Write(baseBytes); err != nil {
 		_ = tmpBase.Close()
 		return err
@@ -538,7 +538,7 @@ func cloneSeenMap(seen map[string]bool) map[string]bool {
 
 func checkJSONSchemaConstraints(ctxName string, oldFlat, newFlat map[string]any) error {
 	oldType, newType := strVal(oldFlat["type"]), strVal(newFlat["type"])
-	if oldType != "" && newType != "" && oldType != newType && !(oldType == "integer" && newType == "number") {
+	if oldType != "" && newType != "" && oldType != newType && (oldType != "integer" || newType != "number") {
 		return fmt.Errorf("EVENT_SCHEMA_BREAKING (%s): incompatible type change %q -> %q", ctxName, oldType, newType)
 	}
 	if err := checkJSONSchemaEnumChange(ctxName, oldFlat["enum"], newFlat["enum"]); err != nil {

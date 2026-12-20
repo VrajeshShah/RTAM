@@ -132,4 +132,52 @@ func TestLizardLegacyNonRegressionRenameAndJSCPD(t *testing.T) {
 	if len(diags) != 1 || diags[0].Line != 10 {
 		t.Fatalf("expected only line 10 dead-code diag, got %+v", diags)
 	}
+
+	// Legacy regression across all 4 metrics + ceiling checks + suffix matchers.
+	baseLegacy := LizardFunction{File: "svc.go", Function: "Old", StartLine: 1, EndLine: 100, CCN: 20, NLOC: 90, Params: 7, Nesting: 5, HasNesting: true}
+	regLegacy := LizardFunction{File: "svc.go", Function: "Old", StartLine: 1, EndLine: 120, CCN: 22, NLOC: 95, Params: 8, Nesting: 6, HasNesting: true}
+	if reg := checkLegacyRegression(baseLegacy, regLegacy); len(reg) != 4 {
+		t.Fatalf("expected 4 legacy regressions, got %v", reg)
+	}
+	if ceil := checkFunctionCeilings(regLegacy, config.ComplexityConfig{MaxCCN: 15, MaxNestingDepth: 4, MaxFunctionNLOC: 80, MaxParameters: 6}); len(ceil) != 4 {
+		t.Fatalf("expected 4 ceiling violations, got %v", ceil)
+	}
+	if matchDiffLines("a/svc.go", map[string]map[int]bool{"svc.go": {1: true}}) == nil {
+		t.Fatal("expected suffix matchDiffLines hit")
+	}
+	if !matchesModifiedSet("a/svc.go", map[string]bool{"svc.go": true}) {
+		t.Fatal("expected suffix matchesModifiedSet hit")
+	}
+
+	// Cover invalid Cobertura/JaCoCo/JSCPD/Lizard inputs + 0-coverable-line safe pass + COVERAGE_REPORT_MISSING.
+	if _, err := ParseCoberturaXML([]byte(`<bad`)); err == nil {
+		t.Fatal("expected Cobertura parse error")
+	}
+	if _, err := ParseJaCoCoXML([]byte(`<bad`)); err == nil {
+		t.Fatal("expected JaCoCo parse error")
+	}
+	if _, err := ParseJSCPDReport([]byte(`{bad`), nil, 25, 5, 10); err == nil {
+		t.Fatal("expected JSCPD parse error")
+	}
+	if _, err := ParseLizardCSV([]byte("NLOC,CCN,tok,par,len,loc,file,fn,long,s,e,nd\n")); err != nil {
+		t.Fatalf("expected header-only Lizard CSV ok, got %v", err)
+	}
+	if res0, err := EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "go", ServiceRelDir: ".", Config: &config.RepoConfig{TestPaths: []string{"**/*_test.go"}},
+		Entries: []state.ChangedEntry{{Path: "README.md", Status: "M"}}, HasReport: true,
+	}); err != nil || res0.Status != "PASS" {
+		t.Fatalf("expected 0-coverable-line PASS, got %+v %v", res0, err)
+	}
+	if _, err := EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "go", ServiceRelDir: ".", Config: &config.RepoConfig{TestPaths: []string{"**/*_test.go"}},
+		Entries: []state.ChangedEntry{{Path: "svc.go", Status: "M"}}, HasReport: false,
+	}); err == nil {
+		t.Fatal("expected COVERAGE_REPORT_MISSING")
+	}
+	if fc := matchFileCoverage("services/api/pkg/a.go", "services/api", map[string]*FileCoverage{"pkg/a.go": {Lines: map[int]bool{1: true}}}); fc == nil {
+		t.Fatal("expected stripped serviceRelDir coverage match")
+	}
+	if atoiDefault("notnum", 7) != 7 {
+		t.Fatal("expected atoiDefault fallback")
+	}
 }

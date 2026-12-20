@@ -107,12 +107,12 @@ func TestZAPAuthPropertiesAndSecretRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(p1)
+	defer func() { _ = os.Remove(p1) }()
 	p2, err := writeZAPAuthPropertiesFile("", seed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(p2)
+	defer func() { _ = os.Remove(p2) }()
 	if p1 == p2 {
 		t.Fatalf("expected distinct temp paths when runDir empty, got %s", p1)
 	}

@@ -12,19 +12,19 @@ import (
 
 // TelemetryRecord captures per-run metrics appended to ~/.rtam/telemetry.jsonl.
 type TelemetryRecord struct {
-	RunID               string         `json:"run_id"`
-	RepoID              string         `json:"repo_id"`
-	CommitSHA           string         `json:"commit_sha"`
-	Tier                int            `json:"tier"`
-	FastGateAttempts    int            `json:"fast_gate_attempts"`
-	FullGateAttempts    int            `json:"full_gate_attempts"`
-	ConvergenceRounds   int            `json:"convergence_rounds"`
-	BlockersCount       int            `json:"blockers_count"`
-	NITsCount           int            `json:"nits_count"`
-	BreakGlass          bool           `json:"break_glass"`
-	Outcome             string         `json:"outcome"`
-	QualityMetrics      map[string]any `json:"quality_metrics,omitempty"`
-	RecordedAt          string         `json:"recorded_at"`
+	RunID             string         `json:"run_id"`
+	RepoID            string         `json:"repo_id"`
+	CommitSHA         string         `json:"commit_sha"`
+	Tier              int            `json:"tier"`
+	FastGateAttempts  int            `json:"fast_gate_attempts"`
+	FullGateAttempts  int            `json:"full_gate_attempts"`
+	ConvergenceRounds int            `json:"convergence_rounds"`
+	BlockersCount     int            `json:"blockers_count"`
+	NITsCount         int            `json:"nits_count"`
+	BreakGlass        bool           `json:"break_glass"`
+	Outcome           string         `json:"outcome"`
+	QualityMetrics    map[string]any `json:"quality_metrics,omitempty"`
+	RecordedAt        string         `json:"recorded_at"`
 }
 
 // EmitTelemetry appends a deduplicated telemetry record to ~/.rtam/telemetry.jsonl.
@@ -40,11 +40,11 @@ func EmitTelemetry(rtamHome string, rec TelemetryRecord) error {
 	if err != nil {
 		return err
 	}
-	defer lf.Close()
+	defer func() { _ = lf.Close() }()
 	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX); err != nil {
 		return err
 	}
-	defer unix.Flock(int(lf.Fd()), unix.LOCK_UN)
+	defer func() { _ = unix.Flock(int(lf.Fd()), unix.LOCK_UN) }()
 
 	p := filepath.Join(rtamHome, "telemetry.jsonl")
 	if exists, err := telemetryHasRunID(p, rec.RunID); err == nil && exists {
@@ -59,7 +59,7 @@ func EmitTelemetry(rtamHome string, rec TelemetryRecord) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if _, err := f.Write(line); err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func telemetryHasRunID(path, runID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {

@@ -35,16 +35,16 @@ type LedgerEvent struct {
 
 // FingerprintedFinding represents one fingerprinted Stage 4 audit finding.
 type FingerprintedFinding struct {
-	Fingerprint               string `json:"fingerprint"`
-	Severity                  string `json:"severity"` // BLOCKER | NIT
-	Category                  string `json:"category"`
-	File                      string `json:"file"`
-	Line                      int    `json:"line"`
-	Symbol                    string `json:"symbol,omitempty"`
-	InvariantOrExploit        string `json:"invariant_or_exploit"`
-	CallerMitigationProof     string `json:"caller_mitigation_proof"`
-	SuggestedFix              string `json:"suggested_fix,omitempty"`
-	TouchesContractOrError    bool   `json:"touches_contract_or_error_path,omitempty"`
+	Fingerprint            string `json:"fingerprint"`
+	Severity               string `json:"severity"` // BLOCKER | NIT
+	Category               string `json:"category"`
+	File                   string `json:"file"`
+	Line                   int    `json:"line"`
+	Symbol                 string `json:"symbol,omitempty"`
+	InvariantOrExploit     string `json:"invariant_or_exploit"`
+	CallerMitigationProof  string `json:"caller_mitigation_proof"`
+	SuggestedFix           string `json:"suggested_fix,omitempty"`
+	TouchesContractOrError bool   `json:"touches_contract_or_error_path,omitempty"`
 }
 
 // RunState is the deterministic projection rebuilt from events.jsonl.
@@ -109,6 +109,28 @@ type Store struct {
 // RTAMHome resolves ~/.rtam (honoring RTAM_HOME for isolated tests).
 func RTAMHome() (string, error) {
 	return config.RTAMHome()
+}
+
+func tempRoot() string {
+	home, err := RTAMHome()
+	if err != nil || home == "" {
+		return ""
+	}
+	dir := filepath.Join(home, "tmp")
+	if err := os.MkdirAll(dir, DirPerm); err != nil {
+		return ""
+	}
+	return dir
+}
+
+// MkdirTemp creates an ephemeral directory under ~/.rtam/tmp (Docker/Podman-shareable on macOS).
+func MkdirTemp(pattern string) (string, error) {
+	return os.MkdirTemp(tempRoot(), pattern)
+}
+
+// CreateTemp creates an ephemeral file under ~/.rtam/tmp (Docker/Podman-shareable on macOS).
+func CreateTemp(pattern string) (*os.File, error) {
+	return os.CreateTemp(tempRoot(), pattern)
 }
 
 // ComputeRepoID builds `<repo_slug>-<8-char-hash>` from the canonical repo root path.
@@ -494,7 +516,7 @@ func (s *Store) AppendLedger(markdown string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	_, err = f.WriteString(markdown + "\n")
 	return err
 }

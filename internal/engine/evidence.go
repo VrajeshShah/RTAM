@@ -13,26 +13,26 @@ import (
 
 // EvidenceDoc matches schemas/evidence.schema.json (v1).
 type EvidenceDoc struct {
-	SchemaVersion      int                        `json:"schema_version"`
-	Authority          string                     `json:"authority"`
-	RunID              string                     `json:"run_id,omitempty"`
-	CommitSHA          string                     `json:"commit_sha"`
-	BaseSHA            string                     `json:"base_sha"`
-	RTAMVersion        string                     `json:"rtam_version"`
-	GateImageDigest    string                     `json:"gate_image_digest,omitempty"`
-	PolicyDigest       string                     `json:"policy_digest,omitempty"`
-	GreenManifest      string                     `json:"green_manifest,omitempty"`
-	Tier               int                        `json:"tier"`
-	BreakGlass         bool                       `json:"break_glass,omitempty"`
-	BreakGlassIncident string                     `json:"break_glass_incident,omitempty"`
-	BreakGlassReason   string                     `json:"break_glass_reason,omitempty"`
-	VerifiedFiles      []string                   `json:"verified_files,omitempty"`
-	GateResults        map[string]string          `json:"gate_results"`
-	QualityMetrics     map[string]any             `json:"quality_metrics,omitempty"`
-	MutationResult     map[string]any             `json:"mutation_result,omitempty"`
-	AIAttestations     []map[string]any           `json:"ai_attestations,omitempty"`
+	SchemaVersion      int                          `json:"schema_version"`
+	Authority          string                       `json:"authority"`
+	RunID              string                       `json:"run_id,omitempty"`
+	CommitSHA          string                       `json:"commit_sha"`
+	BaseSHA            string                       `json:"base_sha"`
+	RTAMVersion        string                       `json:"rtam_version"`
+	GateImageDigest    string                       `json:"gate_image_digest,omitempty"`
+	PolicyDigest       string                       `json:"policy_digest,omitempty"`
+	GreenManifest      string                       `json:"green_manifest,omitempty"`
+	Tier               int                          `json:"tier"`
+	BreakGlass         bool                         `json:"break_glass,omitempty"`
+	BreakGlassIncident string                       `json:"break_glass_incident,omitempty"`
+	BreakGlassReason   string                       `json:"break_glass_reason,omitempty"`
+	VerifiedFiles      []string                     `json:"verified_files,omitempty"`
+	GateResults        map[string]string            `json:"gate_results"`
+	QualityMetrics     map[string]any               `json:"quality_metrics,omitempty"`
+	MutationResult     map[string]any               `json:"mutation_result,omitempty"`
+	AIAttestations     []map[string]any             `json:"ai_attestations,omitempty"`
 	NITs               []state.FingerprintedFinding `json:"nits,omitempty"`
-	GeneratedAt        string                     `json:"generated_at"`
+	GeneratedAt        string                       `json:"generated_at"`
 }
 
 // EvidenceInput bundles inputs for BuildEvidence.

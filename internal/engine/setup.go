@@ -139,7 +139,7 @@ func BuildSetupPlan(ctx context.Context, stacks []string, mode, gateImage, platf
 
 // PromptChoice reads a line from in with a default fallback when empty.
 func PromptChoice(in io.Reader, out io.Writer, prompt, defVal string) string {
-	fmt.Fprintf(out, "%s [%s]: ", prompt, defVal)
+	_, _ = fmt.Fprintf(out, "%s [%s]: ", prompt, defVal)
 	r := bufio.NewReader(in)
 	line, err := r.ReadString('\n')
 	if err != nil && len(line) == 0 {
@@ -225,11 +225,11 @@ func InstallEmbeddedSkill(destDir string) error {
 
 // UninstallResult summarizes all state, skill, and container artifacts removed by `rtam uninstall`.
 type UninstallResult struct {
-	OK           bool     `json:"ok"`
-	RemovedPaths []string `json:"removed_paths"`
-	RemovedImage string   `json:"removed_image,omitempty"`
-	BinaryPath   string   `json:"binary_path,omitempty"`
-	BinaryRemoved bool    `json:"binary_removed"`
+	OK            bool     `json:"ok"`
+	RemovedPaths  []string `json:"removed_paths"`
+	RemovedImage  string   `json:"removed_image,omitempty"`
+	BinaryPath    string   `json:"binary_path,omitempty"`
+	BinaryRemoved bool     `json:"binary_removed"`
 }
 
 // Uninstall cleanly removes ~/.rtam/ (runs, cache/tools, reports, snapshots),

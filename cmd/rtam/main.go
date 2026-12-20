@@ -620,11 +620,11 @@ func runVerifyPrelims(ctx context.Context, vctx *verifyExecCtx) error {
 
 func executeVerifyGatePipeline(ctx context.Context, vctx *verifyExecCtx) (map[string]string, error) {
 	gateResults := map[string]string{"anti_cheat": "PASS"}
-	tmpVerifyDir, err := os.MkdirTemp("", "rtam-verify-*")
+	tmpVerifyDir, err := state.MkdirTemp("rtam-verify-*")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmpVerifyDir)
+	defer func() { _ = os.RemoveAll(tmpVerifyDir) }()
 	reportsDir := filepath.Join(tmpVerifyDir, "reports")
 	if err := os.MkdirAll(reportsDir, state.DirPerm); err != nil {
 		return nil, err

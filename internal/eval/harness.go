@@ -128,7 +128,7 @@ func runSingleCase(ctx context.Context, caseDir string) (CaseResult, string, err
 	if err != nil {
 		return CaseResult{}, "", err
 	}
-	defer os.RemoveAll(tmpRepo)
+	defer func() { _ = os.RemoveAll(tmpRepo) }()
 
 	actualOutcome, reason, actualTier := evaluateEvalRepo(ctx, caseDir, tmpRepo, gc, baseSHA, loaded)
 	passed := actualOutcome == ec.ExpectedOutcome && actualTier == ec.ExpectedTier

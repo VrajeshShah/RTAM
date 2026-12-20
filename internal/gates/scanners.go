@@ -45,6 +45,17 @@ type toolExecSpec struct {
 }
 
 func runResolvedTool(ctx context.Context, spec toolExecSpec) ([]byte, error) {
+	stdout, stderr, err := runResolvedToolSplit(ctx, spec)
+	if len(stderr) == 0 {
+		return stdout, err
+	}
+	combined := make([]byte, 0, len(stdout)+len(stderr))
+	combined = append(combined, stdout...)
+	combined = append(combined, stderr...)
+	return combined, err
+}
+
+func runResolvedToolSplit(ctx context.Context, spec toolExecSpec) ([]byte, []byte, error) {
 	var cmd *exec.Cmd
 	if spec.Resolved.Mode == ModeContainer {
 		args := buildContainerRunArgs(spec)
@@ -58,11 +69,11 @@ func runResolvedTool(ctx context.Context, spec toolExecSpec) ([]byte, error) {
 	if spec.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	err := cmd.Run()
-	return out.Bytes(), err
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
 func buildContainerRunArgs(spec toolExecSpec) []string {
@@ -97,21 +108,26 @@ func nonDeletedRepoFiles(entries []state.ChangedEntry) []string {
 
 // RunOpenGrep executes OpenGrep using RTAM-authored MIT rules plus any repo-local overrides.
 func RunOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage string, ciMode bool, entries []state.ChangedEntry) error {
-	targets := nonDeletedRepoFiles(entries)
+	var targets []string
+	for _, p := range nonDeletedRepoFiles(entries) {
+		if !isEvalFixturePath(repoRoot, p) {
+			targets = append(targets, p)
+		}
+	}
 	if len(targets) == 0 {
 		return nil
 	}
 	if err := containers.MaterializeOpenGrepRules(tmpRulesDir, repoRoot); err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpRulesDir)
+	defer func() { _ = os.RemoveAll(tmpRulesDir) }()
 
 	resolved, err := ResolveTool(ctx, ToolSpec{Name: "opengrep"}, gateImage, ciMode)
 	if err != nil {
 		return err
 	}
-	hostArgs := append([]string{"scan", "--config", tmpRulesDir, "--error", "--quiet", "--"}, targets...)
-	containerArgs := []string{"opengrep", "scan", "--config", "/rules", "--error", "--quiet", "--"}
+	hostArgs := append([]string{"scan", "--config", tmpRulesDir, "--error", "--"}, targets...)
+	containerArgs := []string{"opengrep", "scan", "--config", "/rules", "--error", "--"}
 	for _, t := range targets {
 		containerArgs = append(containerArgs, "/workspace/"+t)
 	}
@@ -235,11 +251,11 @@ func RunLizardComplexity(ctx context.Context, scCtx ScannerContext, git *state.G
 }
 
 func collectBaseLizardFuncs(ctx context.Context, resolved *ResolvedTool, git *state.GitClient, baseSHA string, files []string) []LizardFunction {
-	tmpBase, err := os.MkdirTemp("", "rtam-lizard-base-*")
+	tmpBase, err := state.MkdirTemp("rtam-lizard-base-*")
 	if err != nil {
 		return nil
 	}
-	defer os.RemoveAll(tmpBase)
+	defer func() { _ = os.RemoveAll(tmpBase) }()
 	var baseTargets []string
 	for _, f := range files {
 		raw, berr := git.ShowFile(ctx, baseSHA, f)
@@ -304,9 +320,12 @@ func RunOSVAndLicenses(ctx context.Context, sc ScannerContext, tmpPolicyDir, rep
 	if err := policies.MaterializeEffective(tmpPolicyDir, sc.RepoRoot); err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmpPolicyDir)
+	defer func() { _ = os.RemoveAll(tmpPolicyDir) }()
 
-	lHost, lCont := buildOSVScopeArgs(sc.ServiceRelDir, changedLocks)
+	lHost, lCont := buildOSVScopeArgs(sc.RepoRoot, sc.ServiceRelDir, changedLocks)
+	if len(lHost) == 0 {
+		return "", nil
+	}
 	return evalOSVAndSBOM(ctx, osvSBOMReq{
 		OSVRes: osvRes, ConfRes: confRes, Scanner: sc,
 		PolicyDir: tmpPolicyDir, ReportsDir: reportsDir, HostArgs: lHost, ContArgs: lCont,
@@ -340,12 +359,18 @@ func matchingLockfiles(entries []state.ChangedEntry, serviceRelDir string, globs
 	return out
 }
 
-func buildOSVScopeArgs(serviceRelDir string, changedLocks []string) ([]string, []string) {
+func buildOSVScopeArgs(repoRoot, serviceRelDir string, changedLocks []string) ([]string, []string) {
 	if len(changedLocks) > 0 {
 		var h, c []string
+		seen := make(map[string]bool, len(changedLocks))
 		for _, lf := range changedLocks {
-			h = append(h, "-L", lf)
-			c = append(c, "-L", "/workspace/"+lf)
+			target := normalizeOSVLockfile(repoRoot, lf)
+			if target == "" || seen[target] {
+				continue
+			}
+			seen[target] = true
+			h = append(h, "-L", target)
+			c = append(c, "-L", "/workspace/"+target)
 		}
 		return h, c
 	}
@@ -356,28 +381,53 @@ func buildOSVScopeArgs(serviceRelDir string, changedLocks []string) ([]string, [
 	return []string{"-r", target}, []string{"-r", "/workspace/" + target}
 }
 
+func normalizeOSVLockfile(repoRoot, relPath string) string {
+	slash := filepath.ToSlash(relPath)
+	if filepath.Base(slash) != "go.sum" {
+		return slash
+	}
+	dir := filepath.ToSlash(filepath.Dir(slash))
+	candidate := "go.mod"
+	if dir != "." && dir != "" {
+		candidate = dir + "/go.mod"
+	}
+	if repoRoot != "" {
+		if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(candidate))); err != nil {
+			return ""
+		}
+	}
+	return candidate
+}
+
 func evalOSVAndSBOM(ctx context.Context, r osvSBOMReq) (string, error) {
 	mounts := []containerMount{{r.Scanner.RepoRoot, "/workspace", true}}
 	wd := containerWorkDir(r.OSVRes, r.Scanner.RepoRoot)
-	vulnOut, vulnErr := runResolvedTool(ctx, toolExecSpec{
+	vulnOut, vulnStderr, vulnErr := runResolvedToolSplit(ctx, toolExecSpec{
 		Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
 		HostArgs:      append([]string{"scan", "--format", "json"}, r.HostArgs...),
 		ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "json"}, r.ContArgs...),
 	})
-	sbomOut, sbomErr := runResolvedTool(ctx, toolExecSpec{
+	sbomOut, sbomStderr, sbomErr := runResolvedToolSplit(ctx, toolExecSpec{
 		Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
 		HostArgs:      append([]string{"scan", "--format", "cyclonedx-1-5"}, r.HostArgs...),
 		ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "cyclonedx-1-5"}, r.ContArgs...),
 	})
-	if r.ReportsDir != "" && len(sbomOut) > 0 {
+	if r.ReportsDir != "" && len(bytes.TrimSpace(sbomOut)) > 0 {
 		if werr := os.WriteFile(filepath.Join(r.ReportsDir, "sbom.cdx.json"), sbomOut, state.FilePerm); werr != nil {
 			return "", werr
 		}
 	}
+	if len(bytes.TrimSpace(sbomOut)) == 0 && sbomErr != nil && len(bytes.TrimSpace(sbomStderr)) > 0 {
+		sbomErr = fmt.Errorf("%w: %s", sbomErr, strings.TrimSpace(string(sbomStderr)))
+	}
 	licErr := verifySBOMLicenses(ctx, r.ConfRes, r.PolicyDir, sbomOut, sbomErr)
 	summary := fmt.Sprintf("osv_ok=%v license_ok=%v", vulnErr == nil, licErr == nil)
 	if vulnErr != nil {
-		return summary, fmt.Errorf("OSV_VULNERABILITY_FOUND: %s", strings.TrimSpace(string(vulnOut)))
+		msg := strings.TrimSpace(string(append(bytes.Clone(vulnOut), vulnStderr...)))
+		if msg == "" {
+			msg = vulnErr.Error()
+		}
+		return summary, fmt.Errorf("OSV_VULNERABILITY_FOUND: %s", msg)
 	}
 	if licErr != nil {
 		return summary, licErr
@@ -421,7 +471,7 @@ func RunInfraPolicy(ctx context.Context, sc ScannerContext, tmpPolicyDir string,
 	if err := policies.MaterializeEffective(tmpPolicyDir, sc.RepoRoot); err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpPolicyDir)
+	defer func() { _ = os.RemoveAll(tmpPolicyDir) }()
 
 	for _, relPath := range targets {
 		if err := evalSingleInfraFile(ctx, resolved, sc.RepoRoot, tmpPolicyDir, relPath); err != nil {

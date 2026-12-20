@@ -21,11 +21,9 @@ type BreakGlassInfo struct {
 
 // ParseBreakGlassTrailers inspects git commit messages in baseSHA..headSHA (or headSHA) for break-glass trailers.
 func ParseBreakGlassTrailers(ctx context.Context, repoRoot, baseSHA, headSHA string) (*BreakGlassInfo, error) {
-	revRange := headSHA
+	revRange := headSHA + "^!"
 	if baseSHA != "" && baseSHA != headSHA {
 		revRange = baseSHA + ".." + headSHA
-	} else {
-		revRange = headSHA + "^!"
 	}
 	gc := &state.GitClient{RepoRoot: repoRoot}
 	outStr, err := gc.LogMessages(ctx, revRange)
@@ -74,7 +72,7 @@ func NotifyBreakGlassWebhook(ctx context.Context, webhookURL string, commitSHA s
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("break-glass webhook returned HTTP %d", resp.StatusCode)
 	}

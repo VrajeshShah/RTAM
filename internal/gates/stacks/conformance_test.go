@@ -64,9 +64,10 @@ func runSingleStackConformance(ctx context.Context, t *testing.T, name string) {
 
 func buildConformanceConfig(name string) *config.RepoConfig {
 	fmtName := "junit"
-	if name == "go" {
+	switch name {
+	case "go":
 		fmtName = "go-json"
-	} else if name == "dotnet" {
+	case "dotnet":
 		fmtName = "trx"
 	}
 	return &config.RepoConfig{

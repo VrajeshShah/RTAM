@@ -51,4 +51,21 @@ func TestNormalizedMutationParsersAndThresholds(t *testing.T) {
 	if tWarn.Status != MutationPass {
 		t.Fatalf("expected warn on timeout to PASS, got %+v", tWarn)
 	}
+
+	// Mutmut v3 plain-text status lines + invalid JSON/XML error paths + efficacy fail.
+	v3Text := "mut1: killed\nmut2: killed\nmut3: killed\nmut4: killed\nmut5: survived\n"
+	v3Res, err := ParseMutmutJSON([]byte(v3Text), cfg)
+	if err != nil || v3Res.Status != MutationPass || v3Res.Killed != 4 || v3Res.Lived != 1 {
+		t.Fatalf("expected mutmut v3 text 4/1 PASS, got %+v %v", v3Res, err)
+	}
+	if _, err := ParseStrykerJSON([]byte(`{bad`), cfg); err == nil {
+		t.Fatal("expected Stryker parse error")
+	}
+	if _, err := ParsePITestXML([]byte(`<bad`), cfg); err == nil {
+		t.Fatal("expected PITest parse error")
+	}
+	lowEff := EvaluateMutationThresholds(MutationResult{Killed: 1, Lived: 9}, cfg)
+	if lowEff.Status != MutationEfficacyFailed {
+		t.Fatalf("expected EFFICACY_BELOW_THRESHOLD, got %+v", lowEff)
+	}
 }

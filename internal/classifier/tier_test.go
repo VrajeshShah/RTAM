@@ -98,6 +98,15 @@ func assertProvisionalAndTargetPaths(t *testing.T) {
 	if got := EffectiveTier(0, 0, 2, 0); got != 2 {
 		t.Fatalf("expected floor 2, got %d", got)
 	}
+	if got := EffectiveTier(5, 0, 0, 0); got != 2 {
+		t.Fatalf("expected clamp to 2, got %d", got)
+	}
+	if rel := stripServiceRel("services/api/main.go", "services/api"); rel != "main.go" {
+		t.Fatalf("stripServiceRel failed: %q", rel)
+	}
+	if rel := stripServiceRel("other/main.go", "services/api"); rel != "other/main.go" {
+		t.Fatalf("expected stripServiceRel unchanged for outside path, got %q", rel)
+	}
 	provCfg := &config.RepoConfig{
 		TestPaths: []string{"**/*_test.go"},
 		RiskTriggers: config.RiskTriggersConfig{

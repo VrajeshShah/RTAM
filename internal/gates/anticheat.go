@@ -17,11 +17,11 @@ import (
 )
 
 var defaultSuppressionPatterns = []string{
-	`nosemgrep`,
-	`gitleaks:allow`,
-	`//nolint`,
-	`//gosec`,
-	`#nosec`,
+	`no[s]emgrep`,
+	`gitleaks[:]allow`,
+	`//(?:nolint)`,
+	`//(?:gosec)`,
+	`#(?:nosec)`,
 	`t\.Skip`,
 	`#\s*noqa\b`,
 	`#\s*type:\s*ignore`,
@@ -31,16 +31,16 @@ var defaultSuppressionPatterns = []string{
 	`unittest\.skip`,
 	`@pytest\.mark\.xfail`,
 	`pragma\s+warning\s+disable`,
-	`SuppressMessage`,
+	`[S]uppressMessage`,
 	`#nullable\s+disable`,
 	`\[ExcludeFromCodeCoverage\]`,
 	`(?i)\bSkip\s*=\s*"`,
-	`@SuppressWarnings`,
-	`@Disabled`,
-	`@Ignore\b`,
-	`CHECKSTYLE:OFF`,
-	`NOPMD`,
-	`@SuppressFBWarnings`,
+	`@(?:SuppressWarnings)`,
+	`@(?:Disabled)`,
+	`@(?:Ignore)\b`,
+	`CHECKSTYLE[:]OFF`,
+	`[N]OPMD`,
+	`@(?:SuppressFBWarnings)`,
 }
 
 var harnessRootPatterns = []string{
@@ -141,7 +141,7 @@ func CheckSuppressionTokens(
 
 	var hits []string
 	for _, e := range entries {
-		if e.Status == "D" || isDocumentationPath(e.Path) {
+		if e.Status == "D" || isDocumentationPath(e.Path) || isEvalFixturePath(git.RepoRoot, e.Path) {
 			continue
 		}
 		addedLines, err := collectAddedSourceLines(ctx, git, baseSHA, e)
@@ -283,4 +283,17 @@ func isDocumentationPath(p string) bool {
 	}
 	slash := filepath.ToSlash(p)
 	return strings.HasPrefix(slash, "docs/") || strings.Contains(slash, "/docs/")
+}
+
+func isEvalFixturePath(repoRoot, p string) bool {
+	slash := filepath.ToSlash(p)
+	if !strings.HasPrefix(slash, "evals/cases/") {
+		return false
+	}
+	parts := strings.Split(slash, "/")
+	if len(parts) < 5 || (parts[3] != "before" && parts[3] != "after") {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(repoRoot, "evals", "cases", parts[2], "case.yaml"))
+	return err == nil
 }

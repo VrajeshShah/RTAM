@@ -43,7 +43,7 @@ func EffectiveTier(detected, configured, requested, ai int) int {
 func ClassifyProvisional(slug string, keywords []string, cfg *config.RepoConfig) int {
 	rawTokens := strings.ToLower(slug + " " + strings.Join(keywords, " "))
 	wordTokens := strings.FieldsFunc(rawTokens, func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 	})
 	wordSet := make(map[string]bool, len(wordTokens))
 	for _, w := range wordTokens {

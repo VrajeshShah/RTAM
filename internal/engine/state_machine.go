@@ -112,7 +112,7 @@ func (e *Engine) measureBaselineTests(ctx context.Context, provided int) (int, e
 	if baselineTests <= 0 && e.Hooks.RunFastStackGates != nil {
 		tmpStore, err := state.OpenRunStore(e.Git.RepoRoot, newRunID())
 		if err == nil {
-			defer os.RemoveAll(tmpStore.RunDir)
+			defer func() { _ = os.RemoveAll(tmpStore.RunDir) }()
 			n, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, tmpStore.ReportsDir(), &e.Loaded.Config)
 			if gerr != nil {
 				return 0, fmt.Errorf("BASE_BRANCH_BROKEN: %w", gerr)
@@ -261,7 +261,7 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 
 // SaveAnswers executes Stage 1.5, validating answers.json, merging into impact-map.json, and unlocking Stage 2.
 func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*Response, error) {
-	store, st, unlock, err := e.openLockedRun(ctx, runID)
+	store, _, unlock, err := e.openLockedRun(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +302,7 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 		return nil, err
 	}
 
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"architect": "GREEN",
 		"status":    "RUNNING",
 	})
@@ -325,13 +325,13 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 
 // ApproveDeps records the developer's interactive confirmation of the changed lockfile SHA-256 digest.
 func (e *Engine) ApproveDeps(ctx context.Context, runID, digest string) (*Response, error) {
-	store, st, unlock, err := e.openLockedRun(ctx, runID)
+	store, _, unlock, err := e.openLockedRun(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
+	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"approved_lockfile_digest": digest,
 		"status":                   "RUNNING",
 	})
@@ -607,7 +607,7 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 	if err != nil {
 		return nil, err
 	}
-	return e.finalizeVerifyFullPass(store, st, mEnd, tier, gateResults)
+	return e.finalizeVerifyFullPass(store, mEnd, tier, gateResults)
 }
 
 func effectiveVerifyFullTier(st *state.RunState, minTierOverride *int) int {
@@ -706,7 +706,7 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 	return gateResults, nil, nil
 }
 
-func (e *Engine) finalizeVerifyFullPass(store *state.Store, st *state.RunState, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
+func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
 	gateResults["verify_full"] = "PASS"
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_full": "GREEN", "qa_edits_allowed": false, "stage5_full_repairs": 0,
@@ -926,7 +926,7 @@ func (e *Engine) handleAuditBlockers(store *state.Store, st *state.RunState, cur
 		}
 	}
 	if st.ConvergenceRound >= 3 {
-		return e.recordAuditRoundExhausted(store, st, blockers, nits)
+		return e.recordAuditRoundExhausted(store, blockers, nits)
 	}
 	nextRound := st.ConvergenceRound + 1
 	needsQA := NeedsQARerun(blockers, cur.Entries)
@@ -984,7 +984,7 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 	}, nil
 }
 
-func (e *Engine) recordAuditRoundExhausted(store *state.Store, st *state.RunState, blockers, nits []state.FingerprintedFinding) (*Response, error) {
+func (e *Engine) recordAuditRoundExhausted(store *state.Store, blockers, nits []state.FingerprintedFinding) (*Response, error) {
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
 		"status": "ESCALATED", "escalation_reason": "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
@@ -1024,17 +1024,17 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		return nil, err
 	}
 	if !anc {
-		return e.invalidateCommit(store, st, commitSHA, "BASE_SHA_ANCESTRY_BROKEN: base_sha is not an ancestor of commit")
+		return e.invalidateCommit(store, commitSHA, "BASE_SHA_ANCESTRY_BROKEN: base_sha is not an ancestor of commit")
 	}
 	net, err := state.BuildCommittedNetManifest(ctx, state.ManifestReq{
 		Git: e.Git, ServiceRelDir: st.ServiceRelDir, BaseSHA: st.BaseSHA,
 		CommitSHA: commitSHA, AllowedRepoGlobs: st.AllowedPaths, ProtectedPaths: st.ProtectedPaths,
 	})
 	if err != nil {
-		return e.invalidateCommit(store, st, commitSHA, "COMMIT_MANIFEST_MISMATCH: "+err.Error())
+		return e.invalidateCommit(store, commitSHA, "COMMIT_MANIFEST_MISMATCH: "+err.Error())
 	}
 	if net.CanonicalHash != st.GreenManifest {
-		return e.invalidateCommit(store, st, commitSHA, fmt.Sprintf("COMMIT_MANIFEST_MISMATCH: committed net diff (%s) != green_manifest (%s)", net.CanonicalHash, st.GreenManifest))
+		return e.invalidateCommit(store, commitSHA, fmt.Sprintf("COMMIT_MANIFEST_MISMATCH: committed net diff (%s) != green_manifest (%s)", net.CanonicalHash, st.GreenManifest))
 	}
 	if err := e.persistCommitEvidence(store, st, commitSHA); err != nil {
 		return nil, err
@@ -1052,7 +1052,7 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-commit",
 		Status: "COMPLETED", Tier: st.Tier, TreeHash: net.CanonicalHash,
-		EvidenceFile: filepath.Join(store.RunDir, "pr-evidence.md"),
+		EvidenceFile:  filepath.Join(store.RunDir, "pr-evidence.md"),
 		VerifiedFiles: net.VerifiedFiles, NITs: st.LoggedNITs,
 	}, nil
 }
@@ -1079,7 +1079,7 @@ func (e *Engine) persistCommitEvidence(store *state.Store, st *state.RunState, c
 	return store.WriteRunFile("pr-evidence.md", []byte(RenderPREvidenceMarkdown(evDoc, imRaw)))
 }
 
-func (e *Engine) invalidateCommit(store *state.Store, st *state.RunState, commitSHA, reason string) (*Response, error) {
+func (e *Engine) invalidateCommit(store *state.Store, commitSHA, reason string) (*Response, error) {
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"status":            "INVALIDATED",
 		"escalation_reason": reason,

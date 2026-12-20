@@ -23,16 +23,16 @@ const (
 
 // MutationResult is the stack-agnostic normalized differential mutation result.
 type MutationResult struct {
-	Killed            int            `json:"killed"`
-	Lived             int            `json:"lived"`
-	TimedOut          int            `json:"timed_out"`
-	NotCovered        int            `json:"not_covered"`
-	NotViable         int            `json:"not_viable"`
-	EfficacyPct       float64        `json:"efficacy_pct"`
-	CoveragePct       float64        `json:"coverage_pct"`
-	CampaignTimedOut  bool           `json:"campaign_timed_out"`
-	Status            MutationStatus `json:"status"`
-	Reason            string         `json:"reason,omitempty"`
+	Killed           int            `json:"killed"`
+	Lived            int            `json:"lived"`
+	TimedOut         int            `json:"timed_out"`
+	NotCovered       int            `json:"not_covered"`
+	NotViable        int            `json:"not_viable"`
+	EfficacyPct      float64        `json:"efficacy_pct"`
+	CoveragePct      float64        `json:"coverage_pct"`
+	CampaignTimedOut bool           `json:"campaign_timed_out"`
+	Status           MutationStatus `json:"status"`
+	Reason           string         `json:"reason,omitempty"`
 }
 
 // EvaluateMutationThresholds computes efficacy_pct, coverage_pct, and enforces thresholds cleanly.
