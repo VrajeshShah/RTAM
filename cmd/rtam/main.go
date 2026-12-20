@@ -103,7 +103,7 @@ Usage:
   rtam verify-commit --run-id <id> [--commit <sha>] [--root <dir>] [--json]
   rtam evidence export --run-id <id> --output <path> [--format json|md] [--root <dir>]
   rtam verify [--fast|--full] [--ci] [--base <sha>] [--baseline-tests <N>] [--tier 0|1|2] [--allow-policy-change] [--root <dir>] [--json]
-  rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--gate-image <image>] [--strict-complexity] [--json]
+  rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--gate-image <image>] [--strict-complexity] [--include-tests] [--json]
   rtam review [--base <sha>] [--head <ref>] [--full] [--verdicts-dir <dir>] [--output <path>] [--allow-policy-change] [--root <dir>] [--json]
   rtam clean [--run-id <id> | --all] [--root <dir>] [--json]
   rtam capture-rule --id <name> --type <opengrep|rego> [--incident <ID>] [--platform-root <dir>] [--json]

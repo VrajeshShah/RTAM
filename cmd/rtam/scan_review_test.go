@@ -75,7 +75,9 @@ func TestDetectStackAndZeroConfigScan(t *testing.T) {
 	if err := os.MkdirAll(repStrict, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	strictReport := runWholeRepoChecks(ctx, repo, strictRel, tmpStrict, repStrict, &strictCfg)
+	strictReport := runWholeRepoChecks(ctx, scanRunReq{
+		Root: repo, ServiceRelDir: strictRel, TmpDir: tmpStrict, ReportsDir: repStrict, Config: &strictCfg,
+	})
 	foundLizardFail := false
 	for _, c := range strictReport.Checks {
 		if c.Name == "lizard" && c.Status == "FAIL" {
@@ -112,7 +114,9 @@ func TestScanCollectsAllFailuresAndSkipsUnknownStack(t *testing.T) {
 	if err := os.MkdirAll(reportsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	report := runWholeRepoChecks(ctx, dir, rel, tmpDir, reportsDir, &cfg)
+	report := runWholeRepoChecks(ctx, scanRunReq{
+		Root: dir, ServiceRelDir: rel, TmpDir: tmpDir, ReportsDir: reportsDir, Config: &cfg,
+	})
 	if report.Status != "FAIL" {
 		t.Fatalf("expected FAIL report, got %+v", report)
 	}
@@ -233,7 +237,7 @@ func TestScanAndReviewHelpers(t *testing.T) {
 	if r := runScanJSCPD(context.Background(), gates.ScannerContext{}, cfgOff); r.Status != "SKIPPED" {
 		t.Fatalf("expected jscpd SKIPPED, got %+v", r)
 	}
-	if r := runScanLizard(context.Background(), gates.ScannerContext{}, cfgOff); r.Status != "SKIPPED" {
+	if r := runScanLizard(context.Background(), gates.ScannerContext{}, cfgOff, false); r.Status != "SKIPPED" {
 		t.Fatalf("expected lizard SKIPPED, got %+v", r)
 	}
 	if rs := runScanStackAnalyzers(context.Background(), t.TempDir(), ".", t.TempDir(), cfgOff); len(rs) != 1 || rs[0].Status != "SKIPPED" {

@@ -40,6 +40,7 @@ type scanCLIOpts struct {
 	StackOverride    string
 	GateImage        string
 	StrictComplexity bool
+	IncludeTests     bool
 	JSONOut          bool
 }
 
@@ -66,7 +67,10 @@ func cmdScan(ctx context.Context, args []string) error {
 		return err
 	}
 
-	report := runWholeRepoChecks(ctx, absRoot, serviceRelDir, tmpDir, reportsDir, &cfg)
+	report := runWholeRepoChecks(ctx, scanRunReq{
+		Root: absRoot, ServiceRelDir: serviceRelDir, TmpDir: tmpDir, ReportsDir: reportsDir,
+		Config: &cfg, IncludeTests: opts.IncludeTests,
+	})
 	if opts.JSONOut {
 		if err := printJSON(report); err != nil {
 			return err
@@ -86,13 +90,15 @@ func parseScanArgs(args []string) (scanCLIOpts, error) {
 	stackFlag := fsFlags.String("stack", "", "override stack detection: go|python|dotnet|java")
 	gateImage := fsFlags.String("gate-image", "", "override gate-runner container image")
 	strictComp := fsFlags.Bool("strict-complexity", false, "enforce NASA-inspired 60 NLOC function ceiling")
+	includeTests := fsFlags.Bool("include-tests", false, "include test_paths in whole-repo complexity checks")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON report")
 	if err := fsFlags.Parse(args); err != nil {
 		return scanCLIOpts{}, err
 	}
 	return scanCLIOpts{
 		Root: *root, StackOverride: strings.TrimSpace(*stackFlag),
-		GateImage: strings.TrimSpace(*gateImage), StrictComplexity: *strictComp, JSONOut: *jsonOut,
+		GateImage: strings.TrimSpace(*gateImage), StrictComplexity: *strictComp,
+		IncludeTests: *includeTests, JSONOut: *jsonOut,
 	}, nil
 }
 
@@ -181,17 +187,26 @@ func defaultTestPathsForStack(stack string) []string {
 	}
 }
 
-func runWholeRepoChecks(ctx context.Context, absRoot, serviceRelDir, tmpDir, reportsDir string, cfg *config.RepoConfig) ScanReport {
+type scanRunReq struct {
+	Root          string
+	ServiceRelDir string
+	TmpDir        string
+	ReportsDir    string
+	Config        *config.RepoConfig
+	IncludeTests  bool
+}
+
+func runWholeRepoChecks(ctx context.Context, req scanRunReq) ScanReport {
 	sc := gates.ScannerContext{
-		RepoRoot: absRoot, ServiceRelDir: serviceRelDir, ReportsDir: reportsDir, GateImage: cfg.GateImage,
+		RepoRoot: req.Root, ServiceRelDir: req.ServiceRelDir, ReportsDir: req.ReportsDir, GateImage: req.Config.GateImage,
 	}
-	report := ScanReport{Root: absRoot, Stack: cfg.Stack, Status: "PASS"}
-	appendScanCheck(&report, runScanGitleaks(ctx, absRoot, cfg.GateImage))
-	appendScanCheck(&report, runScanOpenGrep(ctx, absRoot, filepath.Join(tmpDir, "og-rules"), cfg.GateImage))
-	appendScanCheck(&report, runScanOSV(ctx, sc, filepath.Join(tmpDir, "lic-pol"), reportsDir, cfg.RiskTriggers.Lockfiles))
-	appendScanCheck(&report, runScanJSCPD(ctx, sc, cfg))
-	appendScanCheck(&report, runScanLizard(ctx, sc, cfg))
-	for _, res := range runScanStackAnalyzers(ctx, absRoot, serviceRelDir, reportsDir, cfg) {
+	report := ScanReport{Root: req.Root, Stack: req.Config.Stack, Status: "PASS"}
+	appendScanCheck(&report, runScanGitleaks(ctx, req.Root, req.Config.GateImage))
+	appendScanCheck(&report, runScanOpenGrep(ctx, req.Root, filepath.Join(req.TmpDir, "og-rules"), req.Config.GateImage))
+	appendScanCheck(&report, runScanOSV(ctx, sc, filepath.Join(req.TmpDir, "lic-pol"), req.ReportsDir, req.Config.RiskTriggers.Lockfiles))
+	appendScanCheck(&report, runScanJSCPD(ctx, sc, req.Config))
+	appendScanCheck(&report, runScanLizard(ctx, sc, req.Config, req.IncludeTests))
+	for _, res := range runScanStackAnalyzers(ctx, req.Root, req.ServiceRelDir, req.ReportsDir, req.Config) {
 		appendScanCheck(&report, res)
 	}
 	return report
@@ -241,11 +256,11 @@ func runScanJSCPD(ctx context.Context, sc gates.ScannerContext, cfg *config.Repo
 	return ScanCheckResult{Name: "jscpd", Status: status, Summary: fmt.Sprintf("%d duplicate blocks", dups)}
 }
 
-func runScanLizard(ctx context.Context, sc gates.ScannerContext, cfg *config.RepoConfig) ScanCheckResult {
+func runScanLizard(ctx context.Context, sc gates.ScannerContext, cfg *config.RepoConfig, includeTests bool) ScanCheckResult {
 	if cfg.Quality.Complexity.Enabled != nil && !*cfg.Quality.Complexity.Enabled {
 		return ScanCheckResult{Name: "lizard", Status: "SKIPPED", Summary: "disabled in config"}
 	}
-	violations, err := gates.RunWholeTreeLizard(ctx, sc, cfg)
+	violations, err := gates.RunWholeTreeLizard(ctx, sc, cfg, includeTests)
 	if err != nil {
 		return ScanCheckResult{Name: "lizard", Status: "FAIL", Details: splitNonEmptyLines(err.Error(), 20)}
 	}

@@ -192,7 +192,8 @@ func RunWholeTreeJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoC
 }
 
 // RunWholeTreeLizard runs complexity checks across the whole repository against the configured ceilings.
-func RunWholeTreeLizard(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig) ([]string, error) {
+// Test paths are skipped unless includeTests is true (matching diff-scoped verify behavior).
+func RunWholeTreeLizard(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig, includeTests bool) ([]string, error) {
 	resolved, err := ResolveTool(ctx, ToolSpec{Name: "lizard"}, sc.GateImage, sc.CIMode)
 	if err != nil {
 		return nil, err
@@ -201,6 +202,13 @@ func RunWholeTreeLizard(ctx context.Context, sc ScannerContext, cfg *config.Repo
 	for _, d := range cfg.Manifest.ExcludedBuildDirs {
 		if d = strings.Trim(filepath.ToSlash(d), "/"); d != "" {
 			excludes = append(excludes, "*/"+d+"/*")
+		}
+	}
+	if !includeTests {
+		for _, tp := range cfg.TestPaths {
+			if tp = strings.TrimSpace(filepath.ToSlash(tp)); tp != "" {
+				excludes = append(excludes, "*/"+strings.TrimPrefix(tp, "**/"))
+			}
 		}
 	}
 	hostArgs := []string{"-ENS", "--csv"}

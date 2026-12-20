@@ -417,7 +417,7 @@ func TestWholeTreeScannersWithFakeTools(t *testing.T) {
 	if dups, err := RunWholeTreeJSCPD(ctx, sc, cfg); err != nil || dups != 0 {
 		t.Fatalf("RunWholeTreeJSCPD: %d %v", dups, err)
 	}
-	if viols, err := RunWholeTreeLizard(ctx, sc, cfg); err != nil || len(viols) != 0 {
+	if viols, err := RunWholeTreeLizard(ctx, sc, cfg, false); err != nil || len(viols) != 0 {
 		t.Fatalf("RunWholeTreeLizard: %v %v", viols, err)
 	}
 
@@ -431,7 +431,7 @@ func TestWholeTreeScannersWithFakeTools(t *testing.T) {
 		t.Fatal("expected opengrep failure")
 	}
 	installFakeBin(t, binDir, "lizard", "echo liz; exit 1")
-	if _, err := RunWholeTreeLizard(ctx, sc, cfg); err == nil {
+	if _, err := RunWholeTreeLizard(ctx, sc, cfg, false); err == nil {
 		t.Fatal("expected lizard failure")
 	}
 	installFakeBin(t, binDir, "jscpd", `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo 'not-json' > "$a/jscpd-report.json"; fi; prev="$a"; done`)
