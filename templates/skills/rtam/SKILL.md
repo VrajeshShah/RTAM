@@ -49,3 +49,13 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
     Stage and commit **only** `verified_files` from `check-audit`:
     `git add -- <verified_files> && git commit -m "<conventional-commit>"`
     Then run `rtam verify-commit --run-id <id> --json` and report `evidence_file` and logged `nits`.
+
+## Additional Read-Only Workflows
+
+* **Review someone else's PR (`rtam review`):**
+  1. Run `rtam review --base <base-sha> [--head <ref>] [--full] [--output <path>] [--json]`.
+  2. If `status == "AWAITING_AUDITS"`, run read-only `steps/04-spec-audit.md` (plus `steps/05-security-audit.md` when `tier > 0`), write `spec-verdict.json` (and `security-verdict.json`) to a temp dir, then re-run with `--verdicts-dir <dir>` to get the final `APPROVE` / `CHANGES_REQUESTED` verdict.
+* **Full zero-diff repo scan (`rtam scan`):**
+  Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--strict-complexity] [--include-tests] [--json]`. Works with no `rtam.yaml` and no git diff; skips `test_paths` in complexity checks unless `--include-tests` is passed.
+
+*Note:* Config resolves repo `rtam.yaml` (team mode, `rtam init --team`) over personal zero-footprint `~/.rtam/configs/<repo_id>/rtam.yaml` (default `rtam init`).

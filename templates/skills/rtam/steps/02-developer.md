@@ -8,4 +8,5 @@ Role: Implementation engineer.
 3. Implement changes strictly within `allowed_paths`. Never edit `protected_paths` or policy files, and never add suppression comments (`nolint`, `noqa`, `nosemgrep`, `.skip`).
 4. Add structured logging (never log secrets/tokens), unit tests, property/fuzz tests, and concurrent stress tests for stateful/Tier 2 paths.
 5. Keep complexity low (`CCN <= 15`, `nesting <= 4`, `NLOC <= 80`, `params <= 6`), avoid duplicate blocks, and maintain `>= 80%` diff line coverage.
-6. Never run `git commit` during implementation.
+6. Follow design-safety rules enforced by OpenGrep: no `goto`, no `eval`/`exec`/`pickle.load*`/`BinaryFormatter`/`Runtime.getRuntime().exec`, explicit HTTP timeouts (`http.Client{Timeout: ...}`), and parameterized SQL (never string-interpolated).
+7. Never run `git commit` during implementation.

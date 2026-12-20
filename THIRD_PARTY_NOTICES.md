@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-RTAM (`github.com/rtam-dev/rtam`) itself—including all Go source code, schemas, templates, RTAM-authored OpenGrep rules (`policies/opengrep/` and `containers/gate-runner/rules/opengrep/`), and RTAM-authored OPA Rego policies (`policies/*.rego`)—is licensed under the [MIT License](LICENSE).
+RTAM (`github.com/rtam-dev/rtam`) itself—including all Go source code, schemas, templates, RTAM-authored OpenGrep rules (`containers/gate-runner/rules/opengrep/`), and RTAM-authored OPA Rego policies (`policies/*.rego`)—is licensed under the [MIT License](LICENSE).
 
 RTAM does **not** vendor or redistribute `semgrep/semgrep-rules` (Semgrep Rules License v1.0) or `opengrep/opengrep-rules` (source-available/Commons Clause terms). Users wishing to apply third-party rule packs must supply or fetch them directly into their own environment under those upstream terms.
 
@@ -30,3 +30,7 @@ When building or distributing the optional `rtam-gates` container image, the ima
 | Lizard | `github.com/terryyin/lizard` | MIT |
 | jscpd | `github.com/kucherenko/jscpd` | MIT |
 | OpenGrep (CLI engine) | `github.com/opengrep/opengrep` | LGPL-2.1 |
+
+## Host Stack Tools (Invoked as External CLIs, Not Bundled)
+
+Depending on the repository's `stack`, RTAM invokes standard upstream ecosystem tools installed on the host/CI runner (never linked or redistributed by RTAM). Notable licenses include: `golangci-lint` (GPL-3.0), `checkstyle` (LGPL-2.1), `spotbugs` (LGPL-2.1), `mutmut` (BSD-3-Clause), `staticcheck` / `govulncheck` / `ruff` / `mypy` / `pyright` / `pytest` / `vulture` / `gremlins` / `stryker` / `spotless` / `jacoco` / `pitest` / `dependency-check` (MIT / Apache-2.0 / BSD).
