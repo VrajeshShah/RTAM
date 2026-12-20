@@ -156,7 +156,20 @@ func checkComposeServiceHostSafety(svcName string, svc map[string]any) error {
 			}
 		}
 	}
+	if secOpts, ok := svc["security_opt"].([]any); ok {
+		for _, opt := range secOpts {
+			norm := strings.ToLower(strings.TrimSpace(fmt.Sprint(opt)))
+			if isUnsafeSecurityOpt(norm) {
+				return fmt.Errorf("COMPOSE_REJECTED (%s): unsafe security_opt %q is disallowed", svcName, opt)
+			}
+		}
+	}
 	return nil
+}
+
+func isUnsafeSecurityOpt(norm string) bool {
+	norm = strings.ReplaceAll(norm, ":", "=")
+	return norm == "apparmor=unconfined" || norm == "seccomp=unconfined" || norm == "label=disable"
 }
 
 func checkComposeExtraHosts(svcName string, raw any) error {

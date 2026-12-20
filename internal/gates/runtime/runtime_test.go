@@ -24,6 +24,9 @@ func TestSanitizeComposeRejectsUnsafeAndGeneratesInternalNetwork(t *testing.T) {
 		{"host ports", `{"services":{"app":{"image":"app:latest","ports":["8080:8080"]}}}`},
 		{"dangerous cap", `{"services":{"app":{"image":"app:latest","cap_add":["SYS_ADMIN"]}}}`},
 		{"host-gateway", `{"services":{"app":{"image":"app:latest","extra_hosts":["host.docker.internal:host-gateway"]}}}`},
+		{"apparmor unconfined", `{"services":{"app":{"image":"app:latest","security_opt":["apparmor=unconfined"]}}}`},
+		{"seccomp unconfined", `{"services":{"app":{"image":"app:latest","security_opt":["seccomp:unconfined"]}}}`},
+		{"label disable", `{"services":{"app":{"image":"app:latest","security_opt":["label=disable"]}}}`},
 	}
 
 	for _, tc := range unsafeCases {
@@ -154,7 +157,7 @@ func TestSchemathesisAuthWrapperPreservesBaseURL(t *testing.T) {
 		t.Fatalf("wrapper failed: %v\n%s", err, out)
 	}
 	got := string(out)
-	if !strings.Contains(got, "--base-url\nhttp://app:8080\n") || !strings.Contains(got, "-H\nAuthorization: Bearer s$cr'et\n") {
+	if !strings.Contains(got, "--url\nhttp://app:8080\n") || !strings.Contains(got, "-H\nAuthorization: Bearer s$cr'et\n") {
 		t.Fatalf("unexpected schemathesis argv:\n%s", got)
 	}
 }

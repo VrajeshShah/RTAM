@@ -137,13 +137,36 @@ func BuildSetupPlan(ctx context.Context, stacks []string, mode, gateImage, platf
 	return plan
 }
 
-// PromptChoice reads a line from in with a default fallback when empty.
+// PromptChoice reads a single line from in without over-reading buffered/piped input,
+// returning defVal when input is empty or EOF is reached before any text.
 func PromptChoice(in io.Reader, out io.Writer, prompt, defVal string) string {
 	_, _ = fmt.Fprintf(out, "%s [%s]: ", prompt, defVal)
-	r := bufio.NewReader(in)
-	line, err := r.ReadString('\n')
-	if err != nil && len(line) == 0 {
-		return defVal
+	var line string
+	if br, ok := in.(*bufio.Reader); ok {
+		l, err := br.ReadString('\n')
+		if err != nil && len(l) == 0 {
+			return defVal
+		}
+		line = l
+	} else {
+		var buf []byte
+		var b [1]byte
+		for {
+			n, err := in.Read(b[:])
+			if n > 0 {
+				if b[0] == '\n' {
+					break
+				}
+				buf = append(buf, b[0])
+			}
+			if err != nil {
+				break
+			}
+		}
+		if len(buf) == 0 {
+			return defVal
+		}
+		line = string(buf)
 	}
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {

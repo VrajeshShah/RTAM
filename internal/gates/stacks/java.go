@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/rtam-dev/rtam/internal/gates"
 )
@@ -114,62 +113,24 @@ func (JavaPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Mutati
 	if !hasChangedExtension(sc, ".java") {
 		return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
 	}
-	gradle := isGradleRepo(sc.ServiceDir)
 	defaultCmd := `./mvnw -q org.pitest:pitest-maven:scmMutationCoverage -DwithHistory=true -DexcludedGroups=integration -DoutputFormats=XML`
 	mutReport := filepath.Join(sc.ServiceDir, "target", "pit-reports", "mutations.xml")
-	if gradle {
+	if isGradleRepo(sc.ServiceDir) {
 		defaultCmd = `./gradlew pitest`
 		mutReport = filepath.Join(sc.ServiceDir, "build", "reports", "pitest", "mutations.xml")
 	}
-	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
-	if cmd == "" {
-		cmd = defaultCmd
-	}
-	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
-	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)
-	if res.TimedOut {
-		mr := gates.EvaluateMutationThresholds(gates.MutationResult{CampaignTimedOut: true}, sc.Config.Mutation)
-		if mr.Status != gates.MutationPass {
-			return mr, fmt.Errorf("MUTATION_TIMEOUT: %s", mr.Reason)
-		}
-		return mr, nil
-	}
-	if raw, rerr := os.ReadFile(mutReport); rerr == nil && len(raw) > 0 {
-		mr, perr := gates.ParsePITestXML(raw, sc.Config.Mutation)
-		if perr != nil {
-			return mr, perr
-		}
-		if mr.Status != gates.MutationPass && mr.Status != gates.MutationNoEligibleMutants {
-			return mr, fmt.Errorf("%s: %s", mr.Status, mr.Reason)
-		}
-		return mr, nil
-	}
-	if err != nil {
-		return gates.MutationResult{Status: gates.MutationParseError}, fmt.Errorf("pitest failed: %w\n%s", err, string(res.Output))
-	}
-	return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
+	return runDiffMutate(ctx, sc, diffMutateSpec{
+		ToolName: "pitest", DefaultCmd: defaultCmd,
+		FindReport: func() string { return mutReport }, Parse: gates.ParsePITestXML,
+	})
 }
 
 func (JavaPlugin) IntegrationTest(ctx context.Context, sc StackContext) (GateStatus, error) {
-	runs := sc.FlakeRuns
-	if runs <= 0 {
-		runs = 1
-	}
 	defaultCmd := `./mvnw -q verify -DskipUnitTests`
 	if isGradleRepo(sc.ServiceDir) {
 		defaultCmd = `./gradlew integrationTest`
 	}
-	cmd := strings.TrimSpace(sc.Config.Commands.Integration)
-	if cmd == "" {
-		cmd = defaultCmd
-	}
-	for i := 0; i < runs; i++ {
-		st, err := runSimpleGate(ctx, sc, cmd, cmd)
-		if err != nil {
-			return st, fmt.Errorf("integration flake run %d/%d failed: %w", i+1, runs, err)
-		}
-	}
-	return GateStatus{Status: "PASS"}, nil
+	return runRepeatedIntegration(ctx, sc, defaultCmd)
 }
 
 func (JavaPlugin) ArchFitness(ctx context.Context, sc StackContext) (GateStatus, error) {

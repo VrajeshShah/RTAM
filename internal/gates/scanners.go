@@ -126,8 +126,8 @@ func RunOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage string, c
 	if err != nil {
 		return err
 	}
-	hostArgs := append([]string{"scan", "--config", tmpRulesDir, "--error", "--"}, targets...)
-	containerArgs := []string{"opengrep", "scan", "--config", "/rules", "--error", "--"}
+	hostArgs := append([]string{"scan", "--no-git-ignore", "--config", tmpRulesDir, "--error", "--"}, targets...)
+	containerArgs := []string{"opengrep", "scan", "--no-git-ignore", "--config", "/rules", "--error", "--"}
 	for _, t := range targets {
 		containerArgs = append(containerArgs, "/workspace/"+t)
 	}
@@ -436,7 +436,7 @@ type osvSBOMReq struct {
 	ContArgs   []string
 }
 
-func matchingLockfiles(entries []state.ChangedEntry, serviceRelDir string, globs []string) []string {
+func matchingChangedFiles(entries []state.ChangedEntry, serviceRelDir string, globs []string) []string {
 	var out []string
 	for _, e := range entries {
 		if e.Status == "D" {
@@ -451,6 +451,10 @@ func matchingLockfiles(entries []state.ChangedEntry, serviceRelDir string, globs
 		}
 	}
 	return out
+}
+
+func matchingLockfiles(entries []state.ChangedEntry, serviceRelDir string, globs []string) []string {
+	return matchingChangedFiles(entries, serviceRelDir, globs)
 }
 
 func buildOSVScopeArgs(repoRoot, serviceRelDir string, changedLocks []string) ([]string, []string) {
@@ -576,20 +580,7 @@ func RunInfraPolicy(ctx context.Context, sc ScannerContext, tmpPolicyDir string,
 }
 
 func matchingInfraFiles(entries []state.ChangedEntry, serviceRelDir string, infraPaths []string) []string {
-	var out []string
-	for _, e := range entries {
-		if e.Status == "D" {
-			continue
-		}
-		rel := e.Path
-		if stripped, ok := config.StripServiceRelDir(e.Path, serviceRelDir); ok {
-			rel = stripped
-		}
-		if config.MatchesAny(infraPaths, rel) {
-			out = append(out, e.Path)
-		}
-	}
-	return out
+	return matchingChangedFiles(entries, serviceRelDir, infraPaths)
 }
 
 func evalSingleInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tmpPolicyDir, relPath string) error {

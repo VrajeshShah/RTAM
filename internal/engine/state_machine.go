@@ -420,7 +420,7 @@ func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, 
 	}
 	if err := e.runScopedSecretCheck(ctx, store, mStart.Entries); err != nil {
 		var mErr *gates.MissingToolError
-		if errors.As(err, &mErr) {
+		if errors.As(err, &mErr) || strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
 			return nil, err
 		}
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "SECRET_DETECTED", DistillLogs(err.Error(), nil))
@@ -656,7 +656,7 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 	}
 	if err := e.runScopedSecretCheck(ctx, store, mQA.Entries); err != nil {
 		var mErr *gates.MissingToolError
-		if errors.As(err, &mErr) {
+		if errors.As(err, &mErr) || strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
 			return nil, err
 		}
 		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_secret_or_lint", Kind: "SECRET_DETECTED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(err.Error(), nil)})

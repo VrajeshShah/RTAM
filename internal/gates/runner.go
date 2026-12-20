@@ -125,7 +125,7 @@ func RunScopedGitleaks(ctx context.Context, repoRoot, tmpDir, gateImage string, 
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("SECRET_DETECTED: gitleaks failed:\n%s", out.String())
+		return classifyGitleaksError(out.String())
 	}
 	return nil
 }
@@ -148,9 +148,20 @@ func RunWholeTreeGitleaks(ctx context.Context, targetDir, gateImage string, ciMo
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("SECRET_DETECTED: gitleaks failed:\n%s", out.String())
+		return classifyGitleaksError(out.String())
 	}
 	return nil
+}
+
+func classifyGitleaksError(raw string) error {
+	low := strings.ToLower(raw)
+	if strings.Contains(low, "failed to connect to the docker api") ||
+		strings.Contains(low, "cannot connect to the docker daemon") ||
+		strings.Contains(low, "cannot connect to podman") ||
+		strings.Contains(low, "permission denied while trying to connect to the docker") {
+		return fmt.Errorf("CONTAINER_RUNTIME_UNAVAILABLE: container runtime unreachable while running gitleaks:\n%s", raw)
+	}
+	return fmt.Errorf("SECRET_DETECTED: gitleaks failed:\n%s", raw)
 }
 
 // InvarianceReq specifies the baseline and expected digests for VerifyManifestInvariance.

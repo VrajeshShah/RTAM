@@ -438,4 +438,10 @@ func TestWholeTreeScannersWithFakeTools(t *testing.T) {
 	if _, err := RunWholeTreeJSCPD(ctx, sc, cfg); err == nil {
 		t.Fatal("expected jscpd parse error")
 	}
+	if err := classifyGitleaksError("failed to connect to the docker API"); !strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
+		t.Fatalf("expected CONTAINER_RUNTIME_UNAVAILABLE, got %v", err)
+	}
+	if err := classifyGitleaksError("leaks found: 1"); !strings.Contains(err.Error(), "SECRET_DETECTED") {
+		t.Fatalf("expected SECRET_DETECTED, got %v", err)
+	}
 }

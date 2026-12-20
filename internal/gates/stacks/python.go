@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/rtam-dev/rtam/internal/gates"
 )
@@ -85,41 +84,19 @@ func (PythonPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	}
 	changedPy := changedFilesWithExt(sc, ".py")
 	mutReport := filepath.Join(sc.ReportsDir, "mutmut.json")
-	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
-	if cmd == "" {
-		v2Args := ""
-		if len(changedPy) > 0 {
-			v2Args = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
-		}
-		// Supports both mutmut v3 (no --paths-to-mutate; --all true) and v2, failing closed if crash yields empty output.
-		cmd = fmt.Sprintf(
-			`rm -rf .mutmut-cache "%s" && rc=0; if mutmut run --help 2>&1 | grep -q -- --paths-to-mutate; then mutmut run %s|| rc=$?; mutmut results > "%s" || true; else mutmut run || rc=$?; mutmut results --all true > "%s" || true; fi; if [ ! -s "%s" ] && [ "$rc" -ne 0 ]; then exit "$rc"; fi; if [ ! -s "%s" ]; then exit 1; fi`,
-			mutReport, v2Args, mutReport, mutReport, mutReport, mutReport,
-		)
+	v2Args := ""
+	if len(changedPy) > 0 {
+		v2Args = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
 	}
-	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
-	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)
-	if res.TimedOut {
-		mr := gates.EvaluateMutationThresholds(gates.MutationResult{CampaignTimedOut: true}, sc.Config.Mutation)
-		if mr.Status != gates.MutationPass {
-			return mr, fmt.Errorf("MUTATION_TIMEOUT: %s", mr.Reason)
-		}
-		return mr, nil
-	}
-	if raw, rerr := os.ReadFile(mutReport); rerr == nil && len(raw) > 0 {
-		mr, perr := gates.ParseMutmutJSON(raw, sc.Config.Mutation)
-		if perr != nil {
-			return mr, perr
-		}
-		if mr.Status != gates.MutationPass && mr.Status != gates.MutationNoEligibleMutants {
-			return mr, fmt.Errorf("%s: %s", mr.Status, mr.Reason)
-		}
-		return mr, nil
-	}
-	if err != nil {
-		return gates.MutationResult{Status: gates.MutationParseError}, fmt.Errorf("mutmut failed: %w\n%s", err, string(res.Output))
-	}
-	return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
+	// Supports both mutmut v3 (no --paths-to-mutate; --all true) and v2, failing closed if crash yields empty output.
+	defaultCmd := fmt.Sprintf(
+		`rm -rf .mutmut-cache "%s" && rc=0; if mutmut run --help 2>&1 | grep -q -- --paths-to-mutate; then mutmut run %s|| rc=$?; mutmut results > "%s" || true; else mutmut run || rc=$?; mutmut results --all true > "%s" || true; fi; if [ ! -s "%s" ] && [ "$rc" -ne 0 ]; then exit "$rc"; fi; if [ ! -s "%s" ]; then exit 1; fi`,
+		mutReport, v2Args, mutReport, mutReport, mutReport, mutReport,
+	)
+	return runDiffMutate(ctx, sc, diffMutateSpec{
+		ToolName: "mutmut", DefaultCmd: defaultCmd,
+		FindReport: func() string { return mutReport }, Parse: gates.ParseMutmutJSON,
+	})
 }
 
 func (PythonPlugin) IntegrationTest(ctx context.Context, sc StackContext) (GateStatus, error) {

@@ -114,6 +114,10 @@ func TestBreakGlassDoctorZipAndAttribution(t *testing.T) {
 	if ans := PromptChoice(strings.NewReader("\n"), &outBuf, "Pick?", "def"); ans != "def" {
 		t.Fatalf("PromptChoice default = %q", ans)
 	}
+	pipe := strings.NewReader("first\nsecond\n")
+	if a1, a2 := PromptChoice(pipe, &outBuf, "1", "d"), PromptChoice(pipe, &outBuf, "2", "d"); a1 != "first" || a2 != "second" {
+		t.Fatalf("PromptChoice lost buffered line: %q %q", a1, a2)
+	}
 }
 
 func TestStateMachineTerminalBaselineAndCommitMismatch(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/rtam-dev/rtam/internal/gates"
 )
@@ -69,33 +68,11 @@ func (GoPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Mutation
 		return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
 	}
 	mutReport := filepath.Join(sc.ReportsDir, "gremlins.json")
-	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
-	if cmd == "" {
-		cmd = fmt.Sprintf(`gremlins unleash --diff "%s" --test-selection --output "%s"`, sc.BaseSHA, mutReport)
-	}
-	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
-	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)
-	if res.TimedOut {
-		mr := gates.EvaluateMutationThresholds(gates.MutationResult{CampaignTimedOut: true}, sc.Config.Mutation)
-		if mr.Status != gates.MutationPass {
-			return mr, fmt.Errorf("MUTATION_TIMEOUT: %s", mr.Reason)
-		}
-		return mr, nil
-	}
-	if raw, rerr := os.ReadFile(mutReport); rerr == nil && len(raw) > 0 {
-		mr, perr := gates.ParseGremlinsJSON(raw, sc.Config.Mutation)
-		if perr != nil {
-			return mr, perr
-		}
-		if mr.Status != gates.MutationPass && mr.Status != gates.MutationNoEligibleMutants {
-			return mr, fmt.Errorf("%s: %s", mr.Status, mr.Reason)
-		}
-		return mr, nil
-	}
-	if err != nil {
-		return gates.MutationResult{Status: gates.MutationParseError}, fmt.Errorf("gremlins failed: %w\n%s", err, string(res.Output))
-	}
-	return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
+	defaultCmd := fmt.Sprintf(`gremlins unleash --diff "%s" --test-selection --map-workers %d --output "%s"`, sc.BaseSHA, gremlinsMapWorkers(), mutReport)
+	return runDiffMutate(ctx, sc, diffMutateSpec{
+		ToolName: "gremlins", DefaultCmd: defaultCmd,
+		FindReport: func() string { return mutReport }, Parse: gates.ParseGremlinsJSON,
+	})
 }
 
 func (GoPlugin) IntegrationTest(ctx context.Context, sc StackContext) (GateStatus, error) {

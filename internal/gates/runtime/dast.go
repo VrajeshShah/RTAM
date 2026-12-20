@@ -325,11 +325,11 @@ func buildSchemathesisArgs(env *ContainerEnv, dctx DASTContext, netName, specPat
 	}
 	if hdrFile == "" {
 		return append(args, dctx.Config.GateImage,
-			"schemathesis", "run", "--checks", "all", "--request-timeout", "10", "--base-url", baseURL, "/openapi-spec")
+			"schemathesis", "run", "--checks", "all", "--request-timeout", "10", "--url", baseURL, "/openapi-spec")
 	}
 	args = append(args, "-v", fmt.Sprintf("%s:/auth-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
 	return append(args, dctx.Config.GateImage, "sh", "-c",
-		`base="$1"; shift; hdr="$1"; set --; while IFS= read -r h; do [ -n "$h" ] && set -- "$@" -H "$h"; done < "$hdr"; exec schemathesis run --checks all --request-timeout 10 --base-url "$base" "$@" /openapi-spec`,
+		`base="$1"; shift; hdr="$1"; set --; while IFS= read -r h; do [ -n "$h" ] && set -- "$@" -H "$h"; done < "$hdr"; exec schemathesis run --checks all --request-timeout 10 --url "$base" "$@" /openapi-spec`,
 		"rtam-schemathesis", baseURL, "/auth-headers.txt")
 }
 

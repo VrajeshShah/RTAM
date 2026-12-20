@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/rtam-dev/rtam/internal/gates"
 )
@@ -73,59 +72,24 @@ func (DotnetPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	if !hasChangedExtension(sc, ".cs") {
 		return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
 	}
-	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
-	if cmd == "" {
-		cmd = fmt.Sprintf(`dotnet stryker --since:"%s" --reporter json --output "%s"`, sc.BaseSHA, sc.ReportsDir)
-	}
-	timeout := time.Duration(sc.Config.Mutation.CampaignTimeoutSeconds) * time.Second
-	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, timeout, cmd)
-	if res.TimedOut {
-		mr := gates.EvaluateMutationThresholds(gates.MutationResult{CampaignTimedOut: true}, sc.Config.Mutation)
-		if mr.Status != gates.MutationPass {
-			return mr, fmt.Errorf("MUTATION_TIMEOUT: %s", mr.Reason)
+	defaultCmd := fmt.Sprintf(`dotnet stryker --since:"%s" --reporter json --output "%s"`, sc.BaseSHA, sc.ReportsDir)
+	findReport := func() string {
+		if p := firstExistingFile(sc.ReportsDir, "reports/mutation-report.json", "mutation-report.json", "stryker-report.json"); p != "" {
+			return p
 		}
-		return mr, nil
-	}
-	mutReport := firstExistingFile(sc.ReportsDir, "reports/mutation-report.json", "mutation-report.json", "stryker-report.json")
-	if mutReport == "" {
 		if matches, gerr := filepath.Glob(filepath.Join(sc.ReportsDir, "*", "reports", "mutation-report.json")); gerr == nil && len(matches) > 0 {
-			mutReport = matches[0]
+			return matches[0]
 		}
+		return ""
 	}
-	if mutReport != "" {
-		if raw, rerr := os.ReadFile(mutReport); rerr == nil && len(raw) > 0 {
-			mr, perr := gates.ParseStrykerJSON(raw, sc.Config.Mutation)
-			if perr != nil {
-				return mr, perr
-			}
-			if mr.Status != gates.MutationPass && mr.Status != gates.MutationNoEligibleMutants {
-				return mr, fmt.Errorf("%s: %s", mr.Status, mr.Reason)
-			}
-			return mr, nil
-		}
-	}
-	if err != nil {
-		return gates.MutationResult{Status: gates.MutationParseError}, fmt.Errorf("stryker failed: %w\n%s", err, string(res.Output))
-	}
-	return gates.EvaluateMutationThresholds(gates.MutationResult{}, sc.Config.Mutation), nil
+	return runDiffMutate(ctx, sc, diffMutateSpec{
+		ToolName: "stryker", DefaultCmd: defaultCmd,
+		FindReport: findReport, Parse: gates.ParseStrykerJSON,
+	})
 }
 
 func (DotnetPlugin) IntegrationTest(ctx context.Context, sc StackContext) (GateStatus, error) {
-	runs := sc.FlakeRuns
-	if runs <= 0 {
-		runs = 1
-	}
-	cmd := strings.TrimSpace(sc.Config.Commands.Integration)
-	if cmd == "" {
-		cmd = `dotnet test --filter Category=Integration`
-	}
-	for i := 0; i < runs; i++ {
-		st, err := runSimpleGate(ctx, sc, cmd, cmd)
-		if err != nil {
-			return st, fmt.Errorf("integration flake run %d/%d failed: %w", i+1, runs, err)
-		}
-	}
-	return GateStatus{Status: "PASS"}, nil
+	return runRepeatedIntegration(ctx, sc, `dotnet test --filter Category=Integration`)
 }
 
 func (DotnetPlugin) ArchFitness(ctx context.Context, sc StackContext) (GateStatus, error) {
