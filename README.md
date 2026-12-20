@@ -42,16 +42,70 @@ rtam setup
 ./bin/rtam init --team --root /path/to/service
 
 # Run deterministic Golden Eval benchmark
-./bin/rtam eval --cases evals/cases
+rtam eval --cases evals/cases
 
 # Clean up everything (~/.rtam/, user-level RTAM skills, stale containers)
-./bin/rtam uninstall
+rtam uninstall
 ```
+
+## Three Core Workflows
+
+### 1. Build a New Feature End-to-End (With Your AI Coding Agent)
+After `rtam setup` and `rtam init`, invoke the installed `rtam` skill in Claude, Antigravity, Copilot, or Codex. Under the hood, the agent orchestrates RTAM's durable, file-locked state machine stored outside the repo in `~/.rtam/runs/<repo_id>/<run_id>/`:
+
+```bash
+rtam start --slug add-idempotency --keywords "payment,idempotency" --json
+rtam check-architect --run-id <id> --json        # validates impact-map.json (read-only)
+rtam save-answers --run-id <id> --file <path>    # only if NEEDS_CLARIFICATION
+rtam verify-fast --run-id <id> --json            # anti-cheat, gitleaks, lint, static, opengrep, unit, cov, jscpd, lizard
+rtam approve-deps --run-id <id>                  # only if NEEDS_DEPENDENCY_APPROVAL (lockfile changed)
+rtam verify-full --run-id <id> --json            # QA ownership, SCA/licenses, contracts/OPA, mutation, integration, DAST
+rtam check-audit --run-id <id> --json            # validates blind spec + security audit verdicts
+git add -- <verified_files> && git commit -m "feat: add idempotency"
+rtam verify-commit --run-id <id> --json          # proves committed net diff == green_manifest; emits pr-evidence.md
+```
+
+Bounded retry caps prevent infinite loops (3 schema retries, 3 fast-gate attempts, 3 full-gate attempts in Round 0 / 1 local repair in Stage 5, max 1 QA retry per round, max 3 audit convergence rounds — then `ESCALATED`).
+
+### 2. Review Someone Else's PR (Read-Only)
+Check out the PR branch and run:
+
+```bash
+# Deterministic PR diff checks + review bundle in ~/.rtam/reviews/
+rtam review --base origin/main --head HEAD --full --output pr-review.md
+
+# Optional: fold in read-only AI audit verdicts (spec-verdict.json + security-verdict.json)
+rtam review --base origin/main --head HEAD --verdicts-dir /path/to/verdicts --output pr-review.md
+```
+
+### 3. Full Zero-Diff Scan of Any Repo (Read-Only)
+Works with **no `rtam.yaml`**, **no git diff**, and auto-detects Go / Python / .NET / Java:
+
+```bash
+rtam scan --root /path/to/repo
+
+# Stricter NASA-inspired 60 NLOC ceiling + include test_paths + JSON output
+rtam scan --root /path/to/repo --strict-complexity --include-tests --json
+```
+
+Runs `gitleaks` (redacted), `opengrep` (MIT resilience & design-safety rules), `osv-scanner` + `licenses.rego`, `jscpd`, `lizard` (skips `test_paths` by default), and stack `lint` / `static_analyze` / `native_sca`.
+
+## Legacy & Large Monorepos
+- Place one `rtam.yaml` per service subdirectory (or use personal mode per service).
+- Diff-scoped checks (`gitleaks`, `opengrep`, `diff_coverage`, `jscpd`, `osv-scanner`, contracts, mutation) only inspect changed files.
+- `lizard` applies a **legacy non-regression rule**: already-oversized functions are only blocked if your edit makes them worse (renaming treats them as new).
+- For pre-existing service-wide linter warnings, temporarily override `commands.lint` / `commands.static_analyze` (e.g., `golangci-lint run --new-from-rev=$BASE_SHA`).
+
+## Built-In OpenGrep Rules (MIT)
+RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):
+- `resilience.yaml`: outbound HTTP timeouts, swallowed errors/empty catches, C# sync-over-async, unbounded `SELECT *`.
+- `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{}` without `Timeout`, Python SQL f-strings).
 
 ## Documentation
 * [Full Requirements & Architecture Specification](requirements.md)
 * [Architecture & Threat Model](docs/architecture.md)
 * [Operator Runbook](docs/operator-runbook.md)
 * [Incident-to-Rule Flywheel SOP](docs/incident-to-rule-sop.md)
+* [Third-Party Licenses & Notices](THIRD_PARTY_NOTICES.md)
 * [ADR-001: Non-Invasive Pure CLI & Linked Skill](docs/adr/001-non-invasive-pure-cli-and-linked-skill.md)
 * [ADR-002: Isolated `~/.rtam/` Storage & Canonical Manifests](docs/adr/002-isolated-storage-and-state-machine-invariants.md)
