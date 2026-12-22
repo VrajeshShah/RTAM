@@ -32,3 +32,20 @@ deny contains msg if {
 	not regex.match(`\bcreate\s+(?:unique\s+)?index\s+concurrently\b`, lower_stmt)
 	msg := sprintf("%s: CREATE INDEX without CONCURRENTLY takes table write locks", [f.path])
 }
+
+deny contains msg if {
+	some f in input.files
+	some stmt in f.statements
+	lower_stmt := lower(strip_sql_comments(stmt))
+	regex.match(`\balter\s+table\b[\s\S]*\balter\s+column\b[\s\S]*\btype\b`, lower_stmt)
+	msg := sprintf("%s: ALTER COLUMN TYPE may rewrite the table and block traffic; use expand-contract", [f.path])
+}
+
+deny contains msg if {
+	some f in input.files
+	some stmt in f.statements
+	lower_stmt := lower(strip_sql_comments(stmt))
+	regex.match(`\bdelete\s+from\s+[a-z0-9_."]+`, lower_stmt)
+	not regex.match(`\bwhere\b`, lower_stmt)
+	msg := sprintf("%s: DELETE FROM without WHERE wipes all rows", [f.path])
+}

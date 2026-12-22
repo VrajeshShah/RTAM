@@ -216,6 +216,24 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 	if err := RunInfraPolicy(ctx, sc, filepath.Join(t.TempDir(), "inf"), cfg.InfraPaths); err != nil {
 		t.Fatalf("RunInfraPolicy: %v", err)
 	}
+	tfDir := filepath.Join(repo, "infra")
+	if err := os.MkdirAll(tfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tfDir, "main.tf"), []byte("resource \"aws_s3_bucket\" \"b\" {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM ubuntu:24.04\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scInfra := sc
+	scInfra.Entries = append(append([]state.ChangedEntry{}, entries...),
+		state.ChangedEntry{Path: "infra/main.tf", Status: "A"},
+		state.ChangedEntry{Path: "Dockerfile", Status: "A"},
+	)
+	if err := RunInfraPolicy(ctx, scInfra, filepath.Join(t.TempDir(), "inftf"), []string{"infra/*.tf", "Dockerfile"}); err != nil {
+		t.Fatalf("RunInfraPolicy tf/dockerfile: %v", err)
+	}
 	if err := RunContractDiffs(ctx, ContractDiffReq{Scanner: sc, Git: gc, BaseSHA: baseSHA, ServiceDir: repo, Config: cfg}); err != nil {
 		t.Fatalf("RunContractDiffs: %v", err)
 	}
@@ -265,6 +283,12 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 	}
 	if err := RunInfraPolicy(ctx, sc, filepath.Join(t.TempDir(), "inff"), cfg.InfraPaths); err == nil {
 		t.Fatal("expected infra policy violation")
+	}
+	if err := RunInfraPolicy(ctx, scInfra, filepath.Join(t.TempDir(), "inftff"), []string{"infra/*.tf"}); err == nil {
+		t.Fatal("expected terraform infra policy violation")
+	}
+	if err := RunInfraPolicy(ctx, scInfra, filepath.Join(t.TempDir(), "infdf"), []string{"Dockerfile"}); err == nil {
+		t.Fatal("expected dockerfile infra policy violation")
 	}
 	installFakeBin(t, binDir, "oasdiff", "echo breaking; exit 1")
 	if err := RunContractDiffs(ctx, ContractDiffReq{Scanner: sc, Git: gc, BaseSHA: baseSHA, ServiceDir: repo, Config: cfg}); err == nil {

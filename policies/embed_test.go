@@ -11,7 +11,7 @@ func TestMaterializeEffectivePolicies(t *testing.T) {
 	if err := MaterializeEffective(dst, ""); err != nil {
 		t.Fatalf("materialize without repoRoot: %v", err)
 	}
-	for _, f := range []string{"sql_migrations.rego", "k8s_terraform.rego", "licenses.rego"} {
+	for _, f := range []string{"sql_migrations.rego", "k8s_terraform.rego", "dockerfile.rego", "licenses.rego"} {
 		if _, err := os.Stat(filepath.Join(dst, f)); err != nil {
 			t.Fatalf("expected embedded policy %s: %v", f, err)
 		}

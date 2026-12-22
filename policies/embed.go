@@ -10,7 +10,7 @@ import (
 
 // FS embeds RTAM-authored default OPA/Conftest Rego policies (MIT License).
 //
-//go:embed sql_migrations.rego k8s_terraform.rego licenses.rego
+//go:embed sql_migrations.rego k8s_terraform.rego dockerfile.rego licenses.rego
 var FS embed.FS
 
 // MaterializeEffective writes embedded default policies into destDir and overlays any

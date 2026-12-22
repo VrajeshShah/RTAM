@@ -99,15 +99,36 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience & design-safety rules), `
 - `lizard` applies a **legacy non-regression rule**: already-oversized functions are only blocked if your edit makes them worse (renaming treats them as new).
 - For pre-existing service-wide linter warnings, temporarily override `commands.lint` / `commands.static_analyze` (e.g., `golangci-lint run --new-from-rev=$BASE_SHA`).
 
-## Built-In OpenGrep Rules (MIT)
+## Stack Support & Prerequisites Matrix
+
+`rtam-gates` bundles language-agnostic scanners (`gitleaks`, `opengrep`, `osv-scanner`, `oasdiff`, `buf`, `conftest`, `nuclei`, `zap`, `lizard`, `schemathesis`, `jscpd`). Language SDKs and stack analyzers run on the host/CI:
+
+| Stack | Lint & Format | Static Analysis | Native SCA | Unit / Coverage | Diff Mutation | Race / Concurrency | Host / Repo Requirements |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Go** | `golangci-lint` (`unused`, `nolintlint`) + `gofmt` | `go vet` + `staticcheck` | `govulncheck` | `go test -race -json -coverprofile` | `gremlins` | Native `-race` (needs `CGO_ENABLED=1` + C compiler) | `go`, `golangci-lint`, `staticcheck`, `govulncheck`, `gremlins` |
+| **Python** | `ruff` + `vulture` | `mypy --strict` / `pyright` | `pip-audit` | `pytest` + `pytest-cov` | `mutmut` | OpenGrep `global` rule + parallel isolation tests | `ruff`, `vulture`, `mypy`/`pyright`, `pip-audit`, `pytest`, `mutmut` |
+| **C# / .NET** | `dotnet format` | Roslyn analyzers (`TreatWarningsAsErrors`) | `dotnet list package --vulnerable` | `dotnet test` + XPlat Cobertura | `dotnet-stryker` | OpenGrep mutable `static` / `static readonly` collection rules + parallel tests | .NET SDK + `dotnet-stryker` (for mutation) |
+| **Java** | Spotless, Checkstyle, PMD | SpotBugs | OWASP Dependency-Check | Maven/Gradle + JaCoCo | Pitest | OpenGrep mutable `static` / `static final` collection rules + parallel tests | `./mvnw` or `./gradlew` with plugins configured in project build |
+
+## Built-In OpenGrep Rules (MIT) & OPA Policies
 RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):
 - `resilience.yaml`: outbound HTTP timeouts, swallowed errors/empty catches, C# sync-over-async, unbounded `SELECT *`.
-- `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{}` without `Timeout`, Python SQL f-strings).
-- `concurrency-safety.yaml`: mutable `static` / module-global shared state warnings (Java non-`final` `static`, C# non-`readonly` `static`, Python `global`).
+- `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{}` without `Timeout`), SQL injection (Python/Go/Java/C#), TLS verification bypass (Go/Python/C#), `subprocess(..., shell=True)`, weak hashes (`md5`/`sha1`), and XML/XXE factories.
+- `concurrency-safety.yaml`: mutable `static` / module-global shared state warnings (Java non-`final` `static` + mutable `static final` collections/`SimpleDateFormat`, C# non-`readonly` `static` + mutable `static readonly` collections, Python `global`).
+- **OPA/Conftest Policies** ([policies/](policies/)):
+  - `k8s_terraform.rego`: K8s workload hardening (`resources.limits.memory`, no `privileged`, `runAsNonRoot`) **and** Terraform HCL2 checks (public SSH/RDP SGs, public S3 ACLs, public/unencrypted RDS).
+  - `dockerfile.rego`: blocks `:latest` tags, unverified `curl`/`wget | sh`, and embedded secret `ENV` keys.
+  - `sql_migrations.rego`: blocks `DROP TABLE/COLUMN`, `TRUNCATE TABLE`, non-`CONCURRENTLY` `CREATE INDEX`, `ALTER COLUMN TYPE`, and `DELETE FROM` without `WHERE`.
+  - `licenses.rego`: CycloneDX SBOM license allow/deny policy (boundary-aware regex so `LGPL-*` is not misclassified as `GPL-*`).
+
+### What RTAM Automates vs. What Still Needs Human Review
+Deterministic gates eliminate high-frequency mechanical defects (secrets, CVEs, license violations, common OWASP/CWE patterns, complexity regressions, copy-paste duplication, contract breaks, destructive SQL/IaC/Dockerfile flaws, weak tests via mutation, and basic DAST issues). They **do not** prove absence of domain/business-logic bugs, subtle object-level authorization flaws, cross-service distributed race conditions, or production config/IAM mistakes — keep human PR review, strong integration tests, and runtime observability active.
 
 ## Documentation
 * [Full Requirements & Architecture Specification](requirements.md)
 * [Architecture & Threat Model](docs/architecture.md)
+* [Security Policy](SECURITY.md)
+* [Changelog](CHANGELOG.md)
 * [Operator Runbook](docs/operator-runbook.md)
 * [Incident-to-Rule Flywheel SOP](docs/incident-to-rule-sop.md)
 * [Third-Party Licenses & Notices](THIRD_PARTY_NOTICES.md)

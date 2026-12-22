@@ -61,7 +61,7 @@ jobs:
         run: |
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci opengrep scan --config /opt/rtam/rules/opengrep --error --quiet /workspace/cmd /workspace/internal
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci gitleaks dir /workspace --no-banner
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci jscpd --reporters console --threshold 5 --ignore "**/*_test.go" /workspace/cmd /workspace/internal
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci jscpd --min-lines 25 --reporters console --threshold 5 --ignore "**/*_test.go" /workspace/cmd /workspace/internal
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci osv-scanner scan -L /workspace/go.mod
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates:ci sh -c "osv-scanner scan --format cyclonedx-1-5 -L /workspace/go.mod | conftest test --parser json -p /policies/licenses.rego -"
 

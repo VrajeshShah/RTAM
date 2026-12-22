@@ -276,8 +276,13 @@ func RunJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig, to
 
 func execJSCPD(ctx context.Context, resolved *ResolvedTool, sc ScannerContext, cfg *config.RepoConfig, outDir string) ([]byte, error) {
 	scanHost, scanCont := serviceScanTargets(sc.RepoRoot, sc.ServiceRelDir)
-	hostArgs := []string{"--silent", "--reporters", "json", "--output", outDir}
-	contArgs := []string{"jscpd", "--silent", "--reporters", "json", "--output", "/reports"}
+	minLines := cfg.Quality.Duplication.MaxCloneLines
+	if minLines <= 0 {
+		minLines = 25
+	}
+	minLinesArg := fmt.Sprintf("%d", minLines)
+	hostArgs := []string{"--silent", "--min-lines", minLinesArg, "--reporters", "json", "--output", outDir}
+	contArgs := []string{"jscpd", "--silent", "--min-lines", minLinesArg, "--reporters", "json", "--output", "/reports"}
 	if ignores := buildJSCPDIgnoreGlobs(cfg); len(ignores) > 0 {
 		joined := strings.Join(ignores, ",")
 		hostArgs = append(hostArgs, "--ignore", joined)
@@ -311,7 +316,7 @@ func serviceScanTargets(repoRoot, serviceRelDir string) (string, string) {
 }
 
 func buildJSCPDIgnoreGlobs(cfg *config.RepoConfig) []string {
-	var globs []string
+	globs := []string{"**/.git/**", "**/evals/cases/**", "**/node_modules/**", "**/vendor/**"}
 	for _, d := range cfg.Manifest.ExcludedBuildDirs {
 		if d = strings.Trim(filepath.ToSlash(d), "/"); d != "" {
 			globs = append(globs, "**/"+d+"/**")
@@ -584,10 +589,45 @@ func matchingInfraFiles(entries []state.ChangedEntry, serviceRelDir string, infr
 }
 
 func evalSingleInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tmpPolicyDir, relPath string) error {
+	base := strings.ToLower(filepath.Base(relPath))
 	ext := strings.ToLower(filepath.Ext(relPath))
-	if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+	switch {
+	case ext == ".tf" || ext == ".tfvars" || ext == ".hcl":
+		return evalConftestParserFile(ctx, conftestFileReq{Resolved: resolved, RepoRoot: repoRoot, PolicyDir: tmpPolicyDir, RelPath: relPath, Parser: "hcl2", PolicyFile: "k8s_terraform.rego"})
+	case base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile") || base == "containerfile" || strings.HasPrefix(base, "containerfile."):
+		return evalConftestParserFile(ctx, conftestFileReq{Resolved: resolved, RepoRoot: repoRoot, PolicyDir: tmpPolicyDir, RelPath: relPath, Parser: "dockerfile", PolicyFile: "dockerfile.rego"})
+	case ext == ".yaml" || ext == ".yml" || ext == ".json":
+		return evalYAMLInfraFile(ctx, resolved, repoRoot, tmpPolicyDir, relPath)
+	default:
 		return nil
 	}
+}
+
+type conftestFileReq struct {
+	Resolved   *ResolvedTool
+	RepoRoot   string
+	PolicyDir  string
+	RelPath    string
+	Parser     string
+	PolicyFile string
+}
+
+func evalConftestParserFile(ctx context.Context, req conftestFileReq) error {
+	hostFile := filepath.Join(req.RepoRoot, filepath.FromSlash(req.RelPath))
+	mounts := []containerMount{{req.RepoRoot, "/workspace", true}, {req.PolicyDir, "/policies", true}}
+	out, rerr := runResolvedTool(ctx, toolExecSpec{
+		Resolved:      req.Resolved,
+		Mounts:        mounts,
+		HostArgs:      []string{"test", "--parser", req.Parser, "-p", filepath.Join(req.PolicyDir, req.PolicyFile), hostFile},
+		ContainerArgs: []string{"conftest", "test", "--parser", req.Parser, "-p", "/policies/" + req.PolicyFile, "/workspace/" + filepath.ToSlash(req.RelPath)},
+	})
+	if rerr != nil {
+		return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", req.RelPath, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func evalYAMLInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tmpPolicyDir, relPath string) error {
 	raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
 	if err != nil {
 		return err

@@ -30,3 +30,26 @@ rules:
       - pattern-not: static readonly $TYPE $FIELD = $VAL;
       - pattern-not: static readonly $TYPE $FIELD;
       - pattern-not: const $TYPE $FIELD = $VAL;
+
+  - id: rtam-java-mutable-static-final-collection
+    languages: [java]
+    severity: WARNING
+    message: "static final does not make mutable collections or SimpleDateFormat thread-safe; use immutable views, ConcurrentHashMap, or DateTimeFormatter."
+    pattern-either:
+      - pattern: static final $T $FIELD = new HashMap<>(...);
+      - pattern: static final $T $FIELD = new ArrayList<>(...);
+      - pattern: static final $T $FIELD = new HashSet<>(...);
+      - pattern: static final $T $FIELD = new LinkedList<>(...);
+      - pattern: static final SimpleDateFormat $FIELD = new SimpleDateFormat(...);
+
+  - id: rtam-csharp-mutable-static-readonly-collection
+    languages: [csharp]
+    severity: WARNING
+    message: "static readonly does not make mutable collections thread-safe; use ConcurrentDictionary, ImmutableArray/ImmutableDictionary, or lock access."
+    pattern-either:
+      - pattern: static readonly Dictionary<$K, $V> $FIELD = new Dictionary<$K, $V>(...);
+      - pattern: static readonly Dictionary<$K, $V> $FIELD = new(...);
+      - pattern: static readonly List<$T> $FIELD = new List<$T>(...);
+      - pattern: static readonly List<$T> $FIELD = new(...);
+      - pattern: static readonly HashSet<$T> $FIELD = new HashSet<$T>(...);
+      - pattern: static readonly HashSet<$T> $FIELD = new(...);

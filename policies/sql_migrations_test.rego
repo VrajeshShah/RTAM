@@ -16,3 +16,13 @@ test_blocks_comment_bypass_on_create_index if {
 	msgs := deny with input as {"files": [{"path": "db/migrations/004.sql", "statements": ["CREATE INDEX idx_u ON users(email) -- concurrently"]}]}
 	count(msgs) == 1
 }
+
+test_blocks_alter_column_type_and_unbounded_delete if {
+	msgs := deny with input as {"files": [{"path": "db/migrations/005.sql", "statements": ["ALTER TABLE users ALTER COLUMN age TYPE bigint", "DELETE FROM sessions"]}]}
+	count(msgs) == 2
+}
+
+test_allows_scoped_delete if {
+	msgs := deny with input as {"files": [{"path": "db/migrations/006.sql", "statements": ["DELETE FROM sessions WHERE expired_at < now()"]}]}
+	count(msgs) == 0
+}

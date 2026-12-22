@@ -50,3 +50,96 @@ rules:
     pattern-either:
       - pattern: $CUR.execute(f"...", ...)
       - pattern: $CUR.executemany(f"...", ...)
+
+  - id: rtam-go-sql-sprintf
+    languages: [go]
+    severity: ERROR
+    message: "Do not format SQL queries with fmt.Sprintf; use parameterized placeholders ($1 / ?)."
+    pattern-either:
+      - pattern: $DB.Query(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRow(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRowContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.Exec(fmt.Sprintf(...), ...)
+      - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
+
+  - id: rtam-java-sql-concat
+    languages: [java]
+    severity: ERROR
+    message: "Do not concatenate dynamic strings in JDBC Statement calls; use PreparedStatement with bound parameters."
+    pattern-either:
+      - pattern: $STMT.executeQuery($A + $B)
+      - pattern: $STMT.executeUpdate($A + $B)
+      - pattern: $STMT.execute($A + $B)
+
+  - id: rtam-csharp-sql-interpolation
+    languages: [csharp]
+    severity: ERROR
+    message: "Do not pass interpolated strings into raw SQL APIs; use FromSqlInterpolated or parameterized commands."
+    pattern-either:
+      - pattern: $DB.FromSqlRaw($"...", ...)
+      - pattern: $DB.ExecuteSqlRaw($"...", ...)
+      - pattern: new SqlCommand($"...", ...)
+
+  - id: rtam-go-insecure-tls
+    languages: [go]
+    severity: ERROR
+    message: "Do not disable TLS certificate verification with InsecureSkipVerify: true."
+    pattern: "InsecureSkipVerify: true"
+
+  - id: rtam-python-insecure-tls
+    languages: [python]
+    severity: ERROR
+    message: "Do not disable TLS certificate verification with verify=False."
+    pattern: requests.$METHOD(..., verify=False, ...)
+
+  - id: rtam-csharp-insecure-tls
+    languages: [csharp]
+    severity: ERROR
+    message: "Do not bypass TLS certificate validation by unconditionally returning true."
+    pattern-either:
+      - pattern: $OBJ.ServerCertificateCustomValidationCallback = ($A, $B, $C, $D) => true
+      - pattern: ServerCertificateCustomValidationCallback = ($A, $B, $C, $D) => true
+      - pattern: HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+
+  - id: rtam-python-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "Avoid shell=True in subprocess calls; pass an explicit argument list to prevent command injection."
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+
+  - id: rtam-go-weak-crypto
+    languages: [go]
+    severity: WARNING
+    message: "Avoid MD5/SHA-1 for security-sensitive hashing or signatures; use SHA-256 or stronger."
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+
+  - id: rtam-python-weak-crypto
+    languages: [python]
+    severity: WARNING
+    message: "Avoid MD5/SHA-1 for security-sensitive hashing; use hashlib.sha256 or stronger."
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+
+  - id: rtam-java-xxe-factory
+    languages: [java]
+    severity: WARNING
+    message: "Configure XML parser factories to disallow DOCTYPE/external entities to prevent XXE."
+    pattern: DocumentBuilderFactory.newInstance()
+
+  - id: rtam-python-xml-unsafe
+    languages: [python]
+    severity: WARNING
+    message: "Avoid stdlib xml.etree.ElementTree on untrusted input; use defusedxml to prevent XXE/entity expansion."
+    pattern-either:
+      - pattern: xml.etree.ElementTree.parse(...)
+      - pattern: xml.etree.ElementTree.fromstring(...)
