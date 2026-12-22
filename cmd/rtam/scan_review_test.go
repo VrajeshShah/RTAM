@@ -33,6 +33,7 @@ func TestDetectStackAndZeroConfigScan(t *testing.T) {
 	installFakeScript(t, binDir, "govulncheck", "exit 0")
 	installFakeScript(t, binDir, "gofmt", "exit 0")
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	// Stack detection markers.
 	for name, file := range map[string]string{
@@ -103,6 +104,7 @@ func TestScanCollectsAllFailuresAndSkipsUnknownStack(t *testing.T) {
 	installFakeScript(t, binDir, "opengrep", "echo og-bad; exit 1")
 	installFakeScript(t, binDir, "jscpd", `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[{}]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`)
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	dir := t.TempDir()
 	cfg, rel := loadScanConfig(ctx, dir, scanCLIOpts{Root: dir})
@@ -141,6 +143,7 @@ func TestCmdReviewLifecycleAndVerdicts(t *testing.T) {
 	installFakeScript(t, binDir, "govulncheck", "exit 0")
 	installFakeScript(t, binDir, "gofmt", "exit 0")
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	repo, cleanup := setupTempCLIRepo(t)
 	defer cleanup()

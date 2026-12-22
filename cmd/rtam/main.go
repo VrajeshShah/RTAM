@@ -802,7 +802,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		}
 	}
 	if !rep.OK {
-		os.Exit(1)
+		return errors.New("DOCTOR_FAILED: one or more pre-flight checks failed")
 	}
 	return nil
 }

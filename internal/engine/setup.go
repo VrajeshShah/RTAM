@@ -44,7 +44,7 @@ type stackPrereqSpec struct {
 var stackPrereqTable = map[string][]stackPrereqSpec{
 	"go": {
 		{name: "go", binary: "go", notes: "Install Go 1.23+ from https://go.dev/dl/ or mise"},
-		{name: "golangci-lint", binary: "golangci-lint", installCmd: "go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest"},
+		{name: "golangci-lint", binary: "golangci-lint", installCmd: "go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"},
 		{name: "staticcheck", binary: "staticcheck", installCmd: "go install honnef.co/go/tools/cmd/staticcheck@latest"},
 		{name: "govulncheck", binary: "govulncheck", installCmd: "go install golang.org/x/vuln/cmd/govulncheck@latest"},
 		{name: "gremlins (Tier 2 mutation)", binary: "gremlins", installCmd: "go install github.com/go-gremlins/gremlins/cmd/gremlins@latest"},

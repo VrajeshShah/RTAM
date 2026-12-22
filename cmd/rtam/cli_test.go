@@ -19,14 +19,19 @@ import (
 func setupFakeCLITools(t *testing.T, dir string) {
 	t.Helper()
 	tools := map[string]string{
-		"gitleaks":    "exit 0",
-		"opengrep":    "exit 0",
-		"osv-scanner": `case "$*" in *cyclonedx*) echo '{"components":[]}';; *) echo '{"results":[]}';; esac`,
-		"conftest":    "cat >/dev/null; exit 0",
-		"jscpd":       `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`,
-		"lizard":      `echo '4,1,10,2,5,1,Add@1-5,add.go'`,
-		"oasdiff":     "exit 0",
-		"buf":         "exit 0",
+		"gitleaks":      "exit 0",
+		"opengrep":      "exit 0",
+		"osv-scanner":   `case "$*" in *cyclonedx*) echo '{"components":[]}';; *) echo '{"results":[]}';; esac`,
+		"conftest":      "cat >/dev/null; exit 0",
+		"jscpd":         `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`,
+		"lizard":        `echo '4,1,10,2,5,1,Add@1-5,add.go'`,
+		"oasdiff":       "exit 0",
+		"buf":           "exit 0",
+		"docker":        "exit 0",
+		"golangci-lint": "exit 0",
+		"staticcheck":   "exit 0",
+		"govulncheck":   "exit 0",
+		"gremlins":      "exit 0",
 	}
 	for name, body := range tools {
 		p := filepath.Join(dir, name)
@@ -99,6 +104,10 @@ func TestDispatchBasicCommandsAndResolveBase(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("RTAM_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
+	binDir := t.TempDir()
+	setupFakeCLITools(t, binDir)
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	for _, tc := range [][]string{{"version"}, {"help"}} {
 		if err := dispatchSubcommand(ctx, tc[0], nil); err != nil {
@@ -334,11 +343,11 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatal("expected clean error without flags")
 	}
 
-	// Exercise setup container mode with skill install + fake docker command execution.
-	writeCLIFile(t, filepath.Join(binDir, "docker"), "#!/bin/sh\nexit 0\n")
-	_ = os.Chmod(filepath.Join(binDir, "docker"), 0o755)
 	if err := dispatchSubcommand(ctx, "setup", []string{"--stack", "go", "--mode", "container", "--skill-target", "claude", "--yes"}); err != nil {
 		t.Fatalf("setup container go failed: %v", err)
+	}
+	if err := runSetupCommands(ctx, []string{"true"}, "docker --version", "", true); err != nil {
+		t.Fatalf("runSetupCommands local pass failed: %v", err)
 	}
 
 	// Cover resolveCIBaseSHA env branches, printResponse text mode, cmdInit team note, cmdCaptureRule error.
