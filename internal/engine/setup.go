@@ -337,15 +337,25 @@ func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
 
 const defaultGateImageRepo = "ghcr.io/vrajeshshah/rtam-gates"
 
-// ResolveDefaultGateImage detects the exact @sha256: RepoDigest of a locally cached
-// rtam-gates image (preferring the running RTAMVersion tag, then :latest, then any cached tag).
-// If no pinned digest is cached locally, it returns the versioned tag (or :latest for dev builds).
-func ResolveDefaultGateImage(ctx context.Context) string {
+// DefaultVersionedGateImage returns the gate image tag matching the running RTAM version
+// (or :latest for unversioned dev builds).
+func DefaultVersionedGateImage() string {
 	tag := RTAMVersion
 	if tag == "" || tag == "dev" {
 		tag = "latest"
 	}
-	fallback := defaultGateImageRepo + ":" + tag
+	return defaultGateImageRepo + ":" + tag
+}
+
+// ResolveDefaultGateImage detects the exact @sha256: RepoDigest of a locally cached
+// rtam-gates image (preferring the running RTAMVersion tag, then :latest, then any cached tag).
+// If no pinned digest is cached locally, it returns DefaultVersionedGateImage().
+func ResolveDefaultGateImage(ctx context.Context) string {
+	fallback := DefaultVersionedGateImage()
+	tag := RTAMVersion
+	if tag == "" || tag == "dev" {
+		tag = "latest"
+	}
 	env, err := gateRuntime.DetectContainerEnv(ctx)
 	if err != nil {
 		return fallback

@@ -97,16 +97,17 @@ func ApplyServiceProfileToTemplate(raw []byte, profile ServiceProfile) []byte {
 	return []byte(strings.Join(lines, "\n"))
 }
 
-// ApplyGateImageToTemplate replaces the top-level gate_image line in a starter template YAML.
+// ApplyGateImageToTemplate replaces or comments out the top-level gate_image line in a starter template YAML.
+// Passing an empty gateImage leaves it commented out so RTAM automatically matches its installed version.
 func ApplyGateImageToTemplate(raw []byte, gateImage string) []byte {
 	gateImage = strings.TrimSpace(gateImage)
-	if gateImage == "" {
-		return raw
+	targetLine := `# gate_image: ""  # optional @sha256 pin for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates:<rtam version>`
+	if gateImage != "" {
+		targetLine = `gate_image: "` + gateImage + `"`
 	}
-	targetLine := `gate_image: "` + gateImage + `"`
 	lines := strings.Split(string(raw), "\n")
 	for i, line := range lines {
-		if strings.HasPrefix(line, "gate_image:") {
+		if strings.HasPrefix(line, "gate_image:") || strings.HasPrefix(line, "# gate_image:") {
 			lines[i] = targetLine
 			return []byte(strings.Join(lines, "\n"))
 		}

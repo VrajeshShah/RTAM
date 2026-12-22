@@ -1,7 +1,7 @@
 schema_version: 1
 stack: dotnet
 owners: ["@platform-team"]
-gate_image: "ghcr.io/vrajeshshah/rtam-gates:latest"
+# gate_image: ""  # optional @sha256 pin for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates:<rtam version>
 service:
   type: http-api
   exposed_surfaces: ["http"]

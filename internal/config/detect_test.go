@@ -60,6 +60,10 @@ func TestDetectServiceProfileAndDowngrades(t *testing.T) {
 	if !strings.Contains(string(imgRaw), `gate_image: "ghcr.io/vrajeshshah/rtam-gates@sha256:abcdef"`) {
 		t.Fatalf("unexpected gate_image rewrite:\n%s", string(imgRaw))
 	}
+	omitRaw := ApplyGateImageToTemplate(imgRaw, "")
+	if !strings.Contains(string(omitRaw), "# gate_image:") {
+		t.Fatalf("expected commented gate_image when unpinned:\n%s", string(omitRaw))
+	}
 
 	tOn, tOff := true, false
 	base := &RepoConfig{
