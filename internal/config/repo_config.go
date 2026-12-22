@@ -159,6 +159,7 @@ type ContractsConfig struct {
 	EventsDir               string `yaml:"events_dir,omitempty" json:"events_dir,omitempty"`
 	EventsCompatibilityMode string `yaml:"events_compatibility_mode,omitempty" json:"events_compatibility_mode,omitempty"`
 	Migrations              string `yaml:"migrations,omitempty" json:"migrations,omitempty"`
+	SQLDialect              string `yaml:"sql_dialect,omitempty" json:"sql_dialect,omitempty"`
 	IndexPath               string `yaml:"index_path,omitempty" json:"index_path,omitempty"`
 }
 

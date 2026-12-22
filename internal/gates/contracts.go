@@ -143,8 +143,14 @@ func readDollarTag(s string) (string, bool) {
 	return "", false
 }
 
-// RunSQLMigrationPolicy collects changed .sql migrations and pipes structured JSON to Conftest.
+// RunSQLMigrationPolicy collects changed .sql migrations and pipes structured JSON to Conftest,
+// auto-detecting SQLite vs PostgreSQL when no explicit dialect is configured.
 func RunSQLMigrationPolicy(ctx context.Context, sc ScannerContext, policyDir, migrationsDir string) error {
+	return RunSQLMigrationPolicyWithDialect(ctx, sc, policyDir, migrationsDir, "")
+}
+
+// RunSQLMigrationPolicyWithDialect evaluates changed .sql migrations with an explicit or auto-detected SQL dialect.
+func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, policyDir, migrationsDir, configuredDialect string) error {
 	if strings.TrimSpace(migrationsDir) == "" {
 		return nil
 	}
@@ -160,8 +166,12 @@ func RunSQLMigrationPolicy(ctx context.Context, sc ScannerContext, policyDir, mi
 		return err
 	}
 	payload := struct {
-		Files []SQLMigrationFile `json:"files"`
-	}{Files: files}
+		Dialect string             `json:"dialect"`
+		Files   []SQLMigrationFile `json:"files"`
+	}{
+		Dialect: detectSQLDialect(sc.RepoRoot, sc.ServiceRelDir, files, configuredDialect),
+		Files:   files,
+	}
 	jsonBytes, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -175,6 +185,89 @@ func RunSQLMigrationPolicy(ctx context.Context, sc ScannerContext, policyDir, mi
 		return fmt.Errorf("OPA_POLICY_VIOLATION (sql_migrations): %s", out.String())
 	}
 	return nil
+}
+
+func detectSQLDialect(repoRoot, serviceRelDir string, files []SQLMigrationFile, configured string) string {
+	if d := strings.ToLower(strings.TrimSpace(configured)); d != "" {
+		return d
+	}
+	if filesHaveSQLiteSyntax(files) {
+		return "sqlite"
+	}
+	dir := repoRoot
+	if rel := strings.Trim(filepath.ToSlash(serviceRelDir), "/"); rel != "" && rel != "." {
+		dir = filepath.Join(repoRoot, filepath.FromSlash(rel))
+	}
+	if d := detectSQLDialectFromManifests(dir); d != "" {
+		return d
+	}
+	return "postgres"
+}
+
+func filesHaveSQLiteSyntax(files []SQLMigrationFile) bool {
+	for _, f := range files {
+		upper := strings.ToUpper(f.Raw)
+		if strings.Contains(upper, "AUTOINCREMENT") ||
+			strings.Contains(upper, "WITHOUT ROWID") ||
+			strings.Contains(upper, "INTEGER PRIMARY KEY") ||
+			strings.Contains(upper, "PRAGMA ") ||
+			strings.Contains(upper, ") STRICT") {
+			return true
+		}
+	}
+	return false
+}
+
+func detectSQLDialectFromManifests(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	manifest := readSQLManifestsLower(dir)
+	if manifest == "" {
+		return ""
+	}
+	hasSQLite := containsAnyToken(manifest,
+		"modernc.org/sqlite", "github.com/mattn/go-sqlite3", "zombiezen.com/go/sqlite", "gorm.io/driver/sqlite", "github.com/ncruces/go-sqlite3",
+		"aiosqlite", "microsoft.data.sqlite", "microsoft.entityframeworkcore.sqlite", "sqlite-jdbc",
+	)
+	hasOther := containsAnyToken(manifest,
+		"github.com/jackc/pgx", "github.com/lib/pq", "gorm.io/driver/postgres", "go-sql-driver/mysql",
+		"psycopg", "asyncpg", "pymysql", "mysqlclient",
+		"npgsql", "pomelo.entityframeworkcore.mysql", "mysqlconnector",
+		"org.postgresql", "mysql-connector",
+	)
+	if hasSQLite && !hasOther {
+		return "sqlite"
+	}
+	return ""
+}
+
+func readSQLManifestsLower(dir string) string {
+	var b strings.Builder
+	for _, name := range []string{"go.mod", "pyproject.toml", "requirements.txt", "setup.py", "pom.xml", "build.gradle", "build.gradle.kts"} {
+		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			b.WriteString(strings.ToLower(string(raw)))
+			b.WriteByte('\n')
+		}
+	}
+	if matches, err := filepath.Glob(filepath.Join(dir, "*.csproj")); err == nil {
+		for _, m := range matches {
+			if raw, rerr := os.ReadFile(m); rerr == nil {
+				b.WriteString(strings.ToLower(string(raw)))
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return b.String()
+}
+
+func containsAnyToken(haystack string, tokens ...string) bool {
+	for _, tok := range tokens {
+		if strings.Contains(haystack, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectSQLMigrationFiles(sc ScannerContext, migrationsDir string) ([]SQLMigrationFile, error) {

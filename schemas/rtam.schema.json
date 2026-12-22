@@ -117,6 +117,7 @@
         "events_dir": { "type": "string" },
         "events_compatibility_mode": { "type": "string", "enum": ["", "backward", "forward", "full"] },
         "migrations": { "type": "string" },
+        "sql_dialect": { "type": "string", "enum": ["", "postgres", "postgresql", "sqlite", "mysql", "mssql", "generic"] },
         "index_path": { "type": "string" }
       }
     },

@@ -236,6 +236,25 @@ channels:
 	if err := RunSQLMigrationPolicy(t.Context(), ScannerContext{Entries: []state.ChangedEntry{{Path: "README.md", Status: "M"}}}, "", "db/migrations"); err != nil {
 		t.Fatal(err)
 	}
+	if d := detectSQLDialect("", ".", nil, "MySQL"); d != "mysql" {
+		t.Fatalf("expected explicit mysql dialect, got %q", d)
+	}
+	if d := detectSQLDialect("", ".", []SQLMigrationFile{{Raw: "CREATE TABLE c (id INTEGER PRIMARY KEY AUTOINCREMENT);"}}, ""); d != "sqlite" {
+		t.Fatalf("expected sqlite dialect from SQL syntax, got %q", d)
+	}
+	goSQLite := t.TempDir()
+	writeGatesFile(t, filepath.Join(goSQLite, "go.mod"), "module x\nrequire modernc.org/sqlite v1.34.0\n")
+	if d := detectSQLDialect(goSQLite, ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "sqlite" {
+		t.Fatalf("expected sqlite dialect from go.mod, got %q", d)
+	}
+	goBoth := t.TempDir()
+	writeGatesFile(t, filepath.Join(goBoth, "go.mod"), "module x\nrequire (\nmodernc.org/sqlite v1.34.0\ngithub.com/lib/pq v1.10.9\n)\n")
+	if d := detectSQLDialect(goBoth, ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "postgres" {
+		t.Fatalf("expected postgres fallback on ambiguous manifests, got %q", d)
+	}
+	if d := detectSQLDialect(t.TempDir(), ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "postgres" {
+		t.Fatalf("expected postgres fallback on unknown repo, got %q", d)
+	}
 	cmd := buildConftestStdinCmd(t.Context(), &ResolvedTool{Mode: ModeContainer, ContainerRuntime: "docker", GateImage: "img:1"}, "/tmp/pol", "sql_migrations.rego")
 	if cmd == nil || len(cmd.Args) == 0 {
 		t.Fatal("expected container conftest cmd")

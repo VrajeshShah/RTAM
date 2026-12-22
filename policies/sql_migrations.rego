@@ -24,7 +24,16 @@ deny contains msg if {
 	msg := sprintf("%s: TRUNCATE TABLE is disallowed in migrations", [f.path])
 }
 
+is_postgres_dialect if {
+	not input.dialect
+}
+
+is_postgres_dialect if {
+	lower(input.dialect) in {"postgres", "postgresql"}
+}
+
 deny contains msg if {
+	is_postgres_dialect
 	some f in input.files
 	some stmt in f.statements
 	lower_stmt := lower(strip_sql_comments(stmt))

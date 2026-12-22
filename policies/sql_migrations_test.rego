@@ -26,3 +26,35 @@ test_allows_scoped_delete if {
 	msgs := deny with input as {"files": [{"path": "db/migrations/006.sql", "statements": ["DELETE FROM sessions WHERE expired_at < now()"]}]}
 	count(msgs) == 0
 }
+
+test_allows_sqlite_create_index_without_concurrently if {
+	msgs := deny with input as {
+		"dialect": "sqlite",
+		"files": [{"path": "db/migrations/00002_clients_and_services.sql", "statements": ["CREATE INDEX idx_clients_slug ON clients(slug)"]}],
+	}
+	count(msgs) == 0
+}
+
+test_still_blocks_sqlite_destructive_drop if {
+	msgs := deny with input as {
+		"dialect": "sqlite",
+		"files": [{"path": "db/migrations/00003.sql", "statements": ["DROP TABLE clients"]}],
+	}
+	count(msgs) == 1
+}
+
+test_blocks_postgres_explicit_create_index_without_concurrently if {
+	msgs := deny with input as {
+		"dialect": "postgres",
+		"files": [{"path": "db/migrations/00004.sql", "statements": ["CREATE INDEX idx_users_email ON users(email)"]}],
+	}
+	count(msgs) == 1
+}
+
+test_allows_mysql_create_index_without_concurrently if {
+	msgs := deny with input as {
+		"dialect": "mysql",
+		"files": [{"path": "db/migrations/00005.sql", "statements": ["CREATE INDEX idx_users_email ON users(email)"]}],
+	}
+	count(msgs) == 0
+}

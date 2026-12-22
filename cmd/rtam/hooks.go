@@ -251,7 +251,7 @@ func runContractAndOPAGates(ctx context.Context, opts liveHooksOptions, svcDir, 
 	}); err != nil {
 		return "", "", err
 	}
-	if err := gates.RunSQLMigrationPolicy(ctx, scCtx, tmpPolicyDir, cfg.Contracts.Migrations); err != nil {
+	if err := gates.RunSQLMigrationPolicyWithDialect(ctx, scCtx, tmpPolicyDir, cfg.Contracts.Migrations, cfg.Contracts.SQLDialect); err != nil {
 		return "", "", err
 	}
 	if err := gates.RunInfraPolicy(ctx, scCtx, filepath.Join(runDir, "tmp-infra-pol"), cfg.InfraPaths); err != nil {
