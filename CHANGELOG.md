@@ -2,6 +2,17 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.0.2] - 2026-12-22
+
+### Added
+- **Deterministic smart app-type detection in `rtam init`** ([detect.go](internal/config/detect.go)): inspects manifests and server markers to auto-select `http-api` (`["http"]`), `grpc-api` (`["grpc"]`), `cli` (`["none"]`), or `library` (`["none"]`), keeping ZAP + Schemathesis + Nuclei **ON** by default for HTTP APIs on Tier 2 / CI. Supports explicit `--type` override and prints the detection reason.
+- **Anti-downgrade check in `rtam review`** ([downgrade.go](internal/config/downgrade.go)): flags PRs that remove `"http"`/`"grpc"` from `exposed_surfaces`, clear DAST config, disable quality gates, or weaken coverage/duplication/complexity/mutation thresholds unless `--allow-policy-change` is explicitly passed.
+
+### Changed
+- **Parallel whole-repo scanning:** `rtam scan` runs `gitleaks`, `opengrep`, `osv_licenses`, `jscpd`, `lizard`, and stack analyzers concurrently with deterministic report ordering.
+- **Eliminated Go double-work:** `GoPlugin.Lint` runs `golangci-lint run --enable=govet,staticcheck,unused,nolintlint && test -z "$(gofmt -l .)"` in one pass instead of invoking `go vet` and `staticcheck` again separately in `StaticAnalyze`.
+- **Smart Java `dependency-check`:** `JavaPlugin.NativeSCA` runs OWASP `dependency-check` automatically only when declared in `pom.xml`/`build.gradle*` or overridden via `commands.native_sca`; `osv-scanner` covers Java CVEs by default.
+
 ## [1.0.1] - 2026-12-22
 
 ### Added

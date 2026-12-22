@@ -32,11 +32,29 @@ func (JavaPlugin) StaticAnalyze(ctx context.Context, sc StackContext) (GateStatu
 }
 
 func (JavaPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus, error) {
+	if strings.TrimSpace(sc.Config.Commands.NativeSCA) != "" {
+		return runSimpleGate(ctx, sc, sc.Config.Commands.NativeSCA, "")
+	}
+	if !javaHasDependencyCheckPlugin(sc.ServiceDir) {
+		return GateStatus{Status: "SKIPPED", Output: "osv-scanner covers Java CVEs; configure dependency-check plugin or commands.native_sca to run OWASP NVD scan"}, nil
+	}
 	defaultCmd := `./mvnw -q dependency-check:check`
 	if isGradleRepo(sc.ServiceDir) {
 		defaultCmd = `./gradlew dependencyCheckAnalyze`
 	}
-	return runSimpleGate(ctx, sc, sc.Config.Commands.NativeSCA, defaultCmd)
+	return runSimpleGate(ctx, sc, "", defaultCmd)
+}
+
+func javaHasDependencyCheckPlugin(dir string) bool {
+	for _, name := range []string{"pom.xml", "build.gradle", "build.gradle.kts"} {
+		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			s := strings.ToLower(string(raw))
+			if strings.Contains(s, "dependency-check-maven") || strings.Contains(s, "dependencycheck") || strings.Contains(s, "org.owasp.dependencycheck") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (JavaPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {

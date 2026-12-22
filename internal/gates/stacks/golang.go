@@ -16,13 +16,15 @@ type GoPlugin struct{}
 func (GoPlugin) Name() string { return "go" }
 
 func (GoPlugin) Lint(ctx context.Context, sc StackContext) (GateStatus, error) {
-	defaultCmd := `golangci-lint run --enable=unused,nolintlint && test -z "$(gofmt -l .)"`
+	defaultCmd := `golangci-lint run --enable=govet,staticcheck,unused,nolintlint && test -z "$(gofmt -l .)"`
 	return runSimpleGate(ctx, sc, sc.Config.Commands.Lint, defaultCmd)
 }
 
 func (GoPlugin) StaticAnalyze(ctx context.Context, sc StackContext) (GateStatus, error) {
-	defaultCmd := `go vet ./... && staticcheck ./...`
-	return runSimpleGate(ctx, sc, sc.Config.Commands.StaticAnalyze, defaultCmd)
+	if strings.TrimSpace(sc.Config.Commands.StaticAnalyze) != "" {
+		return runSimpleGate(ctx, sc, sc.Config.Commands.StaticAnalyze, "")
+	}
+	return GateStatus{Status: "PASS", Output: "covered by golangci-lint (govet, staticcheck)"}, nil
 }
 
 func (GoPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus, error) {

@@ -115,6 +115,7 @@ Usage:
 func cmdInit(args []string) error {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
 	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
+	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
 	withSkill := fsFlags.Bool("with-skill", false, "also install universal SKILL.md and steps/ (default already installed once via `rtam setup`)")
 	scope := fsFlags.String("scope", "user", "skill install scope: user|repo")
 	target := fsFlags.String("target", "all", "claude|antigravity|copilot|codex|all")
@@ -128,39 +129,17 @@ func cmdInit(args []string) error {
 		return err
 	}
 	stack := detectStack(absRoot)
-
-	cfgPath := filepath.Join(absRoot, "rtam.yaml")
-	perm := os.FileMode(0o644)
-	if !*team {
-		personalPath, perr := config.PersonalConfigPath(absRoot)
-		if perr != nil {
-			return perr
-		}
-		if _, serr := os.Stat(cfgPath); serr == nil {
-			fmt.Fprintf(os.Stderr, "note: repository team config already exists at %s (repo rtam.yaml always takes priority over personal config)\n", cfgPath)
-		}
-		cfgPath = personalPath
-		perm = state.FilePerm
+	profile, err := resolveInitProfile(absRoot, stack, *svcType)
+	if err != nil {
+		return err
 	}
-
-	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
-		if err := os.MkdirAll(filepath.Dir(cfgPath), state.DirPerm); err != nil {
-			return err
-		}
-		raw, err := templates.FS.ReadFile("rtam-" + stack + ".yaml")
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(cfgPath, raw, perm); err != nil {
-			return err
-		}
-		if *team {
-			fmt.Fprintf(os.Stderr, "created team config %s (stack=%s)\n", cfgPath, stack)
-		} else {
-			fmt.Fprintf(os.Stderr, "created personal zero-footprint config %s (stack=%s; zero files added to repo)\n", cfgPath, stack)
-		}
+	cfgPath, perm, err := resolveInitConfigPath(absRoot, *team)
+	if err != nil {
+		return err
 	}
-
+	if err := writeInitConfig(cfgPath, stack, profile, perm, *team); err != nil {
+		return err
+	}
 	if *withSkill {
 		dirs, err := engine.SkillTargetDirs(*scope, absRoot, *target)
 		if err != nil {
@@ -173,6 +152,57 @@ func cmdInit(args []string) error {
 			fmt.Fprintf(os.Stderr, "installed universal skill (%s scope) to %s\n", *scope, destDir)
 		}
 	}
+	return nil
+}
+
+func resolveInitProfile(absRoot, stack, svcType string) (config.ServiceProfile, error) {
+	ov := strings.TrimSpace(svcType)
+	if ov == "" || strings.EqualFold(ov, "auto") {
+		return config.DetectServiceProfile(absRoot, stack), nil
+	}
+	p, ok := config.OverrideServiceProfile(ov)
+	if !ok {
+		return config.ServiceProfile{}, fmt.Errorf("invalid --type %q (use auto|http-api|grpc-api|cli|worker|library)", ov)
+	}
+	return p, nil
+}
+
+func resolveInitConfigPath(absRoot string, team bool) (string, os.FileMode, error) {
+	cfgPath := filepath.Join(absRoot, "rtam.yaml")
+	if team {
+		return cfgPath, 0o644, nil
+	}
+	personalPath, err := config.PersonalConfigPath(absRoot)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, serr := os.Stat(cfgPath); serr == nil {
+		fmt.Fprintf(os.Stderr, "note: repository team config already exists at %s (repo rtam.yaml always takes priority over personal config)\n", cfgPath)
+	}
+	return personalPath, state.FilePerm, nil
+}
+
+func writeInitConfig(cfgPath, stack string, profile config.ServiceProfile, perm os.FileMode, team bool) error {
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), state.DirPerm); err != nil {
+		return err
+	}
+	raw, err := templates.FS.ReadFile("rtam-" + stack + ".yaml")
+	if err != nil {
+		return err
+	}
+	raw = config.ApplyServiceProfileToTemplate(raw, profile)
+	if err := os.WriteFile(cfgPath, raw, perm); err != nil {
+		return err
+	}
+	modeLabel := "personal zero-footprint"
+	if team {
+		modeLabel = "team"
+	}
+	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v; reason: %s)\n",
+		modeLabel, cfgPath, stack, profile.Type, profile.ExposedSurfaces, profile.Reason)
 	return nil
 }
 

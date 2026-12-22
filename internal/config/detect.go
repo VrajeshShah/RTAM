@@ -1,0 +1,267 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// ServiceProfile holds the deterministically detected service type and exposed surfaces.
+type ServiceProfile struct {
+	Type            string
+	ExposedSurfaces []string
+	Reason          string
+}
+
+// DetectServiceProfile inspects repository manifests and source markers to choose smart
+// defaults for service.type and service.exposed_surfaces without LLM discretion.
+func DetectServiceProfile(serviceDir, stack string) ServiceProfile {
+	hasHTTP, httpReason := detectHTTPSurface(serviceDir, stack)
+	hasGRPC, grpcReason := detectGRPCSurface(serviceDir, stack)
+
+	switch {
+	case hasHTTP && hasGRPC:
+		return ServiceProfile{
+			Type: "http-api", ExposedSurfaces: []string{"http", "grpc"},
+			Reason: httpReason + "; " + grpcReason,
+		}
+	case hasHTTP:
+		return ServiceProfile{
+			Type: "http-api", ExposedSurfaces: []string{"http"},
+			Reason: httpReason,
+		}
+	case hasGRPC:
+		return ServiceProfile{
+			Type: "grpc-api", ExposedSurfaces: []string{"grpc"},
+			Reason: grpcReason,
+		}
+	case hasCLIMarker(serviceDir, stack):
+		return ServiceProfile{
+			Type: "cli", ExposedSurfaces: []string{"none"},
+			Reason: "CLI entrypoint detected with no HTTP/gRPC server markers",
+		}
+	default:
+		return ServiceProfile{
+			Type: "library", ExposedSurfaces: []string{"none"},
+			Reason: "no HTTP/gRPC server or CLI entrypoint markers detected",
+		}
+	}
+}
+
+// OverrideServiceProfile applies an explicit --type override from `rtam init`.
+func OverrideServiceProfile(override string) (ServiceProfile, bool) {
+	switch strings.ToLower(strings.TrimSpace(override)) {
+	case "http-api":
+		return ServiceProfile{Type: "http-api", ExposedSurfaces: []string{"http"}, Reason: "explicit --type=http-api"}, true
+	case "grpc-api":
+		return ServiceProfile{Type: "grpc-api", ExposedSurfaces: []string{"grpc"}, Reason: "explicit --type=grpc-api"}, true
+	case "cli":
+		return ServiceProfile{Type: "cli", ExposedSurfaces: []string{"none"}, Reason: "explicit --type=cli"}, true
+	case "worker":
+		return ServiceProfile{Type: "worker", ExposedSurfaces: []string{"none"}, Reason: "explicit --type=worker"}, true
+	case "library":
+		return ServiceProfile{Type: "library", ExposedSurfaces: []string{"none"}, Reason: "explicit --type=library"}, true
+	default:
+		return ServiceProfile{}, false
+	}
+}
+
+// ApplyServiceProfileToTemplate rewrites service.type and service.exposed_surfaces in a starter template YAML.
+func ApplyServiceProfileToTemplate(raw []byte, profile ServiceProfile) []byte {
+	surfaces := make([]string, len(profile.ExposedSurfaces))
+	for i, s := range profile.ExposedSurfaces {
+		surfaces[i] = `"` + s + `"`
+	}
+	surfaceLine := "  exposed_surfaces: [" + strings.Join(surfaces, ", ") + "]"
+	typeLine := "  type: " + profile.Type
+	lines := strings.Split(string(raw), "\n")
+	inService := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && trimmed != "" {
+			inService = trimmed == "service:"
+			continue
+		}
+		if !inService {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "type:") {
+			lines[i] = typeLine
+		} else if strings.HasPrefix(trimmed, "exposed_surfaces:") {
+			lines[i] = surfaceLine
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+func detectHTTPSurface(serviceDir, stack string) (bool, string) {
+	markers := httpMarkersForStack(stack)
+	for _, mf := range markers.files {
+		content := readLowerFileOrGlob(serviceDir, mf)
+		if content == "" {
+			continue
+		}
+		for _, tok := range markers.tokens {
+			if strings.Contains(content, tok) {
+				return true, "found " + tok + " in " + mf
+			}
+		}
+	}
+	if stack == "go" && dirContainsGoHTTPServer(serviceDir) {
+		return true, "found Go HTTP server call (ListenAndServe/http.Server)"
+	}
+	return false, ""
+}
+
+type stackMarkers struct {
+	files  []string
+	tokens []string
+}
+
+func httpMarkersForStack(stack string) stackMarkers {
+	switch stack {
+	case "go":
+		return stackMarkers{
+			files:  []string{"go.mod"},
+			tokens: []string{"github.com/gin-gonic/gin", "github.com/go-chi/chi", "github.com/labstack/echo", "github.com/gofiber/fiber", "github.com/gorilla/mux", "connectrpc.com/connect"},
+		}
+	case "python":
+		return stackMarkers{
+			files:  []string{"pyproject.toml", "requirements.txt", "setup.py"},
+			tokens: []string{"fastapi", "flask", "django", "starlette", "sanic", "tornado", "aiohttp"},
+		}
+	case "dotnet":
+		return stackMarkers{
+			files:  []string{"*.csproj"},
+			tokens: []string{"microsoft.net.sdk.web", "microsoft.aspnetcore"},
+		}
+	case "java":
+		return stackMarkers{
+			files:  []string{"pom.xml", "build.gradle", "build.gradle.kts"},
+			tokens: []string{"spring-boot-starter-web", "spring-boot-starter-webflux", "quarkus-resteasy", "quarkus-rest", "micronaut-http-server", "jakarta.ws.rs"},
+		}
+	default:
+		return stackMarkers{}
+	}
+}
+
+func detectGRPCSurface(serviceDir, stack string) (bool, string) {
+	markers := grpcMarkersForStack(stack)
+	for _, mf := range markers.files {
+		content := readLowerFileOrGlob(serviceDir, mf)
+		if content == "" {
+			continue
+		}
+		for _, tok := range markers.tokens {
+			if strings.Contains(content, tok) {
+				return true, "found gRPC dependency " + tok + " in " + mf
+			}
+		}
+	}
+	if hasProtoFiles(serviceDir) {
+		return true, "found .proto contract files"
+	}
+	return false, ""
+}
+
+func grpcMarkersForStack(stack string) stackMarkers {
+	switch stack {
+	case "go":
+		return stackMarkers{files: []string{"go.mod"}, tokens: []string{"google.golang.org/grpc"}}
+	case "python":
+		return stackMarkers{files: []string{"pyproject.toml", "requirements.txt", "setup.py"}, tokens: []string{"grpcio"}}
+	case "dotnet":
+		return stackMarkers{files: []string{"*.csproj"}, tokens: []string{"grpc.aspnetcore"}}
+	case "java":
+		return stackMarkers{files: []string{"pom.xml", "build.gradle", "build.gradle.kts"}, tokens: []string{"io.grpc"}}
+	default:
+		return stackMarkers{}
+	}
+}
+
+func hasCLIMarker(serviceDir, stack string) bool {
+	switch stack {
+	case "go":
+		entries, err := os.ReadDir(filepath.Join(serviceDir, "cmd"))
+		return err == nil && len(entries) > 0
+	case "python":
+		c := readLowerFileOrGlob(serviceDir, "pyproject.toml")
+		return strings.Contains(c, "[project.scripts]") || strings.Contains(c, "typer") || strings.Contains(c, "click")
+	case "dotnet":
+		return strings.Contains(readLowerFileOrGlob(serviceDir, "*.csproj"), "<outputtype>exe</outputtype>")
+	default:
+		return false
+	}
+}
+
+func dirContainsGoHTTPServer(serviceDir string) bool {
+	found := false
+	_ = filepath.WalkDir(serviceDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "vendor" || name == "evals" || name == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil
+		}
+		s := string(raw)
+		if strings.Contains(s, "http.ListenAndServe") || strings.Contains(s, "&http.Server{") {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+func hasProtoFiles(serviceDir string) bool {
+	found := false
+	_ = filepath.WalkDir(serviceDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "vendor" || name == "node_modules" || name == "evals" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(path), ".proto") {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+func readLowerFileOrGlob(dir, pattern string) string {
+	if !strings.ContainsAny(pattern, "*?") {
+		raw, err := os.ReadFile(filepath.Join(dir, pattern))
+		if err != nil {
+			return ""
+		}
+		return strings.ToLower(string(raw))
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, m := range matches {
+		if raw, rerr := os.ReadFile(m); rerr == nil {
+			b.WriteString(strings.ToLower(string(raw)))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}

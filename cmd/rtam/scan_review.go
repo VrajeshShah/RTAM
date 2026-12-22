@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/engine"
@@ -200,13 +201,32 @@ func runWholeRepoChecks(ctx context.Context, req scanRunReq) ScanReport {
 	sc := gates.ScannerContext{
 		RepoRoot: req.Root, ServiceRelDir: req.ServiceRelDir, ReportsDir: req.ReportsDir, GateImage: req.Config.GateImage,
 	}
+	results := make([]ScanCheckResult, 5)
+	var stackResults []ScanCheckResult
+	var wg sync.WaitGroup
+	wg.Add(6)
+	go func() { defer wg.Done(); results[0] = runScanGitleaks(ctx, req.Root, req.Config.GateImage) }()
+	go func() {
+		defer wg.Done()
+		results[1] = runScanOpenGrep(ctx, req.Root, filepath.Join(req.TmpDir, "og-rules"), req.Config.GateImage)
+	}()
+	go func() {
+		defer wg.Done()
+		results[2] = runScanOSV(ctx, sc, filepath.Join(req.TmpDir, "lic-pol"), req.ReportsDir, req.Config.RiskTriggers.Lockfiles)
+	}()
+	go func() { defer wg.Done(); results[3] = runScanJSCPD(ctx, sc, req.Config) }()
+	go func() { defer wg.Done(); results[4] = runScanLizard(ctx, sc, req.Config, req.IncludeTests) }()
+	go func() {
+		defer wg.Done()
+		stackResults = runScanStackAnalyzers(ctx, req.Root, req.ServiceRelDir, req.ReportsDir, req.Config)
+	}()
+	wg.Wait()
+
 	report := ScanReport{Root: req.Root, Stack: req.Config.Stack, Status: "PASS"}
-	appendScanCheck(&report, runScanGitleaks(ctx, req.Root, req.Config.GateImage))
-	appendScanCheck(&report, runScanOpenGrep(ctx, req.Root, filepath.Join(req.TmpDir, "og-rules"), req.Config.GateImage))
-	appendScanCheck(&report, runScanOSV(ctx, sc, filepath.Join(req.TmpDir, "lic-pol"), req.ReportsDir, req.Config.RiskTriggers.Lockfiles))
-	appendScanCheck(&report, runScanJSCPD(ctx, sc, req.Config))
-	appendScanCheck(&report, runScanLizard(ctx, sc, req.Config, req.IncludeTests))
-	for _, res := range runScanStackAnalyzers(ctx, req.Root, req.ServiceRelDir, req.ReportsDir, req.Config) {
+	for _, res := range results {
+		appendScanCheck(&report, res)
+	}
+	for _, res := range stackResults {
 		appendScanCheck(&report, res)
 	}
 	return report
@@ -400,6 +420,19 @@ func executeReview(ctx context.Context, eng *engine.Engine, baseSHA, headSHA str
 		report.GateResults["prelims"] = "FAIL"
 		return report, writeReviewArtifacts(report)
 	}
+	if !opts.AllowPolicy {
+		if issues := checkReviewConfigDowngrades(ctx, vctx); len(issues) > 0 {
+			report.Status = "CHANGES_REQUESTED"
+			report.GateResults["policy_downgrade"] = "FAIL"
+			for _, issue := range issues {
+				report.Blockers = append(report.Blockers, state.FingerprintedFinding{
+					Category: "POLICY_DOWNGRADE", Severity: "BLOCKER", File: "rtam.yaml",
+					InvariantOrExploit: issue + " (pass --allow-policy-change after explicit human approval)",
+				})
+			}
+			return report, writeReviewArtifacts(report)
+		}
+	}
 	report.Tier = vctx.EffTier
 	report.VerifiedFiles = vctx.Net.VerifiedFiles
 	gateResults, gerr := executeVerifyGatePipeline(ctx, vctx)
@@ -415,6 +448,30 @@ func executeReview(ctx context.Context, eng *engine.Engine, baseSHA, headSHA str
 		return nil, err
 	}
 	return report, writeReviewArtifacts(report)
+}
+
+func checkReviewConfigDowngrades(ctx context.Context, vctx *verifyExecCtx) []string {
+	relCfg := "rtam.yaml"
+	if svc := strings.Trim(filepath.ToSlash(vctx.Eng.Loaded.ServiceRelDir), "/"); svc != "" && svc != "." {
+		relCfg = svc + "/rtam.yaml"
+	}
+	baseRaw, berr := vctx.Eng.Git.ShowFile(ctx, vctx.BaseSHA, relCfg)
+	if berr != nil {
+		return nil
+	}
+	headRaw, herr := vctx.Eng.Git.ShowFile(ctx, vctx.HeadSHA, relCfg)
+	if herr != nil {
+		return []string{relCfg + " deleted"}
+	}
+	baseCfg, bperr := config.ParseAndValidate(baseRaw)
+	if bperr != nil {
+		return nil
+	}
+	headCfg, hperr := config.ParseAndValidate(headRaw)
+	if hperr != nil {
+		return []string{relCfg + " failed validation on HEAD: " + hperr.Error()}
+	}
+	return config.DetectPolicyDowngrades(baseCfg, headCfg)
 }
 
 func prepareReviewDir(repoRoot, baseSHA, headSHA string) (string, error) {

@@ -10,6 +10,8 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 
 ## Stage Workflow
 
+* **First-time repo setup:** If no `rtam.yaml` or personal config exists, run `rtam init` first (deterministic Go detection sets `service.type` and `exposed_surfaces` automatically). Never hand-write `rtam.yaml` or silently set `exposed_surfaces: ["none"]`.
+
 1. **Stage 0 — Baseline (`rtam start`):**
    Run `rtam start --slug <kebab-slug> --keywords "<comma-keywords>" --json`.
    Save `run_id` and `run_dir` (`~/.rtam/runs/<repo_id>/<run_id>`).

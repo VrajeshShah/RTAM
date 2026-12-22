@@ -35,7 +35,7 @@ rtam setup
 # Pre-flight environment check
 ./bin/rtam doctor
 
-# Initialize in a target repo:
+# Initialize in a target repo (smart-detects http-api/grpc-api/cli/library; override with --type):
 # - Default: personal zero-footprint config under ~/.rtam/configs/<repo_id>/rtam.yaml (zero files in git)
 ./bin/rtam init --root /path/to/service
 # - Team / CI mode: commit rtam.yaml inside the repository
