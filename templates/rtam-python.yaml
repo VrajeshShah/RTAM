@@ -1,7 +1,7 @@
 schema_version: 1
 stack: python
 owners: ["@platform-team"]
-gate_image: "ghcr.io/org/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST"
+gate_image: "ghcr.io/vrajeshshah/rtam-gates:latest"
 service:
   type: http-api
   exposed_surfaces: ["http"]

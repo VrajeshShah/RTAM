@@ -56,6 +56,10 @@ func TestDetectServiceProfileAndDowngrades(t *testing.T) {
 	if !strings.Contains(string(raw), "type: cli") || !strings.Contains(string(raw), `exposed_surfaces: ["none"]`) {
 		t.Fatalf("unexpected rewritten template:\n%s", string(raw))
 	}
+	imgRaw := ApplyGateImageToTemplate([]byte("schema_version: 1\ngate_image: \"ghcr.io/org/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST\"\n"), "ghcr.io/vrajeshshah/rtam-gates@sha256:abcdef")
+	if !strings.Contains(string(imgRaw), `gate_image: "ghcr.io/vrajeshshah/rtam-gates@sha256:abcdef"`) {
+		t.Fatalf("unexpected gate_image rewrite:\n%s", string(imgRaw))
+	}
 
 	tOn, tOff := true, false
 	base := &RepoConfig{

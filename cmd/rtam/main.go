@@ -49,7 +49,7 @@ func main() {
 func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 	handlers := map[string]func(context.Context, []string) error{
 		"setup":     cmdSetup,
-		"init":      func(_ context.Context, a []string) error { return cmdInit(a) },
+		"init":      cmdInit,
 		"scan":      cmdScan,
 		"review":    cmdReview,
 		"verify":    cmdVerify,
@@ -155,7 +155,7 @@ Commands:
   rtam run <step> Run AI-agent workflow & diagnostic steps (see: rtam run help)`)
 }
 
-func cmdInit(args []string) error {
+func cmdInit(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
 	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
 	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
@@ -181,7 +181,11 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeInitConfig(cfgPath, stack, profile, perm, *team, *force); err != nil {
+	spec := initConfigSpec{
+		CfgPath: cfgPath, Stack: stack, Profile: profile,
+		GateImage: engine.ResolveDefaultGateImage(ctx), Perm: perm, Team: *team, Force: *force,
+	}
+	if err := writeInitConfig(spec); err != nil {
 		return err
 	}
 	if *withSkill {
@@ -226,28 +230,39 @@ func resolveInitConfigPath(absRoot string, team bool) (string, os.FileMode, erro
 	return personalPath, state.FilePerm, nil
 }
 
-func writeInitConfig(cfgPath, stack string, profile config.ServiceProfile, perm os.FileMode, team, force bool) error {
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) && !force {
+type initConfigSpec struct {
+	CfgPath   string
+	Stack     string
+	Profile   config.ServiceProfile
+	GateImage string
+	Perm      os.FileMode
+	Team      bool
+	Force     bool
+}
+
+func writeInitConfig(spec initConfigSpec) error {
+	if _, err := os.Stat(spec.CfgPath); !os.IsNotExist(err) && !spec.Force {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(cfgPath), state.DirPerm); err != nil {
+	if err := os.MkdirAll(filepath.Dir(spec.CfgPath), state.DirPerm); err != nil {
 		return err
 	}
-	raw, err := templates.FS.ReadFile("rtam-" + stack + ".yaml")
+	raw, err := templates.FS.ReadFile("rtam-" + spec.Stack + ".yaml")
 	if err != nil {
 		return err
 	}
-	raw = config.ApplyServiceProfileToTemplate(raw, profile)
-	if err := os.WriteFile(cfgPath, raw, perm); err != nil {
+	raw = config.ApplyServiceProfileToTemplate(raw, spec.Profile)
+	raw = config.ApplyGateImageToTemplate(raw, spec.GateImage)
+	if err := os.WriteFile(spec.CfgPath, raw, spec.Perm); err != nil {
 		return err
 	}
 	modeLabel := "personal zero-footprint"
-	if team {
+	if spec.Team {
 		modeLabel = "team"
 	}
-	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v; reason: %s)\n",
-		modeLabel, cfgPath, stack, profile.Type, profile.ExposedSurfaces, profile.Reason)
-	if profile.NeedsConfirmation {
+	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v, gate_image=%s; reason: %s)\n",
+		modeLabel, spec.CfgPath, spec.Stack, spec.Profile.Type, spec.Profile.ExposedSurfaces, spec.GateImage, spec.Profile.Reason)
+	if spec.Profile.NeedsConfirmation {
 		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\nInspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
 	}
 	return nil
@@ -1206,6 +1221,9 @@ func loadEngineForRun(ctx context.Context, rootOverride, runID string, ciMode bo
 	loaded, err := config.DiscoverAndLoad(cwd, rootOverride, gitClient.RepoRoot)
 	if err != nil {
 		return nil, err
+	}
+	if !ciMode && (strings.TrimSpace(loaded.Config.GateImage) == "" || strings.Contains(loaded.Config.GateImage, "REPLACE_WITH_PINNED_DIGEST")) {
+		loaded.Config.GateImage = engine.ResolveDefaultGateImage(ctx)
 	}
 	eng := &engine.Engine{
 		Git:    gitClient,

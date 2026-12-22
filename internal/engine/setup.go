@@ -335,6 +335,83 @@ func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
 	return nil
 }
 
+const defaultGateImageRepo = "ghcr.io/vrajeshshah/rtam-gates"
+
+// ResolveDefaultGateImage detects the exact @sha256: RepoDigest of a locally cached
+// rtam-gates image (preferring the running RTAMVersion tag, then :latest, then any cached tag).
+// If no pinned digest is cached locally, it returns the versioned tag (or :latest for dev builds).
+func ResolveDefaultGateImage(ctx context.Context) string {
+	tag := RTAMVersion
+	if tag == "" || tag == "dev" {
+		tag = "latest"
+	}
+	fallback := defaultGateImageRepo + ":" + tag
+	env, err := gateRuntime.DetectContainerEnv(ctx)
+	if err != nil {
+		return fallback
+	}
+	candidates := []string{fallback}
+	if tag != "latest" {
+		candidates = append(candidates, defaultGateImageRepo+":latest")
+	}
+	for _, ref := range candidates {
+		if digest := inspectImageRepoDigest(ctx, env, ref); digest != "" {
+			return digest
+		}
+	}
+	if extra := findCachedGateImageRefs(ctx, env); len(extra) > 0 {
+		for _, ref := range extra {
+			if digest := inspectImageRepoDigest(ctx, env, ref); digest != "" {
+				return digest
+			}
+		}
+	}
+	return fallback
+}
+
+func inspectImageRepoDigest(ctx context.Context, env *gateRuntime.ContainerEnv, ref string) string {
+	cmd := exec.CommandContext(ctx, env.Binary, "image", "inspect", "--format", "{{range .RepoDigests}}{{.}}\n{{end}}", ref)
+	cmd.Env = env.SubprocessEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return selectRepoDigest(string(out))
+}
+
+func selectRepoDigest(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		d := strings.TrimSpace(line)
+		if strings.HasPrefix(d, defaultGateImageRepo+"@sha256:") {
+			return d
+		}
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		d := strings.TrimSpace(line)
+		if strings.Contains(d, "@sha256:") {
+			return d
+		}
+	}
+	return ""
+}
+
+func findCachedGateImageRefs(ctx context.Context, env *gateRuntime.ContainerEnv) []string {
+	cmd := exec.CommandContext(ctx, env.Binary, "images", "--format", "{{.Repository}}:{{.Tag}}")
+	cmd.Env = env.SubprocessEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var refs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		ref := strings.TrimSpace(line)
+		if strings.HasPrefix(ref, defaultGateImageRepo+":") && !strings.HasSuffix(ref, ":<none>") {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
 func removeLocalGateImage(ctx context.Context, env *gateRuntime.ContainerEnv) bool {
 	removedAny := false
 	targets := []string{"rtam-gates:local"}
