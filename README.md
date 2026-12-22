@@ -44,6 +44,9 @@ rtam setup
 # Run deterministic Golden Eval benchmark
 rtam eval --cases evals/cases
 
+# Upgrade RTAM binary (SHA-256 verified), auto-sync installed AI skills, and pull updated gate image
+rtam upgrade
+
 # Clean up everything (~/.rtam/, user-level RTAM skills, stale containers)
 rtam uninstall
 ```
@@ -100,6 +103,7 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience & design-safety rules), `
 RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):
 - `resilience.yaml`: outbound HTTP timeouts, swallowed errors/empty catches, C# sync-over-async, unbounded `SELECT *`.
 - `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{}` without `Timeout`, Python SQL f-strings).
+- `concurrency-safety.yaml`: mutable `static` / module-global shared state warnings (Java non-`final` `static`, C# non-`readonly` `static`, Python `global`).
 
 ## Documentation
 * [Full Requirements & Architecture Specification](requirements.md)

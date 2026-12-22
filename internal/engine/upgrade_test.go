@@ -1,0 +1,102 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestPerformUpgradeLifecycleAndSkillSync(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("RTAM_HOME", filepath.Join(home, ".rtam"))
+
+	// Seed an installed user skill directory and an outdated .old exe file.
+	skillDir := filepath.Join(home, ".claude", "skills", "rtam")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exeDir := t.TempDir()
+	exePath := filepath.Join(exeDir, "rtam")
+	oldPath := exePath + ".old"
+	if err := os.WriteFile(oldPath, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake new binary that outputs valid SKILLS_SYNCED JSON when called with `upgrade --sync-skills-only --json`.
+	newScript := "#!/bin/sh\necho '{\"ok\":true,\"status\":\"SKILLS_SYNCED\",\"updated_skills\":[\"" + skillDir + "\"]}'\n"
+	sum := sha256.Sum256([]byte(newScript))
+	goodHex := hex.EncodeToString(sum[:])
+	asset := releaseAssetName(runtime.GOOS, runtime.GOARCH)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/releases/tag/v1.0.1", http.StatusFound)
+	})
+	mux.HandleFunc("/download/v1.0.1/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(goodHex + "  " + asset + "\n"))
+	})
+	mux.HandleFunc("/download/v1.0.1/"+asset, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(newScript))
+	})
+	mux.HandleFunc("/download/v1.0.2/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("0", 64) + "  " + asset + "\n"))
+	})
+	mux.HandleFunc("/download/v1.0.2/"+asset, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("tampered"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// 1. Dry run resolves v1.0.1 without touching binary.
+	dry, err := PerformUpgrade(ctx, UpgradeOptions{BaseURL: srv.URL, DryRun: true, ExePath: exePath, CurrentVersion: "1.0.0"})
+	if err != nil || dry.Status != "DRY_RUN" || dry.TargetVersion != "1.0.1" {
+		t.Fatalf("dry-run upgrade failed: %+v %v", dry, err)
+	}
+
+	// 2. Real upgrade swaps binary and triggers new binary skill sync.
+	up, err := PerformUpgrade(ctx, UpgradeOptions{BaseURL: srv.URL, SkipImage: true, ExePath: exePath, CurrentVersion: "1.0.0"})
+	if err != nil || up.Status != "UPGRADED" || len(up.UpdatedSkills) != 1 {
+		t.Fatalf("upgrade failed: %+v %v", up, err)
+	}
+	gotBin, err := os.ReadFile(exePath)
+	if err != nil || string(gotBin) != newScript {
+		t.Fatalf("expected replaced binary content, err=%v", err)
+	}
+
+	// 3. Up-to-date refreshes skills cleanly via embedded SyncInstalledSkills.
+	same, err := PerformUpgrade(ctx, UpgradeOptions{BaseURL: srv.URL, Version: "v1.0.1", SkipImage: true, ExePath: exePath, CurrentVersion: "1.0.1"})
+	if err != nil || same.Status != "UP_TO_DATE" || len(same.UpdatedSkills) != 1 {
+		t.Fatalf("up-to-date failed: %+v %v", same, err)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("expected .old binary cleaned up, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md refreshed by SyncInstalledSkills: %v", err)
+	}
+
+	// 4. Direct --sync-skills-only mode.
+	synced, err := PerformUpgrade(ctx, UpgradeOptions{SyncSkillsOnly: true, ExePath: exePath})
+	if err != nil || synced.Status != "SKILLS_SYNCED" {
+		t.Fatalf("sync-skills-only failed: %+v %v", synced, err)
+	}
+
+	// 5. SHA-256 mismatch fails closed before touching executable.
+	if _, err := PerformUpgrade(ctx, UpgradeOptions{BaseURL: srv.URL, Version: "1.0.2", Force: true, SkipImage: true, ExePath: exePath, CurrentVersion: "1.0.1"}); err == nil || !strings.Contains(err.Error(), "UPGRADE_SHA256_MISMATCH") {
+		t.Fatalf("expected UPGRADE_SHA256_MISMATCH, got %v", err)
+	}
+	if _, err := ParseChecksumForAsset("abc  foo\n", asset); err == nil {
+		t.Fatal("expected UPGRADE_CHECKSUM_MISSING")
+	}
+	if _, err := ParseChecksumForAsset("short  "+asset+"\n", asset); err == nil {
+		t.Fatal("expected UPGRADE_CHECKSUM_INVALID")
+	}
+}

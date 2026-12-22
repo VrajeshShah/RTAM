@@ -1,0 +1,32 @@
+# RTAM-authored concurrency & shared-state safety OpenGrep rules
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 RTAM Contributors
+rules:
+  - id: rtam-python-mutable-global
+    languages: [python]
+    severity: WARNING
+    message: "Avoid mutating module-level globals inside functions; shared mutable state causes cross-request/async races."
+    pattern: global $VAR
+
+  - id: rtam-java-mutable-static-field
+    languages: [java]
+    severity: WARNING
+    message: "Avoid mutable static fields in Java classes; concurrent requests overwrite shared static state. Use local state, ThreadLocal (cleared), or synchronized/concurrent collections."
+    patterns:
+      - pattern-either:
+          - pattern: static $TYPE $FIELD = $VAL;
+          - pattern: static $TYPE $FIELD;
+      - pattern-not: static final $TYPE $FIELD = $VAL;
+      - pattern-not: static final $TYPE $FIELD;
+
+  - id: rtam-csharp-mutable-static-field
+    languages: [csharp]
+    severity: WARNING
+    message: "Avoid mutable static fields in C# classes; concurrent tasks overwrite shared static state. Use local state, AsyncLocal<T>, or Concurrent collections."
+    patterns:
+      - pattern-either:
+          - pattern: static $TYPE $FIELD = $VAL;
+          - pattern: static $TYPE $FIELD;
+      - pattern-not: static readonly $TYPE $FIELD = $VAL;
+      - pattern-not: static readonly $TYPE $FIELD;
+      - pattern-not: const $TYPE $FIELD = $VAL;

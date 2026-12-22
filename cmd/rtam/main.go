@@ -68,6 +68,7 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		"clean":           cmdClean,
 		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":            cmdEval,
+		"upgrade":         cmdUpgrade,
 	}
 	if fn, ok := handlers[sub]; ok {
 		return fn(ctx, args)
@@ -93,6 +94,7 @@ Usage:
   rtam uninstall [--yes] [--remove-image] [--remove-binary] [--json]
   rtam doctor [--root <dir>] [--json]
   rtam bootstrap [--json]
+  rtam upgrade [--version <vX.Y.Z>] [--base-url <url>] [--sync-skills-only] [--skip-skills] [--skip-image] [--force] [--dry-run] [--json]
   rtam start --slug <name> [--tier 0|1|2] [--keywords "<csv>"] [--allow-path <glob>...] [--allow-policy-change] [--allow-dirty-baseline] [--baseline-tests <N>] [--root <dir>] [--json]
   rtam check-architect --run-id <id> [--root <dir>] [--json]
   rtam save-answers --run-id <id> --file <path> [--root <dir>] [--json]

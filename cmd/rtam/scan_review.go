@@ -560,3 +560,47 @@ func capStrings(in []string, max int) []string {
 	}
 	return append(in[:max], fmt.Sprintf("... (%d more)", len(in)-max))
 }
+
+func cmdUpgrade(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	targetVer := fsFlags.String("version", "", "target release version tag (defaults to latest)")
+	baseURL := fsFlags.String("base-url", engine.DefaultReleaseBaseURL, "release base URL")
+	force := fsFlags.Bool("force", false, "re-install even if already on target version")
+	dryRun := fsFlags.Bool("dry-run", false, "resolve version and SHA-256 without writing files")
+	skipSkills := fsFlags.Bool("skip-skills", false, "skip refreshing installed user-level AI skills")
+	skipImage := fsFlags.Bool("skip-image", false, "skip pulling updated container image")
+	syncOnly := fsFlags.Bool("sync-skills-only", false, "refresh installed user-level AI skills from this binary")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	res, err := engine.PerformUpgrade(ctx, engine.UpgradeOptions{
+		Version: *targetVer, BaseURL: *baseURL, Force: *force, DryRun: *dryRun,
+		SkipSkills: *skipSkills, SkipImage: *skipImage, SyncSkillsOnly: *syncOnly,
+		CurrentVersion: version,
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(res)
+	}
+	printUpgradeSummary(res)
+	return nil
+}
+
+func printUpgradeSummary(res *engine.UpgradeResult) {
+	fmt.Printf("rtam %s (%s -> %s)\n", res.Status, res.PreviousVersion, res.TargetVersion)
+	if res.BinaryPath != "" {
+		fmt.Printf("  binary: %s\n", res.BinaryPath)
+	}
+	for _, s := range res.UpdatedSkills {
+		fmt.Printf("  synced skill: %s\n", s)
+	}
+	if res.UpdatedImage != "" {
+		fmt.Printf("  updated image: %s\n", res.UpdatedImage)
+	}
+	for _, n := range res.Notes {
+		fmt.Printf("  note: %s\n", n)
+	}
+}

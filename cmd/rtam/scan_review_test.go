@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/engine"
 	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/internal/state"
 )
@@ -208,6 +209,7 @@ func mustMarshalJSON(t *testing.T, v any) []byte {
 }
 
 func TestScanAndReviewHelpers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	if got := defaultTestPathsForStack("python"); len(got) == 0 {
 		t.Fatal("expected python test paths")
 	}
@@ -285,4 +287,18 @@ func TestScanAndReviewHelpers(t *testing.T) {
 	if !hasGlobMatch(badDir, "*.json") || hasGlobMatch(badDir, "*.nope") {
 		t.Fatal("unexpected hasGlobMatch result")
 	}
+	if err := cmdUpgrade(context.Background(), []string{"--sync-skills-only", "--json"}); err != nil {
+		t.Fatalf("cmdUpgrade sync-skills-only json failed: %v", err)
+	}
+	if err := cmdUpgrade(context.Background(), []string{"--sync-skills-only"}); err != nil {
+		t.Fatalf("cmdUpgrade sync-skills-only text failed: %v", err)
+	}
+	if err := cmdUpgrade(context.Background(), []string{"--unknown-flag"}); err == nil {
+		t.Fatal("expected cmdUpgrade flag error")
+	}
+	printUpgradeSummary(&engine.UpgradeResult{
+		Status: "UPGRADED", PreviousVersion: "1.0.0", TargetVersion: "1.0.1",
+		BinaryPath: "/bin/rtam", UpdatedSkills: []string{"~/.claude/skills/rtam"},
+		UpdatedImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.1", Notes: []string{"done"},
+	})
 }
