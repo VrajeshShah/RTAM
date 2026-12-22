@@ -7,43 +7,32 @@ RTAM (`rtam`) is a vendor-agnostic, read-only AI SDLC governance CLI written in 
 
 ## Installation
 
-### Download Prebuilt Release Binary
-Grab the latest release binary from [GitHub Releases](https://github.com/VrajeshShah/RTAM/releases) and verify its SHA-256 checksum against `checksums.txt`:
+### One-Line Install (SHA-256 Verified)
 
-**macOS (Apple Silicon / Intel):**
+**macOS / Linux:**
 ```bash
-ARCH=$(uname -m); [ "$ARCH" = "x86_64" ] && BIN="rtam_darwin_amd64" || BIN="rtam_darwin_arm64"
-curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/${BIN}"
-curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt"
-grep "  ${BIN}\$" checksums.txt | shasum -a 256 -c -
-sudo install -m 0755 "${BIN}" /usr/local/bin/rtam
+curl -fsSL https://raw.githubusercontent.com/VrajeshShah/RTAM/main/install.sh | sh
 ```
 
-**Linux (x86_64 / ARM64):**
-```bash
-ARCH=$(uname -m); [ "$ARCH" = "aarch64" ] && BIN="rtam_linux_arm64" || BIN="rtam_linux_amd64"
-curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/${BIN}"
-curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt"
-grep "  ${BIN}\$" checksums.txt | sha256sum -c -
-sudo install -m 0755 "${BIN}" /usr/local/bin/rtam
-```
-
-**Windows (PowerShell, x86_64):**
+**Windows (PowerShell):**
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/VrajeshShah/RTAM/releases/latest/download/rtam_windows_amd64.exe" -OutFile "rtam.exe"
-Invoke-WebRequest -Uri "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt" -OutFile "checksums.txt"
-$expected = (Select-String -Path checksums.txt -Pattern "rtam_windows_amd64\.exe$").Line.Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[0]
-$actual = (Get-FileHash rtam.exe -Algorithm SHA256).Hash.ToLower()
-if ($actual -ne $expected.ToLower()) { throw "SHA-256 mismatch!" }
-New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\rtam\bin" | Out-Null
-Move-Item -Force rtam.exe "$env:LOCALAPPDATA\rtam\bin\rtam.exe"
-# Add $env:LOCALAPPDATA\rtam\bin to your User PATH, then open a new terminal
+irm https://raw.githubusercontent.com/VrajeshShah/RTAM/main/install.ps1 | iex
 ```
 
-**Optional — pull the multi-arch scanner container image from GHCR:**
+<details>
+<summary>Manual install & checksum verification</summary>
+
+Download from [GitHub Releases](https://github.com/VrajeshShah/RTAM/releases) and verify against `checksums.txt`:
+
+- **macOS:** `rtam_darwin_arm64` / `rtam_darwin_amd64` (`shasum -a 256 -c -`)
+- **Linux:** `rtam_linux_amd64` / `rtam_linux_arm64` (`sha256sum -c -`)
+- **Windows:** `rtam_windows_amd64.exe` (`Get-FileHash -Algorithm SHA256`)
+
+Optional — pull the multi-arch scanner container image from GHCR:
 ```bash
 docker pull ghcr.io/vrajeshshah/rtam-gates:latest
 ```
+</details>
 
 ### Build From Source
 ```bash
