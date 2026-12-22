@@ -60,7 +60,7 @@ func TestRunTieredDASTComposeAndDockerfile(t *testing.T) {
 	t.Setenv("RTAM_HOME", t.TempDir())
 	binDir := t.TempDir()
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-	t.Setenv("RTAM_CONTAINER_RUNTIME", "")
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	installFakeRuntimeBin(t, binDir, "docker", `
 case "$1" in

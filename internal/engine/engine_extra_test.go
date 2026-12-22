@@ -207,6 +207,7 @@ func TestStateMachineTerminalBaselineAndCommitMismatch(t *testing.T) {
 	writeTestFile(t, filepath.Join(fakeDockerDir, "docker"), "#!/bin/sh\necho ''\n")
 	_ = os.Chmod(filepath.Join(fakeDockerDir, "docker"), 0o755)
 	t.Setenv("PATH", fakeDockerDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 	if _, err := Uninstall(ctx, true, false); err != nil {
 		t.Fatalf("Uninstall with removeImage failed: %v", err)
 	}

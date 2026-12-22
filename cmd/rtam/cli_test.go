@@ -180,6 +180,7 @@ func TestFullCLILifecycleAndVerifyCommands(t *testing.T) {
 	binDir := t.TempDir()
 	setupFakeCLITools(t, binDir)
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	repo, cleanup := setupTempCLIRepo(t)
 	defer cleanup()
@@ -272,6 +273,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	binDir := t.TempDir()
 	setupFakeCLITools(t, binDir)
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
 
 	repo, cleanup := setupTempCLIRepo(t)
 	defer cleanup()
