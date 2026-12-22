@@ -1,29 +1,53 @@
 # RTAM (`ऋतम् · R̥tam`)
 
-> **Deterministic Governance for AI-Generated Software.**  
-> **Generate freely. Enforce rigorously.**
+> **Deterministic Governance for AI-Assisted Software.**  
+> **AI generates and reviews freely. Deterministic gates, state machine, and manifests enforce.**
 
 RTAM (`rtam`) is a vendor-agnostic, read-only AI SDLC governance CLI written in **Go** supporting **Go, Python, C# / .NET, and Java**.
 
 ## Installation
 
 ### Download Prebuilt Release Binary
-Grab the latest release binary from [GitHub Releases](https://github.com/VrajeshShah/RTAM/releases) (and verify with `checksums.txt`):
+Grab the latest release binary from [GitHub Releases](https://github.com/VrajeshShah/RTAM/releases) and verify its SHA-256 checksum against `checksums.txt`:
 
+**macOS (Apple Silicon / Intel):**
 ```bash
-# macOS (Apple Silicon) example with SHA-256 verification
-curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/rtam_darwin_arm64"
+ARCH=$(uname -m); [ "$ARCH" = "x86_64" ] && BIN="rtam_darwin_amd64" || BIN="rtam_darwin_arm64"
+curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/${BIN}"
 curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt"
-grep "rtam_darwin_arm64" checksums.txt | shasum -a 256 -c -
-install -m 0755 rtam_darwin_arm64 /usr/local/bin/rtam
+grep "  ${BIN}\$" checksums.txt | shasum -a 256 -c -
+sudo install -m 0755 "${BIN}" /usr/local/bin/rtam
+```
 
-# Optional: pull multi-arch scanner container image from GHCR
+**Linux (x86_64 / ARM64):**
+```bash
+ARCH=$(uname -m); [ "$ARCH" = "aarch64" ] && BIN="rtam_linux_arm64" || BIN="rtam_linux_amd64"
+curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/${BIN}"
+curl -fsSLO "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt"
+grep "  ${BIN}\$" checksums.txt | sha256sum -c -
+sudo install -m 0755 "${BIN}" /usr/local/bin/rtam
+```
+
+**Windows (PowerShell, x86_64):**
+```powershell
+Invoke-WebRequest -Uri "https://github.com/VrajeshShah/RTAM/releases/latest/download/rtam_windows_amd64.exe" -OutFile "rtam.exe"
+Invoke-WebRequest -Uri "https://github.com/VrajeshShah/RTAM/releases/latest/download/checksums.txt" -OutFile "checksums.txt"
+$expected = (Select-String -Path checksums.txt -Pattern "rtam_windows_amd64\.exe$").Line.Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[0]
+$actual = (Get-FileHash rtam.exe -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected.ToLower()) { throw "SHA-256 mismatch!" }
+New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\rtam\bin" | Out-Null
+Move-Item -Force rtam.exe "$env:LOCALAPPDATA\rtam\bin\rtam.exe"
+# Add $env:LOCALAPPDATA\rtam\bin to your User PATH, then open a new terminal
+```
+
+**Optional — pull the multi-arch scanner container image from GHCR:**
+```bash
 docker pull ghcr.io/vrajeshshah/rtam-gates:latest
 ```
 
 ### Build From Source
 ```bash
-make build
+make build   # outputs ./bin/rtam with version injected from git tag
 ```
 
 ## Quick Start
@@ -32,14 +56,17 @@ make build
 # One-time setup (choose stack(s), container vs host scanners, and install universal user-level AI skill)
 rtam setup
 
-# Pre-flight environment check
-./bin/rtam doctor
+# Pre-flight environment check & installed version
+rtam doctor
+rtam version
 
-# Initialize in a target repo (smart-detects http-api/grpc-api/cli/library; override with --type):
-# - Default: personal zero-footprint config under ~/.rtam/configs/<repo_id>/rtam.yaml (zero files in git)
-./bin/rtam init --root /path/to/service
+# Initialize in a target repo (auto-detects http-api/grpc-api/cli; fails closed with NEEDS_SERVICE_PROFILE if unknown):
+# - Default: local-only config under ~/.rtam/configs/<repo_id>/rtam.yaml (zero files added to git)
+rtam init --root /path/to/service
 # - Team / CI mode: commit rtam.yaml inside the repository
-./bin/rtam init --team --root /path/to/service
+rtam init --team --root /path/to/service
+# - Override detected profile explicitly when needed:
+rtam init --type cli --force --root /path/to/service
 
 # Run deterministic Golden Eval benchmark
 rtam eval --cases evals/cases
@@ -47,9 +74,14 @@ rtam eval --cases evals/cases
 # Upgrade RTAM binary (SHA-256 verified), auto-sync installed AI skills, and pull updated gate image
 rtam upgrade
 
-# Clean up everything (~/.rtam/, user-level RTAM skills, stale containers)
-rtam uninstall
+# Clean up everything (~/.rtam/, user-level RTAM skills, and cached rtam-gates images with --remove-image)
+rtam uninstall --remove-image
 ```
+
+## Command Overview (`rtam --help`)
+- **Humans run daily:** `setup`, `init`, `doctor`, `scan` (whole repo, no diff), `review` (PR diff + anti-downgrade check), `upgrade`, `uninstall`, `version`.
+- **CI runs:** `verify --ci`.
+- **AI agents orchestrate:** `start`, `check-architect`, `save-answers`, `approve-deps`, `verify-fast`, `verify-full`, `check-audit`, `verify-commit`, `evidence export`, `clean`, `bootstrap`.
 
 ## Three Core Workflows
 
@@ -91,7 +123,7 @@ rtam scan --root /path/to/repo
 rtam scan --root /path/to/repo --strict-complexity --include-tests --json
 ```
 
-Runs `gitleaks` (redacted), `opengrep` (MIT resilience & design-safety rules), `osv-scanner` + `licenses.rego`, `jscpd`, `lizard` (skips `test_paths` by default), and stack `lint` / `static_analyze` / `native_sca`.
+Runs `gitleaks` (redacted), `opengrep` (MIT resilience, design-safety & concurrency rules), `osv-scanner` + `licenses.rego`, `jscpd`, `lizard` (skips `test_paths` by default), and stack `lint` / `static_analyze` / `native_sca` **in parallel** with deterministic output ordering.
 
 ## Legacy & Large Monorepos
 - Place one `rtam.yaml` per service subdirectory (or use personal mode per service).
@@ -105,10 +137,10 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience & design-safety rules), `
 
 | Stack | Lint & Format | Static Analysis | Native SCA | Unit / Coverage | Diff Mutation | Race / Concurrency | Host / Repo Requirements |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Go** | `golangci-lint` (`unused`, `nolintlint`) + `gofmt` | `go vet` + `staticcheck` | `govulncheck` | `go test -race -json -coverprofile` | `gremlins` | Native `-race` (needs `CGO_ENABLED=1` + C compiler) | `go`, `golangci-lint`, `staticcheck`, `govulncheck`, `gremlins` |
+| **Go** | `golangci-lint` (`govet`, `staticcheck`, `unused`, `nolintlint`) + `gofmt` | Covered by `golangci-lint` (single pass; override via `commands.static_analyze`) | `govulncheck` | `go test -race -json -coverprofile` | `gremlins` | Native `-race` (needs `CGO_ENABLED=1` + C compiler) | `go`, `golangci-lint`, `govulncheck`, `gremlins` |
 | **Python** | `ruff` + `vulture` | `mypy --strict` / `pyright` | `pip-audit` | `pytest` + `pytest-cov` | `mutmut` | OpenGrep `global` rule + parallel isolation tests | `ruff`, `vulture`, `mypy`/`pyright`, `pip-audit`, `pytest`, `mutmut` |
 | **C# / .NET** | `dotnet format` | Roslyn analyzers (`TreatWarningsAsErrors`) | `dotnet list package --vulnerable` | `dotnet test` + XPlat Cobertura | `dotnet-stryker` | OpenGrep mutable `static` / `static readonly` collection rules + parallel tests | .NET SDK + `dotnet-stryker` (for mutation) |
-| **Java** | Spotless, Checkstyle, PMD | SpotBugs | OWASP Dependency-Check | Maven/Gradle + JaCoCo | Pitest | OpenGrep mutable `static` / `static final` collection rules + parallel tests | `./mvnw` or `./gradlew` with plugins configured in project build |
+| **Java** | Spotless, Checkstyle, PMD | SpotBugs | `osv-scanner` by default; OWASP Dependency-Check only when configured in build or `commands.native_sca` | Maven/Gradle + JaCoCo | Pitest | OpenGrep mutable `static` / `static final` collection rules + parallel tests | `./mvnw` or `./gradlew` with plugins configured in project build |
 
 ## Built-In OpenGrep Rules (MIT) & OPA Policies
 RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):
