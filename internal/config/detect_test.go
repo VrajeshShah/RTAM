@@ -41,8 +41,15 @@ func TestDetectServiceProfileAndDowngrades(t *testing.T) {
 
 	javaAPI := t.TempDir()
 	mustWrite(t, filepath.Join(javaAPI, "pom.xml"), "<dependency>spring-boot-starter-web</dependency>")
-	if p := DetectServiceProfile(javaAPI, "java"); p.Type != "http-api" {
+	if p := DetectServiceProfile(javaAPI, "java"); p.Type != "http-api" || p.NeedsConfirmation {
 		t.Fatalf("unexpected java API profile: %+v", p)
+	}
+
+	unknownDir := t.TempDir()
+	mustWrite(t, filepath.Join(unknownDir, "go.mod"), "module example.com/unknown\n")
+	up := DetectServiceProfile(unknownDir, "go")
+	if !up.NeedsConfirmation || up.Type != "http-api" || strings.Join(up.ExposedSurfaces, ",") != "http" {
+		t.Fatalf("expected fail-closed NeedsConfirmation profile for unknown repo, got: %+v", up)
 	}
 
 	raw := ApplyServiceProfileToTemplate([]byte("schema_version: 1\nservice:\n  type: http-api\n  exposed_surfaces: [\"http\"]\n"), ServiceProfile{Type: "cli", ExposedSurfaces: []string{"none"}})

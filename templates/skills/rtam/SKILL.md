@@ -10,7 +10,7 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 
 ## Stage Workflow
 
-* **First-time repo setup:** If no `rtam.yaml` or personal config exists, run `rtam init` first (deterministic Go detection sets `service.type` and `exposed_surfaces` automatically). Never hand-write `rtam.yaml` or silently set `exposed_surfaces: ["none"]`.
+* **First-time repo setup:** If no `rtam.yaml` or personal config exists, run `rtam init` first (deterministic detection sets `service.type` and `exposed_surfaces` automatically). If `rtam init` prints `NEEDS_SERVICE_PROFILE`, inspect the repo, propose the right type (`http-api|grpc-api|cli|worker|library`), confirm with the user, and re-run `rtam init --type <choice> --force` (with `--team` for team mode). Never hand-write `rtam.yaml` or silently set `exposed_surfaces: ["none"]`.
 
 1. **Stage 0 — Baseline (`rtam start`):**
    Run `rtam start --slug <kebab-slug> --keywords "<comma-keywords>" --json`.

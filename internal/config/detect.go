@@ -8,9 +8,10 @@ import (
 
 // ServiceProfile holds the deterministically detected service type and exposed surfaces.
 type ServiceProfile struct {
-	Type            string
-	ExposedSurfaces []string
-	Reason          string
+	Type              string
+	ExposedSurfaces   []string
+	Reason            string
+	NeedsConfirmation bool
 }
 
 // DetectServiceProfile inspects repository manifests and source markers to choose smart
@@ -42,8 +43,10 @@ func DetectServiceProfile(serviceDir, stack string) ServiceProfile {
 		}
 	default:
 		return ServiceProfile{
-			Type: "library", ExposedSurfaces: []string{"none"},
-			Reason: "no HTTP/gRPC server or CLI entrypoint markers detected",
+			Type:              "http-api",
+			ExposedSurfaces:   []string{"http"},
+			Reason:            "no known HTTP/gRPC/CLI markers detected; defaulted fail-closed pending user/LLM confirmation",
+			NeedsConfirmation: true,
 		}
 	}
 }

@@ -116,6 +116,7 @@ func cmdInit(args []string) error {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
 	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
 	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
+	force := fsFlags.Bool("force", false, "overwrite an existing rtam config when updating --type")
 	withSkill := fsFlags.Bool("with-skill", false, "also install universal SKILL.md and steps/ (default already installed once via `rtam setup`)")
 	scope := fsFlags.String("scope", "user", "skill install scope: user|repo")
 	target := fsFlags.String("target", "all", "claude|antigravity|copilot|codex|all")
@@ -137,7 +138,7 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeInitConfig(cfgPath, stack, profile, perm, *team); err != nil {
+	if err := writeInitConfig(cfgPath, stack, profile, perm, *team, *force); err != nil {
 		return err
 	}
 	if *withSkill {
@@ -182,8 +183,8 @@ func resolveInitConfigPath(absRoot string, team bool) (string, os.FileMode, erro
 	return personalPath, state.FilePerm, nil
 }
 
-func writeInitConfig(cfgPath, stack string, profile config.ServiceProfile, perm os.FileMode, team bool) error {
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+func writeInitConfig(cfgPath, stack string, profile config.ServiceProfile, perm os.FileMode, team, force bool) error {
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) && !force {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(cfgPath), state.DirPerm); err != nil {
@@ -203,6 +204,9 @@ func writeInitConfig(cfgPath, stack string, profile config.ServiceProfile, perm 
 	}
 	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v; reason: %s)\n",
 		modeLabel, cfgPath, stack, profile.Type, profile.ExposedSurfaces, profile.Reason)
+	if profile.NeedsConfirmation {
+		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\nInspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
+	}
 	return nil
 }
 
