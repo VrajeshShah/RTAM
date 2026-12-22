@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // TelemetryRecord captures per-run metrics appended to ~/.rtam/telemetry.jsonl.
@@ -41,10 +39,10 @@ func EmitTelemetry(rtamHome string, rec TelemetryRecord) error {
 		return err
 	}
 	defer func() { _ = lf.Close() }()
-	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX); err != nil {
+	if err := acquireFileLock(lf, false); err != nil {
 		return err
 	}
-	defer func() { _ = unix.Flock(int(lf.Fd()), unix.LOCK_UN) }()
+	defer func() { _ = releaseFileLock(lf) }()
 
 	p := filepath.Join(rtamHome, "telemetry.jsonl")
 	if exists, err := telemetryHasRunID(p, rec.RunID); err == nil && exists {

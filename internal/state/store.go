@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -204,16 +203,12 @@ func (s *Store) Lock(nonBlocking bool) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	how := unix.LOCK_EX
-	if nonBlocking {
-		how |= unix.LOCK_NB
-	}
-	if err := unix.Flock(int(f.Fd()), how); err != nil {
+	if err := acquireFileLock(f, nonBlocking); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("acquire run.lock (%s): %w", lockPath, err)
 	}
 	return func() {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = releaseFileLock(f)
 		_ = f.Close()
 	}, nil
 }
