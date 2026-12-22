@@ -9,7 +9,7 @@ on:
     inputs:
       rtam_version:
         type: string
-        default: "1.0.0"
+        default: "1.0.2"
       rtam_sha256:
         type: string
         default: "REPLACE_WITH_RELEASE_SHA256"
@@ -25,7 +25,7 @@ jobs:
     name: RTAM Deterministic Verification
     runs-on: ubuntu-latest
     env:
-      RTAM_VERSION: ${{ inputs.rtam_version || '1.0.0' }}
+      RTAM_VERSION: ${{ inputs.rtam_version || '1.0.2' }}
       RTAM_SHA256: ${{ inputs.rtam_sha256 || 'REPLACE_WITH_RELEASE_SHA256' }}
       SERVICE_ROOT: ${{ inputs.service_root || '.' }}
     steps:

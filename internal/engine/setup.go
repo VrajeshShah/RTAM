@@ -332,9 +332,26 @@ func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
 }
 
 func removeLocalGateImage(ctx context.Context, env *gateRuntime.ContainerEnv) bool {
-	cmd := exec.CommandContext(ctx, env.Binary, "rmi", "-f", "rtam-gates:local")
-	cmd.Env = env.SubprocessEnv()
-	return cmd.Run() == nil
+	removedAny := false
+	targets := []string{"rtam-gates:local"}
+	listCmd := exec.CommandContext(ctx, env.Binary, "images", "--format", "{{.Repository}}:{{.Tag}}")
+	listCmd.Env = env.SubprocessEnv()
+	if out, err := listCmd.Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			ref := strings.TrimSpace(line)
+			if strings.HasPrefix(ref, "ghcr.io/vrajeshshah/rtam-gates:") {
+				targets = append(targets, ref)
+			}
+		}
+	}
+	for _, img := range targets {
+		cmd := exec.CommandContext(ctx, env.Binary, "rmi", "-f", img)
+		cmd.Env = env.SubprocessEnv()
+		if cmd.Run() == nil {
+			removedAny = true
+		}
+	}
+	return removedAny
 }
 
 func removeUserSkillInstalls() ([]string, error) {

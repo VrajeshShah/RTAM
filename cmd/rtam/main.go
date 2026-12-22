@@ -86,15 +86,26 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, `rtam — Deterministic Governance for AI-Generated Software
+	fmt.Fprintln(os.Stderr, `rtam — Deterministic Governance for AI-Assisted Software
+(AI generates & reviews freely; deterministic gates, state machine, and manifests enforce.)
 
-Usage:
+Setup & Maintenance:
   rtam setup [--stack go|python|dotnet|java|all] [--mode container|host] [--skill-target claude|antigravity|copilot|codex|all] [--yes] [--json]
-  rtam init [--team] [--root <dir>] [--with-skill] [--scope user|repo] [--target claude|antigravity|copilot|codex|all]
-  rtam uninstall [--yes] [--remove-image] [--remove-binary] [--json]
+  rtam init [--team] [--type auto|http-api|grpc-api|cli|worker|library] [--force] [--root <dir>] [--with-skill] [--scope user|repo] [--target claude|antigravity|copilot|codex|all]
   rtam doctor [--root <dir>] [--json]
-  rtam bootstrap [--json]
   rtam upgrade [--version <vX.Y.Z>] [--base-url <url>] [--sync-skills-only] [--skip-skills] [--skip-image] [--force] [--dry-run] [--json]
+  rtam uninstall [--yes] [--remove-image] [--remove-binary] [--json]
+  rtam version
+
+Daily Use (Human / CI):
+  rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--gate-image <image>] [--strict-complexity] [--include-tests] [--json]
+  rtam review [--base <sha>] [--head <ref>] [--full] [--verdicts-dir <dir>] [--output <path>] [--allow-policy-change] [--root <dir>] [--json]
+  rtam verify [--fast|--full] [--ci] [--base <sha>] [--baseline-tests <N>] [--tier 0|1|2] [--allow-policy-change] [--root <dir>] [--json]
+  rtam clean [--run-id <id> | --all] [--root <dir>] [--json]
+  rtam capture-rule --id <name> --type <opengrep|rego> [--incident <ID>] [--platform-root <dir>] [--json]
+  rtam eval [--cases <dir>] [--json]
+
+Feature State Machine (AI Agent Orchestrated):
   rtam start --slug <name> [--tier 0|1|2] [--keywords "<csv>"] [--allow-path <glob>...] [--allow-policy-change] [--allow-dirty-baseline] [--baseline-tests <N>] [--root <dir>] [--json]
   rtam check-architect --run-id <id> [--root <dir>] [--json]
   rtam save-answers --run-id <id> --file <path> [--root <dir>] [--json]
@@ -104,12 +115,7 @@ Usage:
   rtam check-audit --run-id <id> [--root <dir>] [--json]
   rtam verify-commit --run-id <id> [--commit <sha>] [--root <dir>] [--json]
   rtam evidence export --run-id <id> --output <path> [--format json|md] [--root <dir>]
-  rtam verify [--fast|--full] [--ci] [--base <sha>] [--baseline-tests <N>] [--tier 0|1|2] [--allow-policy-change] [--root <dir>] [--json]
-  rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--gate-image <image>] [--strict-complexity] [--include-tests] [--json]
-  rtam review [--base <sha>] [--head <ref>] [--full] [--verdicts-dir <dir>] [--output <path>] [--allow-policy-change] [--root <dir>] [--json]
-  rtam clean [--run-id <id> | --all] [--root <dir>] [--json]
-  rtam capture-rule --id <name> --type <opengrep|rego> [--incident <ID>] [--platform-root <dir>] [--json]
-  rtam eval [--cases <dir>] [--json]`)
+  rtam bootstrap [--json]`)
 }
 
 func cmdInit(args []string) error {
@@ -1083,7 +1089,7 @@ func runSetupCommands(ctx context.Context, pendingCmds []string, containerCmd, p
 func cmdUninstall(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	autoYes := fsFlags.Bool("yes", false, "skip confirmation prompt")
-	removeImage := fsFlags.Bool("remove-image", false, "also remove local rtam-gates:local container image")
+	removeImage := fsFlags.Bool("remove-image", false, "also remove local rtam-gates:local and ghcr.io/vrajeshshah/rtam-gates:* images")
 	removeBinary := fsFlags.Bool("remove-binary", false, "also remove the rtam executable itself if writable")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON")
 	if err := fsFlags.Parse(args); err != nil {
