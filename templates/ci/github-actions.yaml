@@ -9,7 +9,7 @@ on:
     inputs:
       rtam_version:
         type: string
-        default: "1.0.1"
+        default: "latest"
       rtam_sha256:
         type: string
         default: "REPLACE_WITH_RELEASE_SHA256"
@@ -25,7 +25,7 @@ jobs:
     name: RTAM Deterministic Verification
     runs-on: ubuntu-latest
     env:
-      RTAM_VERSION: ${{ inputs.rtam_version || '1.0.1' }}
+      RTAM_VERSION: ${{ inputs.rtam_version || 'latest' }}
       RTAM_SHA256: ${{ inputs.rtam_sha256 || 'REPLACE_WITH_RELEASE_SHA256' }}
       SERVICE_ROOT: ${{ inputs.service_root || '.' }}
     steps:
@@ -36,7 +36,12 @@ jobs:
 
       - name: Download & verify pinned RTAM release binary
         run: |
-          curl -fsSL "https://github.com/VrajeshShah/RTAM/releases/download/v${RTAM_VERSION}/rtam_linux_amd64" -o /usr/local/bin/rtam
+          if [ "${RTAM_VERSION}" = "latest" ]; then
+            DL_URL="https://github.com/VrajeshShah/RTAM/releases/latest/download/rtam_linux_amd64"
+          else
+            DL_URL="https://github.com/VrajeshShah/RTAM/releases/download/v${RTAM_VERSION}/rtam_linux_amd64"
+          fi
+          curl -fsSL "${DL_URL}" -o /usr/local/bin/rtam
           echo "${RTAM_SHA256}  /usr/local/bin/rtam" | sha256sum -c -
           chmod +x /usr/local/bin/rtam
 

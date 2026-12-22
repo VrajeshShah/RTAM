@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (defaults to current tag or v1.0.0)"
+        description: "Release tag to build and publish (defaults to latest git tag)"
         required: false
         default: ""
 
@@ -27,13 +27,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Resolve release tag and version
         id: ver
         run: |
           RAW_TAG="${{ inputs.tag || github.ref_name }}"
           if [[ "${RAW_TAG}" != v* ]]; then
-            RAW_TAG="v$(grep -E '^VERSION \?=' Makefile | awk '{print $NF}')"
+            RAW_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0-dev)"
           fi
           echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${RAW_TAG#v}" >> "$GITHUB_OUTPUT"
@@ -98,7 +100,7 @@ jobs:
           VERSION: ${{ needs.publish-container.outputs.version }}
         run: |
           mkdir -p dist
-          LDFLAGS="-s -w -X main.version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/rtam-dev/rtam/internal/engine.RTAMVersion=${VERSION} -X main.version=${VERSION}"
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"

@@ -18,7 +18,13 @@ import (
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
-const defaultGateImage = "ghcr.io/vrajeshshah/rtam-gates:" + engine.RTAMVersion
+func defaultGateImage() string {
+	tag := engine.RTAMVersion
+	if tag == "" || tag == "dev" {
+		tag = "latest"
+	}
+	return "ghcr.io/vrajeshshah/rtam-gates:" + tag
+}
 
 // ScanCheckResult holds the outcome of a single whole-repo read-only check.
 type ScanCheckResult struct {
@@ -117,7 +123,7 @@ func loadScanConfig(ctx context.Context, absRoot string, opts scanCLIOpts) (conf
 			cfg.GateImage = opts.GateImage
 		}
 		if cfg.GateImage == "" {
-			cfg.GateImage = defaultGateImage
+			cfg.GateImage = defaultGateImage()
 		}
 		return cfg, loaded.ServiceRelDir
 	}
@@ -127,7 +133,7 @@ func loadScanConfig(ctx context.Context, absRoot string, opts scanCLIOpts) (conf
 	}
 	gateImg := opts.GateImage
 	if gateImg == "" {
-		gateImg = defaultGateImage
+		gateImg = defaultGateImage()
 	}
 	enabled := true
 	return config.RepoConfig{

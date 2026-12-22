@@ -18,7 +18,8 @@ import (
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
-const RTAMVersion = "1.0.1"
+// RTAMVersion is injected at build time via -ldflags from the git tag (defaults to "dev" for unversioned builds).
+var RTAMVersion = "dev"
 
 // Response is the uniform --json envelope returned by all RTAM workflow commands.
 type Response struct {

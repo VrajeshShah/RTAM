@@ -1,6 +1,6 @@
 BINARY ?= rtam
-VERSION ?= 1.0.1
-LDFLAGS := -s -w -X main.version=$(VERSION)
+VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo dev)
+LDFLAGS := -s -w -X github.com/rtam-dev/rtam/internal/engine.RTAMVersion=$(VERSION) -X main.version=$(VERSION)
 
 .PHONY: all build test test-race vet clean
 
