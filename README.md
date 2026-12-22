@@ -46,7 +46,7 @@ make build   # outputs ./bin/rtam with version injected from git tag
 rtam setup
 
 # Pre-flight environment check & installed version
-rtam doctor
+rtam run doctor
 rtam version
 
 # Initialize in a target repo (auto-detects http-api/grpc-api/cli; fails closed with NEEDS_SERVICE_PROFILE if unknown):
@@ -58,7 +58,7 @@ rtam init --team --root /path/to/service
 rtam init --type cli --force --root /path/to/service
 
 # Run deterministic Golden Eval benchmark
-rtam eval --cases evals/cases
+rtam run eval --cases evals/cases
 
 # Upgrade RTAM binary (SHA-256 verified), auto-sync installed AI skills, and pull updated gate image
 rtam upgrade
@@ -68,9 +68,10 @@ rtam uninstall --remove-image
 ```
 
 ## Command Overview (`rtam --help`)
-- **Humans run daily:** `setup`, `init`, `doctor`, `scan` (whole repo, no diff), `review` (PR diff + anti-downgrade check), `upgrade`, `uninstall`, `version`.
-- **CI runs:** `verify --ci`.
-- **AI agents orchestrate:** `start`, `check-architect`, `save-answers`, `approve-deps`, `verify-fast`, `verify-full`, `check-audit`, `verify-commit`, `evidence export`, `clean`, `bootstrap`.
+Only **8 top-level commands** + one **`rtam run <step>`** namespace for AI agents & diagnostics:
+- **Setup & maintenance:** `setup`, `init`, `upgrade`, `uninstall`, `version`
+- **Daily checks (human / CI):** `scan` (whole repo, no diff), `review` (PR diff + anti-downgrade check), `verify` (CI authoritative gate)
+- **AI agent & diagnostics:** `rtam run <step>` (`start`, `architect`, `answers`, `approve-deps`, `fast`, `full`, `audit`, `commit`, `evidence`, `clean`, `doctor`, `bootstrap`, `capture-rule`, `eval` — previous flat names remain quiet backward-compatible aliases)
 
 ## Three Core Workflows
 
@@ -78,15 +79,15 @@ rtam uninstall --remove-image
 After `rtam setup` and `rtam init`, invoke the installed `rtam` skill in Claude, Antigravity, Copilot, or Codex. Under the hood, the agent orchestrates RTAM's durable, file-locked state machine stored outside the repo in `~/.rtam/runs/<repo_id>/<run_id>/`:
 
 ```bash
-rtam start --slug add-idempotency --keywords "payment,idempotency" --json
-rtam check-architect --run-id <id> --json        # validates impact-map.json (read-only)
-rtam save-answers --run-id <id> --file <path>    # only if NEEDS_CLARIFICATION
-rtam verify-fast --run-id <id> --json            # anti-cheat, gitleaks, lint, static, opengrep, unit, cov, jscpd, lizard
-rtam approve-deps --run-id <id>                  # only if NEEDS_DEPENDENCY_APPROVAL (lockfile changed)
-rtam verify-full --run-id <id> --json            # QA ownership, SCA/licenses, contracts/OPA, mutation, integration, DAST
-rtam check-audit --run-id <id> --json            # validates blind spec + security audit verdicts
+rtam run start --slug add-idempotency --keywords "payment,idempotency" --json
+rtam run architect --run-id <id> --json          # validates impact-map.json (read-only)
+rtam run answers --run-id <id> --file <path>     # only if NEEDS_CLARIFICATION
+rtam run fast --run-id <id> --json               # anti-cheat, gitleaks, lint, static, opengrep, unit, cov, jscpd, lizard
+rtam run approve-deps --run-id <id>              # only if NEEDS_DEPENDENCY_APPROVAL (lockfile changed)
+rtam run full --run-id <id> --json               # QA ownership, SCA/licenses, contracts/OPA, mutation, integration, DAST
+rtam run audit --run-id <id> --json              # validates blind spec + security audit verdicts
 git add -- <verified_files> && git commit -m "feat: add idempotency"
-rtam verify-commit --run-id <id> --json          # proves committed net diff == green_manifest; emits pr-evidence.md
+rtam run commit --run-id <id> --json             # proves committed net diff == green_manifest; emits pr-evidence.md
 ```
 
 Bounded retry caps prevent infinite loops (3 schema retries, 3 fast-gate attempts, 3 full-gate attempts in Round 0 / 1 local repair in Stage 5, max 1 QA retry per round, max 3 audit convergence rounds — then `ESCALATED`).

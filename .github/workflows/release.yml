@@ -93,7 +93,7 @@ jobs:
           make vet
           make test-race
           make build
-          ./bin/rtam eval --cases evals/cases
+          ./bin/rtam run eval --cases evals/cases
 
       - name: Cross-compile release binaries
         env:

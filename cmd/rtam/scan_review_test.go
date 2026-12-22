@@ -301,4 +301,13 @@ func TestScanAndReviewHelpers(t *testing.T) {
 		BinaryPath: "/bin/rtam", UpdatedSkills: []string{"~/.claude/skills/rtam"},
 		UpdatedImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.1", Notes: []string{"done"},
 	})
+	if err := dispatchSubcommand(context.Background(), "run", nil); err != nil {
+		t.Fatalf("dispatch run help failed: %v", err)
+	}
+	if err := dispatchSubcommand(context.Background(), "run", []string{"unknown-step"}); err == nil {
+		t.Fatal("expected unknown run step error")
+	}
+	if err := dispatchSubcommand(context.Background(), "run", []string{"eval", "--cases", filepath.Join("..", "..", "evals", "cases"), "--json"}); err != nil {
+		t.Fatalf("dispatch run eval failed: %v", err)
+	}
 }

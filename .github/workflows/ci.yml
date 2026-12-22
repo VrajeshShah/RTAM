@@ -28,7 +28,7 @@ jobs:
           make build
 
       - name: Run deterministic golden evals
-        run: ./bin/rtam eval --cases evals/cases
+        run: ./bin/rtam run eval --cases evals/cases
 
   container-self-gates:
     name: Container Build & Full-Repo Gate Scan

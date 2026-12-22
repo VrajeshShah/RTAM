@@ -48,9 +48,15 @@ func main() {
 
 func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 	handlers := map[string]func(context.Context, []string) error{
-		"init":            func(_ context.Context, a []string) error { return cmdInit(a) },
-		"setup":           cmdSetup,
-		"uninstall":       cmdUninstall,
+		"setup":     cmdSetup,
+		"init":      func(_ context.Context, a []string) error { return cmdInit(a) },
+		"scan":      cmdScan,
+		"review":    cmdReview,
+		"verify":    cmdVerify,
+		"upgrade":   cmdUpgrade,
+		"uninstall": cmdUninstall,
+		"run":       cmdRun,
+		// Backward-compatible flat aliases (kept quiet in --help).
 		"doctor":          cmdDoctor,
 		"bootstrap":       cmdBootstrap,
 		"start":           cmdStart,
@@ -62,13 +68,9 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		"check-audit":     cmdCheckAudit,
 		"verify-commit":   cmdVerifyCommit,
 		"evidence":        cmdEvidence,
-		"verify":          cmdVerify,
-		"scan":            cmdScan,
-		"review":          cmdReview,
 		"clean":           cmdClean,
 		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":            cmdEval,
-		"upgrade":         cmdUpgrade,
 	}
 	if fn, ok := handlers[sub]; ok {
 		return fn(ctx, args)
@@ -85,37 +87,72 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 	}
 }
 
+func cmdRun(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		printRunUsage()
+		return nil
+	}
+	steps := map[string]func(context.Context, []string) error{
+		"start":           cmdStart,
+		"architect":       cmdCheckArchitect,
+		"check-architect": cmdCheckArchitect,
+		"answers":         cmdSaveAnswers,
+		"save-answers":    cmdSaveAnswers,
+		"approve-deps":    cmdApproveDeps,
+		"fast":            cmdVerifyFast,
+		"verify-fast":     cmdVerifyFast,
+		"full":            cmdVerifyFull,
+		"verify-full":     cmdVerifyFull,
+		"audit":           cmdCheckAudit,
+		"check-audit":     cmdCheckAudit,
+		"commit":          cmdVerifyCommit,
+		"verify-commit":   cmdVerifyCommit,
+		"evidence":        cmdEvidence,
+		"clean":           cmdClean,
+		"doctor":          cmdDoctor,
+		"bootstrap":       cmdBootstrap,
+		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
+		"eval":            cmdEval,
+	}
+	if fn, ok := steps[args[0]]; ok {
+		return fn(ctx, args[1:])
+	}
+	return fmt.Errorf("unknown run step %q (run `rtam run help`)", args[0])
+}
+
+func printRunUsage() {
+	fmt.Fprintln(os.Stderr, `rtam run <step> [flags] — AI agent & maintenance workflow steps
+
+  start           Initialize a feature run (Stage 0)
+  architect       Validate impact-map.json (Stage 1)
+  answers         Save clarification answers (Stage 1.5)
+  approve-deps    Approve changed lockfiles (interactive TTY)
+  fast            Run fast verification gates (Stage 3)
+  full            Run full verification gates + DAST (Stage 3.8)
+  audit           Validate blind spec/security verdicts (Stage 4)
+  commit          Verify committed net diff and write evidence (Stage 6)
+  evidence        Export run evidence (--format json|md)
+  clean           Remove finished run worktrees/state
+  doctor          Run environment diagnostics
+  bootstrap       Install host-mode fallback scanners
+  capture-rule    Scaffold incident rule + eval case
+  eval            Run golden eval benchmark`)
+}
+
 func printUsage() {
 	fmt.Fprintln(os.Stderr, `rtam — Deterministic Governance for AI-Assisted Software
 (AI generates & reviews freely; deterministic gates, state machine, and manifests enforce.)
 
-Setup & Maintenance:
-  rtam setup [--stack go|python|dotnet|java|all] [--mode container|host] [--skill-target claude|antigravity|copilot|codex|all] [--yes] [--json]
-  rtam init [--team] [--type auto|http-api|grpc-api|cli|worker|library] [--force] [--root <dir>] [--with-skill] [--scope user|repo] [--target claude|antigravity|copilot|codex|all]
-  rtam doctor [--root <dir>] [--json]
-  rtam upgrade [--version <vX.Y.Z>] [--base-url <url>] [--sync-skills-only] [--skip-skills] [--skip-image] [--force] [--dry-run] [--json]
-  rtam uninstall [--yes] [--remove-image] [--remove-binary] [--json]
-  rtam version
-
-Daily Use (Human / CI):
-  rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--gate-image <image>] [--strict-complexity] [--include-tests] [--json]
-  rtam review [--base <sha>] [--head <ref>] [--full] [--verdicts-dir <dir>] [--output <path>] [--allow-policy-change] [--root <dir>] [--json]
-  rtam verify [--fast|--full] [--ci] [--base <sha>] [--baseline-tests <N>] [--tier 0|1|2] [--allow-policy-change] [--root <dir>] [--json]
-  rtam clean [--run-id <id> | --all] [--root <dir>] [--json]
-  rtam capture-rule --id <name> --type <opengrep|rego> [--incident <ID>] [--platform-root <dir>] [--json]
-  rtam eval [--cases <dir>] [--json]
-
-Feature State Machine (AI Agent Orchestrated):
-  rtam start --slug <name> [--tier 0|1|2] [--keywords "<csv>"] [--allow-path <glob>...] [--allow-policy-change] [--allow-dirty-baseline] [--baseline-tests <N>] [--root <dir>] [--json]
-  rtam check-architect --run-id <id> [--root <dir>] [--json]
-  rtam save-answers --run-id <id> --file <path> [--root <dir>] [--json]
-  rtam approve-deps --run-id <id> [--root <dir>]
-  rtam verify-fast --run-id <id> [--root <dir>] [--json]
-  rtam verify-full --run-id <id> [--tier 2] [--root <dir>] [--json]
-  rtam check-audit --run-id <id> [--root <dir>] [--json]
-  rtam verify-commit --run-id <id> [--commit <sha>] [--root <dir>] [--json]
-  rtam evidence export --run-id <id> --output <path> [--format json|md] [--root <dir>]
-  rtam bootstrap [--json]`)
+Commands:
+  rtam setup      One-time setup (stacks, container/host mode, AI skills)
+  rtam init       Initialize repo config (smart app-type detection; --team for CI)
+  rtam scan       Scan an entire repository (no config, no diff)
+  rtam review     Review a PR or branch diff (includes anti-downgrade check)
+  rtam verify     Run authoritative CI gate (rtam verify --ci)
+  rtam upgrade    Upgrade binary (SHA-256 verified), sync skills, pull gate image
+  rtam uninstall  Remove ~/.rtam/, user skills, and cached rtam-gates images
+  rtam version    Print installed version
+  rtam run <step> Run AI-agent workflow & diagnostic steps (see: rtam run help)`)
 }
 
 func cmdInit(args []string) error {
@@ -962,7 +999,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	fmt.Println("\nNext: run `rtam doctor`, then `rtam init` inside any service repo (personal zero-footprint, no repo files) or `rtam init --team` to commit rtam.yaml for CI.")
+	fmt.Println("\nNext: run `rtam init` inside any service repo (local-only config, no repo files) or `rtam init --team` to commit rtam.yaml for CI. Run `rtam run doctor` anytime for diagnostics.")
 	return nil
 }
 

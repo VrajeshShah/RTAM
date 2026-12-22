@@ -2,6 +2,12 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.1.0] - 2026-12-22
+
+### Added
+- **One-line SHA-256 verified installers** ([install.sh](install.sh) for macOS/Linux without requiring `sudo`, [install.ps1](install.ps1) for Windows PowerShell with automatic User `PATH` setup).
+- **Simplified CLI (`rtam run <step>` namespace):** `rtam --help` now presents **8 top-level commands** (`setup`, `init`, `scan`, `review`, `verify`, `upgrade`, `uninstall`, `version`) plus `rtam run <step>` for AI-agent and diagnostic steps (`start`, `architect`, `answers`, `approve-deps`, `fast`, `full`, `audit`, `commit`, `evidence`, `clean`, `doctor`, `bootstrap`, `capture-rule`, `eval`). Previous flat top-level commands remain quiet backward-compatible aliases.
+
 ## [1.0.1] - 2026-12-22
 
 ### Added
