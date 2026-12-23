@@ -255,6 +255,19 @@ channels:
 	if d := detectSQLDialect(t.TempDir(), ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "postgres" {
 		t.Fatalf("expected postgres fallback on unknown repo, got %q", d)
 	}
+	if d := detectSQLDialect("", ".", []SQLMigrationFile{{Raw: "CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB;"}}, ""); d != "mysql" {
+		t.Fatalf("expected mysql dialect from SQL syntax, got %q", d)
+	}
+	tsMySQL := t.TempDir()
+	writeGatesFile(t, filepath.Join(tsMySQL, "package.json"), `{"dependencies":{"mysql2":"^3.11.0"}}`)
+	if d := detectSQLDialect(tsMySQL, ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "mysql" {
+		t.Fatalf("expected mysql dialect from package.json, got %q", d)
+	}
+	d1Dir := t.TempDir()
+	writeGatesFile(t, filepath.Join(d1Dir, "wrangler.jsonc"), `{"d1_databases":[{"binding":"DB"}]}`)
+	if d := detectSQLDialect(d1Dir, ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "sqlite" {
+		t.Fatalf("expected sqlite dialect from wrangler.jsonc d1_databases, got %q", d)
+	}
 	cmd := buildConftestStdinCmd(t.Context(), &ResolvedTool{Mode: ModeContainer, ContainerRuntime: "docker", GateImage: "img:1"}, "/tmp/pol", "sql_migrations.rego")
 	if cmd == nil || len(cmd.Args) == 0 {
 		t.Fatal("expected container conftest cmd")

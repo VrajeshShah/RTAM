@@ -194,6 +194,9 @@ func detectSQLDialect(repoRoot, serviceRelDir string, files []SQLMigrationFile, 
 	if filesHaveSQLiteSyntax(files) {
 		return "sqlite"
 	}
+	if filesHaveMySQLSyntax(files) {
+		return "mysql"
+	}
 	dir := repoRoot
 	if rel := strings.Trim(filepath.ToSlash(serviceRelDir), "/"); rel != "" && rel != "." {
 		dir = filepath.Join(repoRoot, filepath.FromSlash(rel))
@@ -218,6 +221,19 @@ func filesHaveSQLiteSyntax(files []SQLMigrationFile) bool {
 	return false
 }
 
+func filesHaveMySQLSyntax(files []SQLMigrationFile) bool {
+	for _, f := range files {
+		upper := strings.ToUpper(f.Raw)
+		if strings.Contains(upper, "AUTO_INCREMENT") ||
+			strings.Contains(upper, "ENGINE=INNODB") ||
+			strings.Contains(upper, "ENGINE = INNODB") ||
+			strings.Contains(upper, "ON UPDATE CURRENT_TIMESTAMP") {
+			return true
+		}
+	}
+	return false
+}
+
 func detectSQLDialectFromManifests(dir string) string {
 	if dir == "" {
 		return ""
@@ -229,22 +245,29 @@ func detectSQLDialectFromManifests(dir string) string {
 	hasSQLite := containsAnyToken(manifest,
 		"modernc.org/sqlite", "github.com/mattn/go-sqlite3", "zombiezen.com/go/sqlite", "gorm.io/driver/sqlite", "github.com/ncruces/go-sqlite3",
 		"aiosqlite", "microsoft.data.sqlite", "microsoft.entityframeworkcore.sqlite", "sqlite-jdbc",
+		"better-sqlite3", "sql.js", "@libsql/client", "d1_databases",
 	)
-	hasOther := containsAnyToken(manifest,
-		"github.com/jackc/pgx", "github.com/lib/pq", "gorm.io/driver/postgres", "go-sql-driver/mysql",
-		"psycopg", "asyncpg", "pymysql", "mysqlclient",
-		"npgsql", "pomelo.entityframeworkcore.mysql", "mysqlconnector",
-		"org.postgresql", "mysql-connector",
+	hasMySQL := containsAnyToken(manifest,
+		"go-sql-driver/mysql", "pymysql", "mysqlclient", "pomelo.entityframeworkcore.mysql",
+		"mysqlconnector", "mysql-connector", "mysql2", "mariadb",
 	)
-	if hasSQLite && !hasOther {
+	hasPostgres := containsAnyToken(manifest,
+		"github.com/jackc/pgx", "github.com/lib/pq", "gorm.io/driver/postgres",
+		"psycopg", "asyncpg", "npgsql", "org.postgresql", `"pg"`, `"postgres"`,
+	)
+	switch {
+	case hasSQLite && !hasMySQL && !hasPostgres:
 		return "sqlite"
+	case hasMySQL && !hasSQLite && !hasPostgres:
+		return "mysql"
+	default:
+		return ""
 	}
-	return ""
 }
 
 func readSQLManifestsLower(dir string) string {
 	var b strings.Builder
-	for _, name := range []string{"go.mod", "pyproject.toml", "requirements.txt", "setup.py", "pom.xml", "build.gradle", "build.gradle.kts"} {
+	for _, name := range []string{"go.mod", "pyproject.toml", "requirements.txt", "setup.py", "pom.xml", "build.gradle", "build.gradle.kts", "package.json", "wrangler.jsonc", "wrangler.toml"} {
 		if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
 			b.WriteString(strings.ToLower(string(raw)))
 			b.WriteByte('\n')
