@@ -168,6 +168,10 @@ func cmdInit(ctx context.Context, args []string) error {
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
+	if fsFlags.NArg() > 0 {
+		arg := fsFlags.Arg(0)
+		return fmt.Errorf("unexpected argument %q (did you mean --%s?)", arg, arg)
+	}
 
 	absRoot, err := filepath.Abs(*root)
 	if err != nil {
@@ -187,7 +191,7 @@ func cmdInit(ctx context.Context, args []string) error {
 		gateImage = engine.ResolveDefaultGateImage(ctx)
 	}
 	spec := initConfigSpec{
-		CfgPath: cfgPath, Stack: stack, Profile: profile,
+		CfgPath: cfgPath, ServiceDir: absRoot, Stack: stack, Profile: profile,
 		GateImage: gateImage, Perm: perm, Team: *team, Force: *force,
 	}
 	if err := writeInitConfig(spec); err != nil {
@@ -236,18 +240,20 @@ func resolveInitConfigPath(absRoot string, team bool) (string, os.FileMode, erro
 }
 
 type initConfigSpec struct {
-	CfgPath   string
-	Stack     string
-	Profile   config.ServiceProfile
-	GateImage string
-	Perm      os.FileMode
-	Team      bool
-	Force     bool
+	CfgPath    string
+	ServiceDir string
+	Stack      string
+	Profile    config.ServiceProfile
+	GateImage  string
+	Perm       os.FileMode
+	Team       bool
+	Force      bool
 }
 
 func writeInitConfig(spec initConfigSpec) error {
+	detectedExcluded := config.DetectExcludedBuildDirs(spec.ServiceDir, spec.Stack)
 	if _, err := os.Stat(spec.CfgPath); !os.IsNotExist(err) && !spec.Force {
-		return nil
+		return syncExistingInitConfig(spec.CfgPath, detectedExcluded, spec.Perm, spec.Team)
 	}
 	if err := os.MkdirAll(filepath.Dir(spec.CfgPath), state.DirPerm); err != nil {
 		return err
@@ -258,6 +264,9 @@ func writeInitConfig(spec initConfigSpec) error {
 	}
 	raw = config.ApplyServiceProfileToTemplate(raw, spec.Profile)
 	raw = config.ApplyGateImageToTemplate(raw, spec.GateImage)
+	if merged, _, merr := config.MergeExistingConfigYAML(raw, detectedExcluded); merr == nil {
+		raw = merged
+	}
 	if err := os.WriteFile(spec.CfgPath, raw, spec.Perm); err != nil {
 		return err
 	}
@@ -273,6 +282,33 @@ func writeInitConfig(spec initConfigSpec) error {
 		modeLabel, spec.CfgPath, spec.Stack, spec.Profile.Type, spec.Profile.ExposedSurfaces, gateLabel, spec.Profile.Reason)
 	if spec.Profile.NeedsConfirmation {
 		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\nInspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
+	}
+	return nil
+}
+
+func syncExistingInitConfig(cfgPath string, detectedExcluded []string, perm os.FileMode, team bool) error {
+	existingRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return err
+	}
+	updated, changes, err := config.MergeExistingConfigYAML(existingRaw, detectedExcluded)
+	if err != nil {
+		return err
+	}
+	modeLabel := "personal"
+	if team {
+		modeLabel = "team"
+	}
+	if len(changes) == 0 {
+		fmt.Fprintf(os.Stderr, "%s config %s is already up to date (pass --force to rewrite from template)\n", modeLabel, cfgPath)
+		return nil
+	}
+	if err := os.WriteFile(cfgPath, updated, perm); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "updated %s config %s:\n", modeLabel, cfgPath)
+	for _, ch := range changes {
+		fmt.Fprintf(os.Stderr, "  - %s\n", ch)
 	}
 	return nil
 }
