@@ -41,6 +41,11 @@ var defaultSuppressionPatterns = []string{
 	`CHECKSTYLE[:]OFF`,
 	`[N]OPMD`,
 	`@(?:SuppressFBWarnings)`,
+	`eslint[-]disable`,
+	`biome[-]ignore`,
+	`@ts[-]ignore`,
+	`@ts[-]nocheck`,
+	`(?:it|test|describe)\.skip\(`,
 }
 
 var harnessRootPatterns = []string{

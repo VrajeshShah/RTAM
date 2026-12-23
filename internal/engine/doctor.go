@@ -151,6 +151,8 @@ func checkStackSDK(ctx context.Context, stack string) []DoctorCheck {
 		addCmd("dotnet", "dotnet", "--version")
 	case "java":
 		addCmd("java", "java", "-version")
+	case "typescript":
+		addCmd("node", "node", "--version")
 	default:
 		addCmd("go", "go", "version")
 	}

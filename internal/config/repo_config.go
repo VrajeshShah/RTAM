@@ -67,10 +67,11 @@ var DefaultTier2Keywords = []string{
 
 // DefaultExcludedBuildDirs lists recognized gitignored build/cache dirs excluded from source manifests.
 var DefaultExcludedBuildDirs = map[string][]string{
-	"go":     {"bin", "dist", ".gocache"},
-	"python": {".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build"},
-	"dotnet": {"bin", "obj", "TestResults"},
-	"java":   {"target", "build", ".gradle", "out"},
+	"go":         {"bin", "dist", ".gocache"},
+	"python":     {".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build"},
+	"dotnet":     {"bin", "obj", "TestResults"},
+	"java":       {"target", "build", ".gradle", "out"},
+	"typescript": {"node_modules", "dist", "build", ".svelte-kit", ".next", ".nuxt", ".wrangler", "coverage"},
 }
 
 // RepoConfig models rtam.yaml.

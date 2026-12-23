@@ -1,0 +1,7 @@
+schema_version: 1
+stack: typescript
+service:
+  type: http-api
+  exposed_surfaces: ["http"]
+test_paths:
+  - "**/*.test.ts"

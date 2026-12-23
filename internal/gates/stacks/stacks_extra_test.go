@@ -35,6 +35,7 @@ func TestStackDefaultCommandsUnitReportsAndMutations(t *testing.T) {
 		{"python", "coverage.xml", `<coverage><packages><package><classes><class filename="app.py"><lines><line number="1" hits="1"/></lines></class></classes></package></packages></coverage>`, "pytest-junit.xml", `<testsuite tests="2"/>`, "junit"},
 		{"dotnet", "coverage.cobertura.xml", `<coverage><packages><package><classes><class filename="App.cs"><lines><line number="1" hits="1"/></lines></class></classes></package></packages></coverage>`, "dotnet-unit.trx", `<TestRun><ResultSummary><Counters total="3" executed="3"/></ResultSummary></TestRun>`, "trx"},
 		{"java", "target/site/jacoco/jacoco.xml", `<report><package name="com/app"><sourcefile name="Main.java"><line nr="1" mi="0" ci="1" mb="0" cb="0"/></sourcefile></package></report>`, "java-junit.xml", `<testsuite tests="4"/>`, "junit"},
+		{"typescript", "cobertura-coverage.xml", `<coverage><packages><package><classes><class filename="src/app.ts"><lines><line number="1" hits="1"/></lines></class></classes></package></packages></coverage>`, "ts-junit.xml", `<testsuite tests="5"/>`, "junit"},
 	} {
 		repDir := filepath.Join(reportsDir, tc.stack)
 		if err := os.MkdirAll(repDir, 0o755); err != nil {

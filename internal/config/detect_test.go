@@ -45,6 +45,12 @@ func TestDetectServiceProfileAndDowngrades(t *testing.T) {
 		t.Fatalf("unexpected java API profile: %+v", p)
 	}
 
+	tsAPI := t.TempDir()
+	mustWrite(t, filepath.Join(tsAPI, "package.json"), `{"dependencies":{"hono":"^4.7.0"}}`)
+	if p := DetectServiceProfile(tsAPI, "typescript"); p.Type != "http-api" || p.NeedsConfirmation {
+		t.Fatalf("unexpected typescript API profile: %+v", p)
+	}
+
 	unknownDir := t.TempDir()
 	mustWrite(t, filepath.Join(unknownDir, "go.mod"), "module example.com/unknown\n")
 	up := DetectServiceProfile(unknownDir, "go")

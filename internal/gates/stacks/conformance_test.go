@@ -36,7 +36,7 @@ func (f *fakeExec) Run(_ context.Context, dir, reportsDir, baseSHA string, _ tim
 
 func TestStackPluginConformanceSuite(t *testing.T) {
 	ctx := context.Background()
-	for _, name := range []string{"go", "python", "dotnet", "java"} {
+	for _, name := range []string{"go", "python", "dotnet", "java", "typescript"} {
 		t.Run(name, func(t *testing.T) {
 			runSingleStackConformance(ctx, t, name)
 		})

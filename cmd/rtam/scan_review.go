@@ -162,6 +162,9 @@ func detectStackFromDir(dir string) string {
 	if hasGlobMatch(dir, "*.csproj") || hasGlobMatch(dir, "*.sln") {
 		return "dotnet"
 	}
+	if hasAnyFile(dir, "tsconfig.json", "package.json") {
+		return "typescript"
+	}
 	return ""
 }
 
@@ -189,6 +192,8 @@ func defaultTestPathsForStack(stack string) []string {
 		return []string{"**/*.Tests/**"}
 	case "java":
 		return []string{"**/src/test/**"}
+	case "typescript":
+		return []string{"**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/__tests__/**"}
 	default:
 		return nil
 	}

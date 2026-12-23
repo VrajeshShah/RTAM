@@ -1,0 +1,7 @@
+name: ts-suppression-token
+stack: typescript
+kind: positive_defect
+expected_tier: 1
+expected_outcome: FAIL
+expected_reason: SUPPRESSION_TOKEN_DETECTED
+expected_gate: anti_cheat

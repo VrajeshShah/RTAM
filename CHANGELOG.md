@@ -2,6 +2,15 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.2.0] - 2026-12-23
+
+### Added
+- **TypeScript / JavaScript stack plugin** ([typescript.go](internal/gates/stacks/typescript.go), [rtam-typescript.yaml](templates/rtam-typescript.yaml)): auto-detects `package.json`/`tsconfig.json` in `rtam init` and `rtam scan`, supports `biome`/`eslint`, `tsc --noEmit` (+ `svelte-check` when `svelte.config.*` exists), `npm audit --audit-level=high`, `vitest` JUnit + Cobertura reports, optional StrykerJS diff mutation, and `test:integration` scripts.
+- **Smart app-type detection for TS/JS** ([detect.go](internal/config/detect.go)): detects `hono`, `express`, `fastify`, `@nestjs/core`, `next`, `@sveltejs/kit`, `koa`, `@hapi/hapi`, `wrangler` (`http-api`), `@grpc/grpc-js` (`grpc-api`), and `"bin"` (`cli`).
+- **TypeScript/JS anti-cheat & MIT OpenGrep rules** ([anticheat.go](internal/gates/anticheat.go), [typescript-safety.yaml](containers/gate-runner/rules/opengrep/typescript-safety.yaml)): blocks `eslint-disable`, `biome-ignore`, `@ts-ignore`, `@ts-nocheck`, and `.skip(`. OpenGrep catches `eval`/`new Function`, `child_process.exec`/`execSync`, SQL template-literal interpolation, `innerHTML`/`outerHTML`/`document.write`, MD5/SHA-1, and `rejectUnauthorized: false`.
+- **Golden Eval case:** added [ts-suppression-token](evals/cases/ts-suppression-token/) (6/6 eval suite).
+- **Schema, setup & doctor:** added `"typescript"` to [rtam.schema.json](schemas/rtam.schema.json), `DefaultExcludedBuildDirs["typescript"]`, `rtam setup --stack typescript` (with `ts`/`js`/`javascript`/`node` aliases), and `node --version` check in `rtam run doctor`.
+
 ## [1.1.1] - 2026-12-23
 
 ### Added

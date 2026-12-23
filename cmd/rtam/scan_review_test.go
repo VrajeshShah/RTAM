@@ -38,10 +38,11 @@ func TestDetectStackAndZeroConfigScan(t *testing.T) {
 
 	// Stack detection markers.
 	for name, file := range map[string]string{
-		"go":     "go.mod",
-		"python": "pyproject.toml",
-		"java":   "pom.xml",
-		"dotnet": "App.csproj",
+		"go":         "go.mod",
+		"python":     "pyproject.toml",
+		"java":       "pom.xml",
+		"dotnet":     "App.csproj",
+		"typescript": "package.json",
 	} {
 		d := t.TempDir()
 		if err := os.WriteFile(filepath.Join(d, file), []byte(""), 0o644); err != nil {
@@ -218,6 +219,9 @@ func TestScanAndReviewHelpers(t *testing.T) {
 	}
 	if got := defaultTestPathsForStack("java"); len(got) == 0 {
 		t.Fatal("expected java test paths")
+	}
+	if got := defaultTestPathsForStack("typescript"); len(got) == 0 {
+		t.Fatal("expected typescript test paths")
 	}
 	if got := defaultTestPathsForStack("unknown"); got != nil {
 		t.Fatalf("expected nil test paths, got %v", got)

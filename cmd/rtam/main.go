@@ -1409,5 +1409,11 @@ func detectStack(dir string) string {
 	if matches, err := filepath.Glob(filepath.Join(dir, "*.csproj")); err == nil && len(matches) > 0 {
 		return "dotnet"
 	}
+	if _, err := os.Stat(filepath.Join(dir, "tsconfig.json")); err == nil {
+		return "typescript"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "package.json")); err == nil {
+		return "typescript"
+	}
 	return "go"
 }

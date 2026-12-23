@@ -131,12 +131,14 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience, design-safety & concurre
 | **Python** | `ruff` + `vulture` | `mypy --strict` / `pyright` | `pip-audit` | `pytest` + `pytest-cov` | `mutmut` | OpenGrep `global` rule + parallel isolation tests | `ruff`, `vulture`, `mypy`/`pyright`, `pip-audit`, `pytest`, `mutmut` |
 | **C# / .NET** | `dotnet format` | Roslyn analyzers (`TreatWarningsAsErrors`) | `dotnet list package --vulnerable` | `dotnet test` + XPlat Cobertura | `dotnet-stryker` | OpenGrep mutable `static` / `static readonly` collection rules + parallel tests | .NET SDK + `dotnet-stryker` (for mutation) |
 | **Java** | Spotless, Checkstyle, PMD | SpotBugs | `osv-scanner` by default; OWASP Dependency-Check only when configured in build or `commands.native_sca` | Maven/Gradle + JaCoCo | Pitest | OpenGrep mutable `static` / `static final` collection rules + parallel tests | `./mvnw` or `./gradlew` with plugins configured in project build |
+| **TypeScript / JS** | `biome` or `eslint` (if configured) | `tsc --noEmit` (+ `svelte-check` if Svelte) | `npm audit --audit-level=high` | `vitest` + Cobertura/JUnit | StrykerJS (if configured) | OpenGrep TS/JS safety rules + parallel isolation tests | `node`, `npm` (and project devDependencies) |
 
 ## Built-In OpenGrep Rules (MIT) & OPA Policies
 RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):
 - `resilience.yaml`: outbound HTTP timeouts, swallowed errors/empty catches, C# sync-over-async, unbounded `SELECT *`.
 - `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{}` without `Timeout`), SQL injection (Python/Go/Java/C#), TLS verification bypass (Go/Python/C#), `subprocess(..., shell=True)`, weak hashes (`md5`/`sha1`), and XML/XXE factories.
 - `concurrency-safety.yaml`: mutable `static` / module-global shared state warnings (Java non-`final` `static` + mutable `static final` collections/`SimpleDateFormat`, C# non-`readonly` `static` + mutable `static readonly` collections, Python `global`).
+- `typescript-safety.yaml`: `eval`/`new Function`, `child_process` `exec`/`execSync`, SQL template-literal interpolation, `innerHTML`/`outerHTML`/`document.write`, MD5/SHA-1 weak crypto, and `rejectUnauthorized: false`.
 - **OPA/Conftest Policies** ([policies/](policies/)):
   - `k8s_terraform.rego`: K8s workload hardening (`resources.limits.memory`, no `privileged`, `runAsNonRoot`) **and** Terraform HCL2 checks (public SSH/RDP SGs, public S3 ACLs, public/unencrypted RDS).
   - `dockerfile.rego`: blocks `:latest` tags, unverified `curl`/`wget | sh`, and embedded secret `ENV` keys.

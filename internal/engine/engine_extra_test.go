@@ -245,7 +245,7 @@ func TestStateMachineTerminalBaselineAndCommitMismatch(t *testing.T) {
 
 func assertSetupOwnershipAndStage5Helpers(ctx context.Context, t *testing.T) {
 	t.Helper()
-	if got, err := ParseSetupStacks("all"); err != nil || len(got) != 4 {
+	if got, err := ParseSetupStacks("all"); err != nil || len(got) != 5 {
 		t.Fatalf("ParseSetupStacks all failed: %v %v", got, err)
 	}
 	if _, err := ParseSetupStacks("cobol"); err == nil {
@@ -334,13 +334,16 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if got, err := ParseSetupStacks("go,csharp,go"); err != nil || len(got) != 2 || got[1] != "dotnet" {
 		t.Fatalf("ParseSetupStacks dedupe/alias failed: %v %v", got, err)
 	}
-	if got, err := ParseSetupStacks(""); err != nil || len(got) != 4 {
+	if got, err := ParseSetupStacks(""); err != nil || len(got) != 5 {
 		t.Fatalf("ParseSetupStacks empty failed: %v %v", got, err)
+	}
+	if got, err := ParseSetupStacks("ts,js"); err != nil || len(got) != 1 || got[0] != "typescript" {
+		t.Fatalf("ParseSetupStacks ts/js alias failed: %v %v", got, err)
 	}
 	if _, err := ParseSetupStacks(","); err == nil {
 		t.Fatal("expected no valid stacks selected error")
 	}
-	for _, st := range []string{"go", "python", "dotnet", "java"} {
+	for _, st := range []string{"go", "python", "dotnet", "java", "typescript"} {
 		_ = checkStackSDK(ctx, st)
 	}
 	plat := setupFakePlatformDir(t)

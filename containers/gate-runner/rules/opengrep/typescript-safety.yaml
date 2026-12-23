@@ -1,0 +1,56 @@
+# RTAM-authored TypeScript & JavaScript safety OpenGrep rules
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 RTAM Contributors
+rules:
+  - id: rtam-ts-unsafe-eval-function
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Avoid dynamic code execution with eval() or new Function()."
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+
+  - id: rtam-ts-command-injection-exec
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Avoid shell-interpolated child_process exec/execSync; use execFile/spawn with an explicit argument array."
+    pattern-either:
+      - pattern: child_process.exec(...)
+      - pattern: child_process.execSync(...)
+      - pattern: exec(`...${$X}...`, ...)
+      - pattern: execSync(`...${$X}...`, ...)
+
+  - id: rtam-ts-sql-template-interpolation
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not interpolate expressions into SQL template literals; use parameterized queries (.bind/$1/?)."
+    pattern-either:
+      - pattern: $DB.prepare(`...${$X}...`)
+      - pattern: $DB.exec(`...${$X}...`)
+      - pattern: $DB.query(`...${$X}...`)
+      - pattern: $DB.execute(`...${$X}...`)
+
+  - id: rtam-ts-xss-innerhtml
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Avoid assigning untrusted strings to innerHTML/outerHTML or document.write; use textContent or safe DOM APIs."
+    pattern-either:
+      - pattern: $EL.innerHTML = $VAL
+      - pattern: $EL.outerHTML = $VAL
+      - pattern: document.write(...)
+
+  - id: rtam-ts-weak-crypto
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "Avoid MD5/SHA-1 for security-sensitive hashing; use SHA-256 or stronger."
+    pattern-either:
+      - pattern: crypto.createHash("md5")
+      - pattern: crypto.createHash("sha1")
+      - pattern: createHash("md5")
+      - pattern: createHash("sha1")
+
+  - id: rtam-ts-insecure-tls
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not disable TLS certificate verification with rejectUnauthorized: false."
+    pattern: "rejectUnauthorized: false"

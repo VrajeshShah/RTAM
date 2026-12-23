@@ -112,6 +112,8 @@ func ForStack(stack string) (StackPlugin, error) {
 		return DotnetPlugin{}, nil
 	case "java":
 		return JavaPlugin{}, nil
+	case "typescript":
+		return TypeScriptPlugin{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported stack %q", stack)
 	}

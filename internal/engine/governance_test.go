@@ -108,8 +108,8 @@ func assertCaptureRuleAndSetup(ctx context.Context, t *testing.T, plat string) {
 	if _, err := os.Stat(filepath.Join(res.EvalCaseDir, "case.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if allStacks, err := ParseSetupStacks("all"); err != nil || len(allStacks) != 4 {
-		t.Fatalf("expected 4 stacks for all, got %v (err=%v)", allStacks, err)
+	if allStacks, err := ParseSetupStacks("all"); err != nil || len(allStacks) != 5 {
+		t.Fatalf("expected 5 stacks for all, got %v (err=%v)", allStacks, err)
 	}
 	if plan := BuildSetupPlan(ctx, []string{"go", "python"}, "container", "", plat); plan.ScannerMode != "container" || len(plan.Prerequisites) == 0 {
 		t.Fatalf("unexpected setup plan: %+v", plan)

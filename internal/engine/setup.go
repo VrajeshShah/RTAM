@@ -66,13 +66,17 @@ var stackPrereqTable = map[string][]stackPrereqSpec{
 		{name: "java (JDK)", binary: "java", notes: "Install JDK 17+ (Temurin/OpenJDK); Maven/Gradle wrappers provide Spotless/Checkstyle/PMD/SpotBugs/JaCoCo/PITest"},
 		{name: "mvn (or ./mvnw)", binary: "mvn", notes: "Use repo ./mvnw or install Maven"},
 	},
+	"typescript": {
+		{name: "node", binary: "node", notes: "Install Node.js 20/22 LTS from https://nodejs.org"},
+		{name: "npm", binary: "npm", notes: "Bundled with Node.js (runs tsc, vitest, eslint/biome, npm audit)"},
+	},
 }
 
 // ParseSetupStacks expands "all" or a comma-separated stack list into canonical ordered stacks.
 func ParseSetupStacks(input string) ([]string, error) {
 	norm := strings.ToLower(strings.TrimSpace(input))
 	if norm == "" || norm == "all" {
-		return []string{"go", "python", "dotnet", "java"}, nil
+		return []string{"go", "python", "dotnet", "java", "typescript"}, nil
 	}
 	var out []string
 	seen := map[string]bool{}
@@ -84,8 +88,11 @@ func ParseSetupStacks(input string) ([]string, error) {
 		if s == "c#" || s == "csharp" {
 			s = "dotnet"
 		}
+		if s == "ts" || s == "js" || s == "javascript" || s == "node" {
+			s = "typescript"
+		}
 		if _, ok := stackPrereqTable[s]; !ok {
-			return nil, fmt.Errorf("unsupported stack %q (choose go, python, dotnet, java, or all)", s)
+			return nil, fmt.Errorf("unsupported stack %q (choose go, python, dotnet, java, typescript, or all)", s)
 		}
 		if !seen[s] {
 			seen[s] = true

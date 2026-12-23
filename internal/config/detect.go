@@ -161,6 +161,11 @@ func httpMarkersForStack(stack string) stackMarkers {
 			files:  []string{"pom.xml", "build.gradle", "build.gradle.kts"},
 			tokens: []string{"spring-boot-starter-web", "spring-boot-starter-webflux", "quarkus-resteasy", "quarkus-rest", "micronaut-http-server", "jakarta.ws.rs"},
 		}
+	case "typescript":
+		return stackMarkers{
+			files:  []string{"package.json"},
+			tokens: []string{`"hono"`, `"express"`, `"fastify"`, `"@nestjs/core"`, `"next"`, `"@sveltejs/kit"`, `"koa"`, `"@hapi/hapi"`, `"wrangler"`},
+		}
 	default:
 		return stackMarkers{}
 	}
@@ -195,6 +200,8 @@ func grpcMarkersForStack(stack string) stackMarkers {
 		return stackMarkers{files: []string{"*.csproj"}, tokens: []string{"grpc.aspnetcore"}}
 	case "java":
 		return stackMarkers{files: []string{"pom.xml", "build.gradle", "build.gradle.kts"}, tokens: []string{"io.grpc"}}
+	case "typescript":
+		return stackMarkers{files: []string{"package.json"}, tokens: []string{`"@grpc/grpc-js"`}}
 	default:
 		return stackMarkers{}
 	}
@@ -210,6 +217,8 @@ func hasCLIMarker(serviceDir, stack string) bool {
 		return strings.Contains(c, "[project.scripts]") || strings.Contains(c, "typer") || strings.Contains(c, "click")
 	case "dotnet":
 		return strings.Contains(readLowerFileOrGlob(serviceDir, "*.csproj"), "<outputtype>exe</outputtype>")
+	case "typescript":
+		return strings.Contains(readLowerFileOrGlob(serviceDir, "package.json"), `"bin"`)
 	default:
 		return false
 	}

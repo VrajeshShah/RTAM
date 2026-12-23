@@ -702,6 +702,13 @@ func isStackCodeFile(stack, rel string) bool {
 		return ext == ".cs"
 	case "java":
 		return ext == ".java"
+	case "typescript":
+		switch ext {
+		case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".svelte":
+			return true
+		default:
+			return false
+		}
 	default:
 		return false
 	}
