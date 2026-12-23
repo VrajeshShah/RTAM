@@ -215,4 +215,9 @@ func TestStackDefaultCommandsUnitReportsAndMutations(t *testing.T) {
 	if cmd := defaultTSUnitCmd(jestDir, t.TempDir(), "u.xml"); !strings.Contains(cmd, "jest --coverage") {
 		t.Fatalf("expected jest command, got %q", cmd)
 	}
+	lcovRepDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(lcovRepDir, "lcov.info"), []byte("SF:src/bun.ts\nDA:10,1\nBRDA:10,0,0,1\nend_of_record\n"), 0o644)
+	if cov, ok := loadTSCoverage(StackContext{ReportsDir: lcovRepDir, Config: &config.RepoConfig{}}, filepath.Join(lcovRepDir, "cobertura-coverage.xml")); !ok || !cov["src/bun.ts"].Lines[10] {
+		t.Fatalf("expected lcov fallback coverage for src/bun.ts, got ok=%v cov=%+v", ok, cov)
+	}
 }

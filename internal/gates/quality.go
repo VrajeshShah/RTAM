@@ -205,6 +205,60 @@ func ParseCoberturaXML(data []byte) (map[string]*FileCoverage, error) {
 	return res, nil
 }
 
+// ParseLCOV parses LCOV coverage reports (emitted by `bun test --coverage-reporter=lcov`, Vitest, Jest, etc.).
+func ParseLCOV(data []byte) (map[string]*FileCoverage, error) {
+	res := map[string]*FileCoverage{}
+	var cur *FileCoverage
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		switch {
+		case strings.HasPrefix(line, "SF:"):
+			path := filepath.ToSlash(strings.TrimSpace(strings.TrimPrefix(line, "SF:")))
+			if path != "" {
+				cur = ensureFileCov(res, path)
+			}
+		case line == "end_of_record":
+			cur = nil
+		case cur == nil:
+			continue
+		case strings.HasPrefix(line, "DA:"):
+			addLCOVLine(cur, strings.TrimPrefix(line, "DA:"))
+		case strings.HasPrefix(line, "BRDA:"):
+			addLCOVBranch(cur, strings.TrimPrefix(line, "BRDA:"))
+		}
+	}
+	return res, nil
+}
+
+func addLCOVLine(fc *FileCoverage, payload string) {
+	parts := strings.Split(payload, ",")
+	if len(parts) < 2 {
+		return
+	}
+	ln, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	hits, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || ln <= 0 {
+		return
+	}
+	fc.Lines[ln] = fc.Lines[ln] || hits > 0
+}
+
+func addLCOVBranch(fc *FileCoverage, payload string) {
+	parts := strings.Split(payload, ",")
+	if len(parts) < 4 {
+		return
+	}
+	fc.HasBranchStats = true
+	fc.BranchesTotal++
+	taken := strings.TrimSpace(parts[3])
+	if taken == "-" || taken == "" {
+		return
+	}
+	if n, err := strconv.Atoi(taken); err == nil && n > 0 {
+		fc.BranchesHit++
+	}
+}
+
 func addCoberturaClass(res map[string]*FileCoverage, cls coberturaClass) {
 	fc := ensureFileCov(res, filepath.ToSlash(cls.Filename))
 	for _, ln := range cls.Lines {

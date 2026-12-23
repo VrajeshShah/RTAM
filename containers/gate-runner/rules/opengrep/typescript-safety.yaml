@@ -55,3 +55,21 @@ rules:
     severity: ERROR
     message: "Do not disable TLS certificate verification with rejectUnauthorized: false."
     pattern: "rejectUnauthorized: false"
+
+  - id: rtam-svelte-raw-html
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include:
+        - "*.svelte"
+    message: "Avoid raw HTML injection via {@html ...} in Svelte templates unless strictly sanitized."
+    pattern-regex: "\\{@html\\s+"
+
+  - id: rtam-vue-raw-html
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include:
+        - "*.vue"
+    message: "Avoid raw HTML injection via v-html in Vue templates unless strictly sanitized."
+    pattern-regex: "\\bv-html\\s*="

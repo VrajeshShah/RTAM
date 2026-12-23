@@ -105,16 +105,49 @@ func (TypeScriptPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext
 			out.ExecutedTests = cnt
 		}
 	}
-	if covBytes, cerr := os.ReadFile(covReport); cerr == nil && len(covBytes) > 0 {
-		if covMap, perr := gates.ParseCoberturaXML(covBytes); perr == nil {
-			out.Coverage = covMap
-			out.HasCoverage = true
-		}
+	if covMap, ok := loadTSCoverage(sc, covReport); ok {
+		out.Coverage = covMap
+		out.HasCoverage = true
 	}
 	if err != nil {
 		return out, fmt.Errorf("typescript/javascript unit tests failed: %w\n%s", err, string(res.Output))
 	}
 	return out, nil
+}
+
+func loadTSCoverage(sc StackContext, covReport string) (map[string]*gates.FileCoverage, bool) {
+	candidates := []string{covReport}
+	if strings.TrimSpace(sc.Config.Commands.CoverageReportPath) == "" {
+		candidates = append(candidates, filepath.Join(sc.ReportsDir, "lcov.info"))
+	}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		if isLCOVReport(p, data) {
+			if covMap, perr := gates.ParseLCOV(data); perr == nil && len(covMap) > 0 {
+				return covMap, true
+			}
+			continue
+		}
+		if covMap, perr := gates.ParseCoberturaXML(data); perr == nil {
+			return covMap, true
+		}
+	}
+	return nil, false
+}
+
+func isLCOVReport(path string, data []byte) bool {
+	lower := strings.ToLower(path)
+	if strings.HasSuffix(lower, ".info") || strings.HasSuffix(lower, ".lcov") {
+		return true
+	}
+	head := string(data)
+	return strings.HasPrefix(head, "TN:") || strings.HasPrefix(head, "SF:")
 }
 
 func defaultTSUnitCmd(serviceDir, reportsDir, unitReport string) string {

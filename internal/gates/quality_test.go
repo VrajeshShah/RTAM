@@ -181,3 +181,21 @@ func TestLizardLegacyNonRegressionRenameAndJSCPD(t *testing.T) {
 		t.Fatal("expected atoiDefault fallback")
 	}
 }
+
+func TestParseLCOV(t *testing.T) {
+	raw := []byte("TN:\nSF:src/app.ts\nDA:1,2\nDA:2,0\nBRDA:1,0,0,1\nBRDA:1,0,1,0\nBRDA:2,0,0,-\nend_of_record\nSF:src/app.ts\nDA:2,3\nend_of_record\n")
+	cov, err := ParseLCOV(raw)
+	if err != nil {
+		t.Fatalf("ParseLCOV: %v", err)
+	}
+	fc := cov["src/app.ts"]
+	if fc == nil {
+		t.Fatalf("expected coverage for src/app.ts, got %v", cov)
+	}
+	if !fc.Lines[1] || !fc.Lines[2] {
+		t.Fatalf("expected merged line hits true for lines 1 and 2, got %+v", fc.Lines)
+	}
+	if !fc.HasBranchStats || fc.BranchesHit != 1 || fc.BranchesTotal != 3 {
+		t.Fatalf("unexpected branch stats: %+v", fc)
+	}
+}
