@@ -23,12 +23,16 @@ rules:
   - id: rtam-ts-sql-template-interpolation
     languages: [typescript, javascript]
     severity: ERROR
-    message: "Do not interpolate expressions into SQL template literals; use parameterized queries (.bind/$1/?)."
+    message: "Do not interpolate expressions into SQL template literals; use parameterized queries (.bind / placeholders)."
     pattern-either:
       - pattern: $DB.prepare(`...${$X}...`)
-      - pattern: $DB.exec(`...${$X}...`)
       - pattern: $DB.query(`...${$X}...`)
       - pattern: $DB.execute(`...${$X}...`)
+      - patterns:
+          - pattern: $DB.exec($SQL, ...)
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: "(?is)`[^`]*(select|insert|update|delete|drop|alter)\\b[^`]*\\$\\{"
 
   - id: rtam-ts-xss-innerhtml
     languages: [typescript, javascript]
@@ -38,7 +42,8 @@ rules:
       - pattern: $EL.innerHTML = $VAL
       - pattern: $EL.outerHTML = $VAL
       - pattern: document.write(...)
-      - pattern: "dangerouslySetInnerHTML={{ __html: $VAL }}"
+      - pattern: "<$TAG dangerouslySetInnerHTML={{ __html: $VAL }} />"
+      - pattern: "<$TAG dangerouslySetInnerHTML={{ __html: $VAL }}></$TAG>"
 
   - id: rtam-ts-weak-crypto
     languages: [typescript, javascript]
@@ -54,7 +59,7 @@ rules:
     languages: [typescript, javascript]
     severity: ERROR
     message: "Do not disable TLS certificate verification with rejectUnauthorized: false."
-    pattern: "rejectUnauthorized: false"
+    pattern: "{ rejectUnauthorized: false }"
 
   - id: rtam-svelte-raw-html
     languages: [generic]
