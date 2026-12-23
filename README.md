@@ -3,7 +3,7 @@
 > **Deterministic Governance for AI-Assisted Software.**  
 > **AI generates and reviews freely. Deterministic gates, state machine, and manifests enforce.**
 
-RTAM (`rtam`) is a vendor-agnostic, read-only AI SDLC governance CLI written in **Go** supporting **Go, Python, C# / .NET, and Java**.
+RTAM (`rtam`) is a vendor-agnostic, read-only AI SDLC governance CLI written in **Go** supporting **Go, Python, C# / .NET, Java, and TypeScript / JavaScript (Node.js & Bun)**.
 
 ## Installation
 
@@ -104,7 +104,7 @@ rtam review --base origin/main --head HEAD --verdicts-dir /path/to/verdicts --ou
 ```
 
 ### 3. Full Zero-Diff Scan of Any Repo (Read-Only)
-Works with **no `rtam.yaml`**, **no git diff**, and auto-detects Go / Python / .NET / Java:
+Works with **no `rtam.yaml`**, **no git diff**, and auto-detects Go / Python / .NET / Java / TypeScript / JS (Node & Bun):
 
 ```bash
 rtam scan --root /path/to/repo
@@ -142,7 +142,7 @@ RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` ven
 - **OPA/Conftest Policies** ([policies/](policies/)):
   - `k8s_terraform.rego`: K8s workload hardening (`resources.limits.memory`, no `privileged`, `runAsNonRoot`) **and** Terraform HCL2 checks (public SSH/RDP SGs, public S3 ACLs, public/unencrypted RDS).
   - `dockerfile.rego`: blocks `:latest` tags, unverified `curl`/`wget | sh`, and embedded secret `ENV` keys.
-  - `sql_migrations.rego`: blocks `DROP TABLE/COLUMN`, `TRUNCATE TABLE`, non-`CONCURRENTLY` `CREATE INDEX`, `ALTER COLUMN TYPE`, and `DELETE FROM` without `WHERE`.
+  - `sql_migrations.rego`: blocks `DROP TABLE/COLUMN`, `TRUNCATE TABLE`, `ALTER COLUMN TYPE`, and `DELETE FROM` without `WHERE` across all dialects, and blocks non-`CONCURRENTLY` `CREATE INDEX` on PostgreSQL (auto-detecting PostgreSQL, SQLite 3 / D1, and MySQL/MariaDB).
   - `licenses.rego`: CycloneDX SBOM license allow/deny policy (boundary-aware regex so `LGPL-*` is not misclassified as `GPL-*`).
 
 ### What RTAM Automates vs. What Still Needs Human Review

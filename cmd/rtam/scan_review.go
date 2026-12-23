@@ -94,7 +94,7 @@ func cmdScan(ctx context.Context, args []string) error {
 func parseScanArgs(args []string) (scanCLIOpts, error) {
 	fsFlags := flag.NewFlagSet("scan", flag.ContinueOnError)
 	root := fsFlags.String("root", ".", "repository or service directory to scan")
-	stackFlag := fsFlags.String("stack", "", "override stack detection: go|python|dotnet|java")
+	stackFlag := fsFlags.String("stack", "", "override stack detection: go|python|dotnet|java|typescript")
 	gateImage := fsFlags.String("gate-image", "", "override gate-runner container image")
 	strictComp := fsFlags.Bool("strict-complexity", false, "enforce NASA-inspired 60 NLOC function ceiling")
 	includeTests := fsFlags.Bool("include-tests", false, "include test_paths in whole-repo complexity checks")

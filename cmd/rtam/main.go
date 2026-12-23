@@ -1016,7 +1016,7 @@ func cmdCaptureRule(args []string) error {
 
 func cmdSetup(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("setup", flag.ContinueOnError)
-	stackFlag := fsFlags.String("stack", "", "go|python|dotnet|java|all (or comma-separated)")
+	stackFlag := fsFlags.String("stack", "", "go|python|dotnet|java|typescript|all (or comma-separated; aliases: ts,js,node,bun,csharp)")
 	modeFlag := fsFlags.String("mode", "", "container|host")
 	skillTarget := fsFlags.String("skill-target", "all", "claude|antigravity|copilot|codex|all")
 	skipSkill := fsFlags.Bool("skip-skill", false, "skip installing universal user-level AI skill")
@@ -1079,7 +1079,7 @@ func resolveSetupInputs(cwd, stackFlag, modeFlag string, jsonOut bool) ([]string
 			stackInput = detected
 		} else {
 			stackInput = engine.PromptChoice(os.Stdin, os.Stderr,
-				"Which language stack(s) do you want to set up? (go, python, dotnet, java, all)", detected)
+				"Which language stack(s) do you want to set up? (go, python, dotnet, java, typescript, all)", detected)
 		}
 	}
 	stacks, err := engine.ParseSetupStacks(stackInput)

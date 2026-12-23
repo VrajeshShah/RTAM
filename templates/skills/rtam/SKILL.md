@@ -58,7 +58,7 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
   1. Run `rtam review --base <base-sha> [--head <ref>] [--full] [--output <path>] [--json]`.
   2. If `status == "AWAITING_AUDITS"`, run read-only `steps/04-spec-audit.md` (plus `steps/05-security-audit.md` when `tier > 0`), write `spec-verdict.json` (and `security-verdict.json`) to a temp dir, then re-run with `--verdicts-dir <dir>` to get the final `APPROVE` / `CHANGES_REQUESTED` verdict.
 * **Full zero-diff repo scan (`rtam scan`):**
-  Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java] [--strict-complexity] [--include-tests] [--json]`. Works with no `rtam.yaml` and no git diff; skips `test_paths` in complexity checks unless `--include-tests` is passed.
+  Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java|typescript] [--strict-complexity] [--include-tests] [--json]`. Works with no `rtam.yaml` and no git diff; skips `test_paths` in complexity checks unless `--include-tests` is passed.
 
 * **Upgrading RTAM & syncing skills (`rtam upgrade`):**
   Run `rtam upgrade` to download and SHA-256-verify the latest release binary, automatically refresh installed user-level `SKILL.md`/`steps/` from the new binary (`--sync-skills-only` also refreshes skills directly), and pull the matching `rtam-gates` container image if cached.

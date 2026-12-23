@@ -2,7 +2,7 @@
 
 ## Overview
 
-RTAM (`rtam`) is a passive, strictly read-only deterministic governance CLI written in Go. It enforces engineering invariants across **Go, Python, C# / .NET, and Java** without writing inside `.git/`, mutating repository working trees during runs, or wrapping AI harnesses.
+RTAM (`rtam`) is a passive, strictly read-only deterministic governance CLI written in Go. It enforces engineering invariants across **Go, Python, C# / .NET, Java, and TypeScript / JavaScript (Node.js & Bun)** without writing inside `.git/`, mutating repository working trees during runs, or wrapping AI harnesses.
 
 ## 5-Plane Architecture
 
