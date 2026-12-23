@@ -2,6 +2,21 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.1.1] - 2026-12-23
+
+### Added
+- **SQL dialect auto-detection & `contracts.sql_dialect`** ([contracts.go](internal/gates/contracts.go), [sql_migrations.rego](policies/sql_migrations.rego)): automatically detects SQLite (from migration syntax or unambiguous Go/Python/.NET/Java driver manifests) and supports explicit `contracts.sql_dialect` (`postgres`, `postgresql`, `sqlite`, `mysql`, `mssql`, `generic`).
+- **Additive `rtam init` config sync & nested build-dir detection** ([init_sync.go](internal/config/init_sync.go)): re-running `rtam init` / `rtam init --team` now safely appends newly discovered directories (e.g., `frontend/node_modules`, `frontend/.svelte-kit`, `.next`, `.nuxt`, `dist`, `build`) to `manifest.excluded_build_dirs` while preserving comments and custom settings, without triggering policy downgrades.
+- **`rtam init --pin-image` opt-in** ([setup.go](internal/engine/setup.go), [detect.go](internal/config/detect.go)): auto-detects the locally cached `ghcr.io/vrajeshshah/rtam-gates@sha256:...` digest when strict `--ci` digest pinning is desired.
+
+### Changed
+- **Version-tracked `gate_image` default:** starter templates ([templates/](templates/)) now leave `gate_image` commented out so non-CI runs automatically track `ghcr.io/vrajeshshah/rtam-gates:<rtam version>` across every repo when running `rtam upgrade` (instead of a hardcoded `REPLACE_WITH_PINNED_DIGEST` placeholder).
+
+### Fixed
+- Scoped the `CREATE INDEX` without `CONCURRENTLY` rule in [sql_migrations.rego](policies/sql_migrations.rego) strictly to PostgreSQL so SQLite/MySQL/non-Postgres migrations pass while keeping `DROP TABLE/COLUMN`, `TRUNCATE TABLE`, `ALTER COLUMN TYPE`, and unbounded `DELETE FROM` enforced across all dialects.
+- Rejected unexpected positional arguments in `rtam init` (e.g., `rtam init team` → `did you mean --team?`) and printed a clear status when an existing config is already up to date.
+- Local-mode fallback in `loadEngineForRun` automatically resolves empty or legacy `REPLACE_WITH_PINNED_DIGEST` `gate_image` values to the version-matched gate image.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
