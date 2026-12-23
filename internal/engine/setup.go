@@ -88,7 +88,7 @@ func ParseSetupStacks(input string) ([]string, error) {
 		if s == "c#" || s == "csharp" {
 			s = "dotnet"
 		}
-		if s == "ts" || s == "js" || s == "javascript" || s == "node" {
+		if s == "ts" || s == "js" || s == "javascript" || s == "node" || s == "bun" {
 			s = "typescript"
 		}
 		if _, ok := stackPrereqTable[s]; !ok {

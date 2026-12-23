@@ -337,8 +337,8 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if got, err := ParseSetupStacks(""); err != nil || len(got) != 5 {
 		t.Fatalf("ParseSetupStacks empty failed: %v %v", got, err)
 	}
-	if got, err := ParseSetupStacks("ts,js"); err != nil || len(got) != 1 || got[0] != "typescript" {
-		t.Fatalf("ParseSetupStacks ts/js alias failed: %v %v", got, err)
+	if got, err := ParseSetupStacks("ts,js,bun"); err != nil || len(got) != 1 || got[0] != "typescript" {
+		t.Fatalf("ParseSetupStacks ts/js/bun alias failed: %v %v", got, err)
 	}
 	if _, err := ParseSetupStacks(","); err == nil {
 		t.Fatal("expected no valid stacks selected error")

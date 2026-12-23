@@ -191,4 +191,28 @@ func TestStackDefaultCommandsUnitReportsAndMutations(t *testing.T) {
 			t.Fatalf("expected %s timeout warn pass, got %+v %v", plug.Name(), res, err)
 		}
 	}
+
+	bunDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bunDir, "bun.lock"), []byte("{}\n"), 0o644)
+	if pm := detectJSPackageManager(bunDir); pm.name != "bun" || pm.exec != "bunx" {
+		t.Fatalf("expected bun package manager, got %+v", pm)
+	}
+	if cmd := defaultTSUnitCmd(bunDir, t.TempDir(), "u.xml"); !strings.HasPrefix(cmd, "bun test ") {
+		t.Fatalf("expected bun test command, got %q", cmd)
+	}
+	pnpmDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(pnpmDir, "pnpm-lock.yaml"), []byte("lockfileVersion: 9\n"), 0o644)
+	if pm := detectJSPackageManager(pnpmDir); pm.name != "pnpm" || pm.exec != "pnpm exec" {
+		t.Fatalf("expected pnpm package manager, got %+v", pm)
+	}
+	yarnDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(yarnDir, "yarn.lock"), []byte("# yarn\n"), 0o644)
+	if pm := detectJSPackageManager(yarnDir); pm.name != "yarn" {
+		t.Fatalf("expected yarn package manager, got %+v", pm)
+	}
+	jestDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(jestDir, "jest.config.js"), []byte("module.exports = {};\n"), 0o644)
+	if cmd := defaultTSUnitCmd(jestDir, t.TempDir(), "u.xml"); !strings.Contains(cmd, "jest --coverage") {
+		t.Fatalf("expected jest command, got %q", cmd)
+	}
 }

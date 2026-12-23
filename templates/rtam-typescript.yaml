@@ -74,6 +74,8 @@ risk_triggers:
     - "package-lock.json"
     - "pnpm-lock.yaml"
     - "yarn.lock"
+    - "bun.lock"
+    - "bun.lockb"
 mutation:
   min_efficacy_percent: 80
   min_mutant_coverage_percent: 70

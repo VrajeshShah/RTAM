@@ -131,7 +131,7 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience, design-safety & concurre
 | **Python** | `ruff` + `vulture` | `mypy --strict` / `pyright` | `pip-audit` | `pytest` + `pytest-cov` | `mutmut` | OpenGrep `global` rule + parallel isolation tests | `ruff`, `vulture`, `mypy`/`pyright`, `pip-audit`, `pytest`, `mutmut` |
 | **C# / .NET** | `dotnet format` | Roslyn analyzers (`TreatWarningsAsErrors`) | `dotnet list package --vulnerable` | `dotnet test` + XPlat Cobertura | `dotnet-stryker` | OpenGrep mutable `static` / `static readonly` collection rules + parallel tests | .NET SDK + `dotnet-stryker` (for mutation) |
 | **Java** | Spotless, Checkstyle, PMD | SpotBugs | `osv-scanner` by default; OWASP Dependency-Check only when configured in build or `commands.native_sca` | Maven/Gradle + JaCoCo | Pitest | OpenGrep mutable `static` / `static final` collection rules + parallel tests | `./mvnw` or `./gradlew` with plugins configured in project build |
-| **TypeScript / JS** | `biome` or `eslint` (if configured) | `tsc --noEmit` (+ `svelte-check` if Svelte) | `npm audit --audit-level=high` | `vitest` + Cobertura/JUnit | StrykerJS (if configured) | OpenGrep TS/JS safety rules + parallel isolation tests | `node`, `npm` (and project devDependencies) |
+| **TypeScript / JS (Node & Bun)** | `biome` or `eslint` (if configured) | `tsc --noEmit` (+ `svelte-check` if Svelte) | `npm` / `pnpm` / `yarn` / `bun audit` | `vitest`, `jest`, or `bun test` (JUnit/Cobertura) | StrykerJS (if configured) | OpenGrep TS/JS safety rules + parallel isolation tests | `node`+`npm`/`pnpm`/`yarn`, or `bun` |
 
 ## Built-In OpenGrep Rules (MIT) & OPA Policies
 RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):

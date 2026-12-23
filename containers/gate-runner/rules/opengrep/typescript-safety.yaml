@@ -33,11 +33,12 @@ rules:
   - id: rtam-ts-xss-innerhtml
     languages: [typescript, javascript]
     severity: ERROR
-    message: "Avoid assigning untrusted strings to innerHTML/outerHTML or document.write; use textContent or safe DOM APIs."
+    message: "Avoid assigning untrusted strings to innerHTML/outerHTML, document.write, or dangerouslySetInnerHTML; use textContent or safe DOM APIs."
     pattern-either:
       - pattern: $EL.innerHTML = $VAL
       - pattern: $EL.outerHTML = $VAL
       - pattern: document.write(...)
+      - pattern: "dangerouslySetInnerHTML={{ __html: $VAL }}"
 
   - id: rtam-ts-weak-crypto
     languages: [typescript, javascript]
