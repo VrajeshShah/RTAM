@@ -111,8 +111,10 @@ esac`)
 		t.Fatalf("RunTieredDAST compose failed: %+v %v", out, err)
 	}
 
-	// Dockerfile mode + Nuclei finding triggers DAST_NUCLEI_FINDINGS.
+	// Dockerfile mode + Nuclei finding triggers DAST_NUCLEI_FINDINGS (and assigns stable --network-alias app).
+	dfArgsFile := filepath.Join(t.TempDir(), "docker-args.log")
 	installFakeRuntimeBin(t, binDir, "docker", `
+printf '%s\n' "$*" >> "`+dfArgsFile+`"
 case "$*" in
   *"nuclei"*) echo '{"template-id":"rtam-authz-bypass","matched-at":"http://app/admin"}' ;;
   *) exit 0 ;;
@@ -126,6 +128,13 @@ esac`)
 		RepoRoot: repo, ServiceDir: repo, RunDir: runDir, RunID: "dast2", Tier: 2, Config: cfgDF,
 	}); err == nil || !strings.Contains(err.Error(), "DAST_NUCLEI_FAIL") {
 		t.Fatalf("expected DAST_NUCLEI_FAIL, got %v", err)
+	}
+	loggedArgs, rerr := os.ReadFile(dfArgsFile)
+	if rerr != nil {
+		t.Fatalf("read docker args log: %v", rerr)
+	}
+	if !strings.Contains(string(loggedArgs), "--network-alias app") {
+		t.Fatalf("expected --network-alias app in dockerfile run args, got:\n%s", string(loggedArgs))
 	}
 
 	// Cover resolveZAPRulesArg (opt/rtam, host file, fallback), pollInNetworkHealth timeout, exitCodeFromErr, empty surface.

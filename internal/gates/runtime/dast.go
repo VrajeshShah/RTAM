@@ -252,7 +252,7 @@ func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContex
 		return fmt.Errorf("dast dockerfile build failed: %w\n%s", berr, string(out))
 	}
 	rCmd := exec.CommandContext(ctx, env.Binary, "run", "-d", "--rm", "--name", "rtam-dast-app-"+dctx.RunID,
-		"--network", netName, "--label", "rtam-run-id="+dctx.RunID, appTag)
+		"--network", netName, "--network-alias", "app", "--label", "rtam-run-id="+dctx.RunID, appTag)
 	rCmd.Env = env.SubprocessEnv()
 	if out, rerr := rCmd.CombinedOutput(); rerr != nil {
 		return fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
