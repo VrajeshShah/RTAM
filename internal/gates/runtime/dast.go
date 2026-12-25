@@ -261,13 +261,15 @@ func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContex
 }
 
 func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
-	zapArgs, zapScript, zapTarget, extraZAPFlags, propFile, err := buildZAPCommandSpec(env, dctx, netName, authSeed)
+	zapArgs, zapScript, zapTarget, extraZAPFlags, cleanupPaths, err := buildZAPCommandSpec(env, dctx, netName, authSeed)
 	if err != nil {
 		return err
 	}
-	if propFile != "" {
-		defer func() { _ = os.Remove(propFile) }()
-	}
+	defer func() {
+		for _, p := range cleanupPaths {
+			_ = os.RemoveAll(p)
+		}
+	}()
 	zapArgs = append(zapArgs, dctx.Config.GateImage, zapScript, "-t", zapTarget)
 	zapArgs = append(zapArgs, extraZAPFlags...)
 	zapCmd := exec.CommandContext(ctx, env.Binary, zapArgs...)
@@ -286,11 +288,18 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 	return nil
 }
 
-func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) ([]string, string, string, []string, string, error) {
+func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) ([]string, string, string, []string, []string, error) {
 	zapArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID}
+	var cleanupPaths []string
 	zapScript := "zap-baseline.py"
 	zapTarget := dctx.Config.DAST.HealthURL
 	var extra []string
+	wrkDir, err := os.MkdirTemp(dctx.RunDir, "zap-wrk-*")
+	if err != nil {
+		return nil, "", "", nil, nil, err
+	}
+	cleanupPaths = append(cleanupPaths, wrkDir)
+	zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/zap/wrk:rw%s", wrkDir, env.SELinuxSuffix))
 	if dctx.Tier >= 2 && strings.TrimSpace(dctx.Config.Contracts.OpenAPI) != "" {
 		specPath := filepath.Join(dctx.ServiceDir, filepath.FromSlash(dctx.Config.Contracts.OpenAPI))
 		if _, serr := os.Stat(specPath); serr == nil {
@@ -309,13 +318,15 @@ func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, au
 	}
 	propFile, err := writeZAPAuthPropertiesFile(dctx.RunDir, authSeed)
 	if err != nil {
-		return nil, "", "", nil, "", err
+		_ = os.RemoveAll(wrkDir)
+		return nil, "", "", nil, nil, err
 	}
 	if propFile != "" {
+		cleanupPaths = append(cleanupPaths, propFile)
 		zapArgs = append(zapArgs, "-v", fmt.Sprintf("%s:/zap-auth.prop:ro%s", propFile, env.SELinuxSuffix))
 		extra = append(extra, "-z", "-configfile /zap-auth.prop")
 	}
-	return zapArgs, zapScript, zapTarget, extra, propFile, nil
+	return zapArgs, zapScript, zapTarget, extra, cleanupPaths, nil
 }
 
 func buildSchemathesisArgs(env *ContainerEnv, dctx DASTContext, netName, specPath, baseURL, hdrFile string) []string {

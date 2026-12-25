@@ -101,8 +101,11 @@ func TestZAPAuthPropertiesAndSecretRedaction(t *testing.T) {
 	if strings.Contains(joinedArgs, "s$cr'et") || !strings.Contains(joinedArgs, "-configfile /zap-auth.prop") {
 		t.Fatalf("expected secrets out of ZAP CLI args and written to /zap-auth.prop, got: %s", joinedArgs)
 	}
-	if propFile == "" {
-		t.Fatal("expected zap-auth.prop path returned")
+	if len(propFile) != 2 {
+		t.Fatalf("expected zap-wrk dir and zap-auth.prop cleanup paths returned, got: %v", propFile)
+	}
+	for _, p := range propFile {
+		defer func(path string) { _ = os.RemoveAll(path) }(p)
 	}
 
 	seed := &AuthSeedPayload{Headers: map[string]string{"Authorization": "Bearer topsecret123"}}

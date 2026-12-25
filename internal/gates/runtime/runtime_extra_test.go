@@ -136,6 +136,9 @@ esac`)
 	if !strings.Contains(string(loggedArgs), "--network-alias app") {
 		t.Fatalf("expected --network-alias app in dockerfile run args, got:\n%s", string(loggedArgs))
 	}
+	if !strings.Contains(string(loggedArgs), ":/zap/wrk:rw") {
+		t.Fatalf("expected /zap/wrk:rw mount in ZAP run args, got:\n%s", string(loggedArgs))
+	}
 
 	// Cover resolveZAPRulesArg (opt/rtam, host file, fallback), pollInNetworkHealth timeout, exitCodeFromErr, empty surface.
 	if out, err := RunTieredDAST(ctx, DASTContext{Config: &config.RepoConfig{Service: config.ServiceConfig{ExposedSurfaces: []string{}}}, Tier: 2}); err != nil || out.Status != "NOT_APPLICABLE" {
@@ -248,9 +251,9 @@ esac`)
 		Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"},
 		DAST:      config.DASTConfig{HealthURL: "http://app:8080/h", ZapRules: "zap.conf"},
 	}
-	_, _, _, _, propZ, err := buildZAPCommandSpec(&ContainerEnv{}, DASTContext{ServiceDir: repo, RunDir: t.TempDir(), RunID: "zt2", Tier: 2, Config: cfgZ}, "net1", nil)
-	if err != nil || propZ != "" {
-		t.Fatalf("unexpected Tier 2 buildZAPCommandSpec: prop=%q err=%v", propZ, err)
+	_, _, _, _, cleanZ, err := buildZAPCommandSpec(&ContainerEnv{}, DASTContext{ServiceDir: repo, RunDir: t.TempDir(), RunID: "zt2", Tier: 2, Config: cfgZ}, "net1", nil)
+	if err != nil || len(cleanZ) != 1 {
+		t.Fatalf("unexpected Tier 2 buildZAPCommandSpec: cleanup=%v err=%v", cleanZ, err)
 	}
 	if got := extractBaseURL("not-a-url"); got != "not-a-url" {
 		t.Fatalf("extractBaseURL fallback mismatch: %q", got)
