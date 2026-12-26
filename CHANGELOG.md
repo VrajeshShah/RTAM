@@ -2,6 +2,35 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Parallel gate execution & per-gate timings** ([hooks.go](cmd/rtam/hooks.go), [timings.go](internal/gates/timings.go), [dast.go](internal/gates/runtime/dast.go)):
+  - `verify-fast` keeps fail-fast anti-cheat + secret checks sequential, then runs `opengrep`, `lint → static_analyze`, `unit → diff_coverage`, `jscpd`, and `lizard` concurrently with combined error reporting.
+  - `verify-full` runs Wave 1 (`native_sca`, `sca_licenses`, parallel `contracts`, `arch_fitness`, `integration`, `sql_explain`, `perf_deterministic`, and `dast`) concurrently, keeping Wave 2 `mutation` isolated.
+  - Runs `ZAP` + `Nuclei` concurrently inside Docker after `AuthSeed`, followed by `Schemathesis`.
+  - Records and prints sorted per-gate `timings_ms` on `rtam run fast`, `rtam run full`, and `rtam verify` (including on failure).
+  - Post-QA test-only re-verification skips unchanged non-test `jscpd`, `lizard`, and `diff_coverage` checks while preserving anti-cheat, secret, `opengrep`, lint, static analysis, and unit checks.
+- **ASD-STE100 Intent Echo hard gate** ([state_machine.go](internal/engine/state_machine.go), [impact-map.schema.json](schemas/impact-map.schema.json), [state.schema.json](schemas/state.schema.json)):
+  - Tier 1–2 interactive runs require `intent_echo` (`goal`, `in_scope`, `out_of_scope`) and pause at `NEEDS_INTENT_CONFIRMATION` until confirmed via `rtam run confirm --run-id <id>` (persisting SHA-256 `intent-confirmation.json`).
+  - Auto-skips on docs/Tier-0 targets (keeping `st.Tier` fail-closed) and supports `rtam run start --pre-approved` for structured/autonomous tickets.
+- **Smart capability & diff-scoped state machine** ([capabilities.go](internal/gates/capabilities.go)):
+  - Deterministically detects `has_ui`, `has_sql`, and `has_perf_surface`, marking `ui_static`, `sql_static`, and `perf_deterministic` as `ACTIVE`, `SKIPPED`, or `NOT_APPLICABLE`.
+- **Static UI, SQL, and deterministic Perf governance (zero extra containers):**
+  - [sql-safety.yaml](containers/gate-runner/rules/opengrep/sql-safety.yaml): 5 MIT OpenGrep rules (`UPDATE`/`DELETE` without `WHERE`, multi-line `SELECT *`, leading-wildcard `LIKE '%...'`, `ORDER BY RAND()/RANDOM()`).
+  - [ui-safety.yaml](containers/gate-runner/rules/opengrep/ui-safety.yaml): 5 MIT OpenGrep rules scoped to UI files (`<img>` missing `alt`, inline `style=`, arbitrary Tailwind values, hardcoded hex colors outside token/theme files, clickable `<div>`/`<span>` without `role`).
+  - [perf.go](internal/gates/perf.go): opt-in gzipped JS/CSS bundle-size budget check (`perf.max_bundle_kb`).
+  - [design-system.md](templates/design-system.md) starter contract template and conditional UI/SQL checklists in [04-spec-audit.md](templates/skills/rtam/steps/04-spec-audit.md).
+- **Optional Phase 3 runtime verification trio (opt-in, auto-skipping when N/A/disabled):**
+  - **Live SQL `EXPLAIN`** ([sql_explain.go](internal/gates/sql_explain.go)): ephemeral SQLite migration replay or Postgres/MySQL via `sql_explain_dsn` to catch full-table scans.
+  - **Playwright + optional `@axe-core/playwright` UI runtime audit** ([ui_runtime.go](internal/gates/runtime/ui_runtime.go), [ui-audit.mjs](templates/ui-audit.mjs)): reuses the DAST network inside optional `ui.runner_image`, checking console/page errors, failed requests, horizontal overflow, `axe-core` violations, and saving screenshots to `<run_dir>/ui-evidence/`.
+  - **`k6` / `vegeta` smoke load** ([load_smoke.go](internal/gates/runtime/load_smoke.go)): opt-in (`perf.load_enabled: false` by default; 5s, 10 RPS, 500ms p95) plus local-only `rtam run full --skip-perf` opt-out.
+
+### Fixed
+- **DAST network lifecycle race (`already exists` / exit 125 `not found`)** ([network.go](internal/gates/runtime/network.go), [dast.go](internal/gates/runtime/dast.go)): scopes each `verify-full` attempt to a unique network/container/label ID (`NewAttemptID`).
+- **Schemathesis/ZAP/Nuclei SIGKILL (exit 137) diagnostics & bounds** ([dast.go](internal/gates/runtime/dast.go)): inspects `State.OOMKilled` / `State.ExitCode` before container removal, adds configurable `dast.scanner_memory` and `dast.scanner_timeout_seconds` (default `300s`), and reports actionable `DAST_INFRA_ERROR` diagnostics with elapsed duration.
+- **Infra errors no longer burn retries or mark `verify_fast: STALE`** ([state_machine.go](internal/engine/state_machine.go)): `IsInfraError` preserves `verify_fast: GREEN`, leaves `full_gate_attempts` / `stage5_full_repairs` / `qa_retries` unchanged, and prevents escalation on Docker/network/OOM failures.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
