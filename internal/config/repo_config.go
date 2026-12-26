@@ -247,7 +247,14 @@ func DiscoverAndLoad(startDir, rootOverride, repoRoot string) (*LoadedConfig, er
 
 	relDir := "."
 	if repoRoot != "" {
-		rel, err := filepath.Rel(repoRoot, serviceDir)
+		normRoot, normSvc := repoRoot, serviceDir
+		if r, rerr := filepath.EvalSymlinks(repoRoot); rerr == nil {
+			normRoot = r
+		}
+		if s, serr := filepath.EvalSymlinks(serviceDir); serr == nil {
+			normSvc = s
+		}
+		rel, err := filepath.Rel(normRoot, normSvc)
 		if err != nil {
 			return nil, fmt.Errorf("compute service_rel_dir: %w", err)
 		}

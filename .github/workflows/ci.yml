@@ -87,3 +87,212 @@ jobs:
           if bad:
               sys.exit(1)
           '
+
+  real-container-smoke:
+    name: Real Docker Smoke (TS/Vitest + OpenAPI DAST)
+    needs: container-self-gates
+    runs-on: ubuntu-latest
+    env:
+      RTAM_CONTAINER_RUNTIME: docker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Load cached rtam-gates:ci image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: containers/gate-runner
+          file: containers/gate-runner/Containerfile
+          load: true
+          tags: rtam-gates:ci
+          cache-from: type=gha
+
+      - name: Build rtam CLI
+        run: make build
+
+      - name: Smoke test parallel TS/Vitest + Docker jscpd/opengrep/gitleaks/lizard
+        run: |
+          set -euo pipefail
+          RTAM_BIN="$PWD/bin/rtam"
+          TS_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TS_DIR"' EXIT
+          cd "$TS_DIR"
+          git init -q -b main
+          git config user.email "ci@rtam.dev"
+          git config user.name "RTAM CI"
+          cat > package.json <<'EOF'
+          {"name":"rtam-smoke-ts","private":true,"type":"module","scripts":{"test":"vitest run"}}
+          EOF
+          npm install --no-audit --no-fund --silent vitest @vitest/coverage-v8 typescript
+          cat > tsconfig.json <<'EOF'
+          {"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","strict":true,"noEmit":true},"include":["src"]}
+          EOF
+          cat > rtam.yaml <<'EOF'
+          schema_version: 1
+          stack: typescript
+          gate_image: "rtam-gates:ci"
+          service:
+            type: library
+            exposed_surfaces: ["none"]
+          test_paths: ["src/**/*.test.ts"]
+          manifest:
+            excluded_build_dirs: ["node_modules"]
+          commands:
+            lint: "true"
+          EOF
+          mkdir -p src
+          printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\n' > src/add.ts
+          printf 'import { describe, expect, it } from "vitest";\nimport { add } from "./add";\ndescribe("add", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); });\n' > src/add.test.ts
+          git add -A && git commit -qm "init"
+          START_JSON="$("$RTAM_BIN" run start --slug smoke-ts --pre-approved --root "$TS_DIR" --json)"
+          RUN_ID="$(printf '%s' "$START_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['run_id'])")"
+          RUN_DIR="$(printf '%s' "$START_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['run_dir'])")"
+          printf '{"schema_version":1,"proposed_tier":0,"target_files":["src/add.ts"],"contracts_touched":[],"downstream_callers":[],"n1_deploy_invariants":["n/a"],"non_functional_budgets":{"timeout_ms":1000},"behavioral_acceptance_criteria":[{"given":"a","when":"b","then":"c"},{"given":"d","when":"e","then":"f"},{"given":"g","when":"h","then":"i"}],"blocking_ambiguities":[]}\n' > "$RUN_DIR/impact-map.json"
+          "$RTAM_BIN" run architect --run-id "$RUN_ID" --root "$TS_DIR" --json
+          printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function mul(a: number, b: number): number {\n  return a * b;\n}\n' > src/add.ts
+          printf 'import { describe, expect, it } from "vitest";\nimport { add, mul } from "./add";\ndescribe("math", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); it("muls", () => { expect(mul(2, 3)).toBe(6); }); });\n' > src/add.test.ts
+          "$RTAM_BIN" run fast --run-id "$RUN_ID" --root "$TS_DIR" --json
+
+      - name: Smoke test real Dockerfile.dast (network alias + /zap/wrk + ZAP/Nuclei/Schemathesis + cleanup)
+        run: |
+          set -euo pipefail
+          RTAM_BIN="$PWD/bin/rtam"
+          API_DIR="$(mktemp -d)"
+          trap 'rm -rf "$API_DIR"' EXIT
+          cd "$API_DIR"
+          git init -q -b main
+          git config user.email "ci@rtam.dev"
+          git config user.name "RTAM CI"
+          cat > server.py <<'EOF'
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == "/health":
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("X-Content-Type-Options", "nosniff")
+                      self.end_headers()
+                      self.wfile.write(b'{"status":"ok"}')
+                      return
+                  self.send_response(404)
+                  self.end_headers()
+              def __getattr__(self, name):
+                  if name.startswith("do_"):
+                      def _not_allowed():
+                          self.send_response(405)
+                          self.send_header("Allow", "GET")
+                          self.send_header("Content-Type", "application/json")
+                          self.end_headers()
+                          self.wfile.write(b'{"error":"method not allowed"}')
+                      return _not_allowed
+                  raise AttributeError(name)
+              def log_message(self, fmt, *args):
+                  pass
+
+          if __name__ == "__main__":
+              ThreadingHTTPServer(("0.0.0.0", 8787), Handler).serve_forever()
+          EOF
+          mkdir -p tests
+          cat > tests/test_smoke.py <<'EOF'
+          import unittest
+
+          class SmokeTest(unittest.TestCase):
+              def test_ok(self):
+                  self.assertTrue(True)
+          EOF
+          cat > openapi.yaml <<'EOF'
+          openapi: 3.0.3
+          info:
+            title: Smoke API
+            version: "1.0.0"
+          servers:
+            - url: http://app:8787
+          paths:
+            /health:
+              get:
+                summary: Health check
+                responses:
+                  "200":
+                    description: ok
+          EOF
+          cat > Dockerfile.dast <<'EOF'
+          FROM python:3.12-slim
+          WORKDIR /app
+          COPY server.py /app/server.py
+          CMD ["python3", "/app/server.py"]
+          EOF
+          cat > rtam.yaml <<'EOF'
+          schema_version: 1
+          stack: python
+          gate_image: "rtam-gates:ci"
+          service:
+            type: http-api
+            exposed_surfaces: ["http"]
+          allowed_paths: ["**"]
+          test_paths: ["tests/**"]
+          quality:
+            diff_coverage:
+              enabled: false
+            duplication:
+              enabled: false
+            complexity:
+              enabled: false
+            dead_code:
+              enabled: false
+          commands:
+            unit: "python3 -B -m unittest discover -s tests && printf '<testsuite tests=\"1\"><testcase classname=\"SmokeTest\" name=\"test_ok\"/></testsuite>' > \"$RTAM_REPORTS_DIR/junit.xml\""
+            unit_report_format: "junit"
+            lint: "true"
+            static_analyze: "true"
+            integration: "true"
+            native_sca: "true"
+          contracts:
+            openapi: "openapi.yaml"
+          dast:
+            dockerfile: "Dockerfile.dast"
+            health_url: "http://app:8787/health"
+            startup_timeout_seconds: 30
+            scanner_timeout_seconds: 120
+            zap_rules: "/opt/rtam/zap-rules.conf"
+          EOF
+          git add -A && git commit -qm "chore: init dast smoke"
+          START_JSON="$("$RTAM_BIN" run start --slug smoke-dast --keywords "health" --tier 2 --pre-approved --json)"
+          RUN_ID="$(printf '%s' "$START_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['run_id'])")"
+          RUN_DIR="$(printf '%s' "$START_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin)['run_dir'])")"
+          cat > "$RUN_DIR/impact-map.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "proposed_tier": 2,
+            "target_files": ["openapi.yaml"],
+            "contracts_touched": ["openapi.yaml"],
+            "downstream_callers": [],
+            "n1_deploy_invariants": ["returns 200 JSON on /health"],
+            "non_functional_budgets": { "timeout_ms": 5000 },
+            "behavioral_acceptance_criteria": [
+              { "given": "server is running", "when": "GET /health", "then": "returns 200 JSON" },
+              { "given": "server is running", "when": "GET /unknown", "then": "returns 404" },
+              { "given": "server is running", "when": "POST /health", "then": "returns 405 with Allow: GET" }
+            ],
+            "blocking_ambiguities": [],
+            "intent_echo": {
+              "goal": "Smoke test DAST runner and Docker network cleanup.",
+              "in_scope": ["health endpoint"],
+              "out_of_scope": ["auth"]
+            }
+          }
+          EOF
+          "$RTAM_BIN" run architect --run-id "$RUN_ID" --json
+          printf '\n# smoke\n' >> openapi.yaml
+          "$RTAM_BIN" run fast --run-id "$RUN_ID" --json
+          "$RTAM_BIN" run full --run-id "$RUN_ID" --json
+          test -z "$(docker network ls -q --filter label=rtam-run-id)"
+          test -z "$(docker ps -aq --filter label=rtam-run-id)"

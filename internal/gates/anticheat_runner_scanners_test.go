@@ -252,7 +252,11 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 		Mounts: []ContainerMount{{HostPath: repo, ContainerPath: "/workspace", ReadOnly: true}},
 		Args:   []string{"conftest", "test", "-"},
 	}, "rtam-conftest-abc123")
-	if strings.Join(args, " ") != "run --name rtam-conftest-abc123 -i -w /workspace -v "+repo+":/workspace:ro img:1 conftest test -" {
+	wantRepo := repo
+	if resolved, rerr := filepath.EvalSymlinks(repo); rerr == nil {
+		wantRepo = resolved
+	}
+	if strings.Join(args, " ") != "run --name rtam-conftest-abc123 -i -w /workspace -v "+wantRepo+":/workspace:ro img:1 conftest test -" {
 		t.Fatalf("unexpected container args: %v", args)
 	}
 	if (&AntiCheatViolation{Code: "X", Details: []string{"a"}}).Error() != "X: a" {

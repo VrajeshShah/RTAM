@@ -83,3 +83,40 @@ exit 0
 		t.Fatalf("expected nuclei infra diagnostic error, got: %v", err)
 	}
 }
+
+func TestCleanupRunResourcesUsesListSubcommands(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls.log")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := `#!/bin/sh
+echo "$*" >> "` + logPath + `"
+case "$1 $2" in
+  "ps -aq") echo "ctr1" ;;
+  "network ls") echo "net1" ;;
+  "volume ls") echo "vol1" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	CleanupRunResources(context.Background(), &ContainerEnv{Binary: fakeDocker}, "run42-abc", "")
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(raw)
+	for _, want := range []string{
+		"ps -aq --filter label=rtam-run-id=run42-abc",
+		"rm -f ctr1",
+		"network ls -q --filter label=rtam-run-id=run42-abc",
+		"network rm net1",
+		"volume ls -q --filter label=rtam-run-id=run42-abc",
+		"volume rm -f vol1",
+		"rmi -f rtam-dast-run42-abc",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("expected call %q in docker log:\n%s", want, log)
+		}
+	}
+}

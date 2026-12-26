@@ -304,26 +304,22 @@ func CleanupRunResources(ctx context.Context, env *ContainerEnv, runID, resolved
 	}
 
 	labelFilter := "label=rtam-run-id=" + runID
-	for _, kind := range []string{"ps", "network", "volume"} {
-		listCmd := exec.CommandContext(ctx, env.Binary, kind, "-q", "--filter", labelFilter)
-		if kind == "ps" {
-			listCmd = exec.CommandContext(ctx, env.Binary, "ps", "-aq", "--filter", labelFilter)
-		}
+	for _, spec := range []struct {
+		listArgs []string
+		rmCmd    []string
+	}{
+		{[]string{"ps", "-aq", "--filter", labelFilter}, []string{"rm", "-f"}},
+		{[]string{"network", "ls", "-q", "--filter", labelFilter}, []string{"network", "rm"}},
+		{[]string{"volume", "ls", "-q", "--filter", labelFilter}, []string{"volume", "rm", "-f"}},
+	} {
+		listCmd := exec.CommandContext(ctx, env.Binary, spec.listArgs...)
 		listCmd.Env = env.SubprocessEnv()
 		out, err := listCmd.Output()
 		if err != nil {
 			continue
 		}
 		for _, id := range strings.Fields(string(out)) {
-			var rmArgs []string
-			switch kind {
-			case "ps":
-				rmArgs = []string{"rm", "-f", id}
-			case "network":
-				rmArgs = []string{"network", "rm", id}
-			case "volume":
-				rmArgs = []string{"volume", "rm", "-f", id}
-			}
+			rmArgs := append(append([]string(nil), spec.rmCmd...), id)
 			rm := exec.CommandContext(ctx, env.Binary, rmArgs...)
 			rm.Env = env.SubprocessEnv()
 			_ = rm.Run()

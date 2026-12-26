@@ -161,11 +161,11 @@ func checkStackSDK(ctx context.Context, stack string) []DoctorCheck {
 
 func countStaleResources(ctx context.Context, env *gateRuntime.ContainerEnv) int {
 	total := 0
-	for _, kind := range []string{"ps", "network", "volume"} {
-		args := []string{kind, "-q", "--filter", "label=rtam-run-id"}
-		if kind == "ps" {
-			args = []string{"ps", "-aq", "--filter", "label=rtam-run-id"}
-		}
+	for _, args := range [][]string{
+		{"ps", "-aq", "--filter", "label=rtam-run-id"},
+		{"network", "ls", "-q", "--filter", "label=rtam-run-id"},
+		{"volume", "ls", "-q", "--filter", "label=rtam-run-id"},
+	} {
 		cmd := exec.CommandContext(ctx, env.Binary, args...)
 		cmd.Env = env.SubprocessEnv()
 		if out, err := cmd.Output(); err == nil {

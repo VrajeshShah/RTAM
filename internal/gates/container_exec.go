@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -187,11 +188,15 @@ func assembleContainerArgs(spec ContainerExecSpec, cname string) []string {
 		args = append(args, "-w", spec.WorkDir)
 	}
 	for _, m := range spec.Mounts {
+		hostPath := m.HostPath
+		if resolved, rerr := filepath.EvalSymlinks(hostPath); rerr == nil {
+			hostPath = resolved
+		}
 		mode := ":rw"
 		if m.ReadOnly {
 			mode = ":ro"
 		}
-		args = append(args, "-v", fmt.Sprintf("%s:%s%s%s", m.HostPath, m.ContainerPath, mode, spec.SELinuxSuffix))
+		args = append(args, "-v", fmt.Sprintf("%s:%s%s%s", hostPath, m.ContainerPath, mode, spec.SELinuxSuffix))
 	}
 	args = append(args, spec.Image)
 	return append(args, spec.Args...)
