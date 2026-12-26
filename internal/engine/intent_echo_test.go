@@ -82,6 +82,49 @@ func TestIntentEchoHardGateLifecycle(t *testing.T) {
 	if err != nil || ap.Status != "READY" {
 		t.Fatalf("expected PreApproved Tier 1 READY, got resp=%+v err=%v", ap, err)
 	}
+
+	// 5. SaveAnswers on Tier 1 with intent_echo transitions to NEEDS_INTENT_CONFIRMATION, and ConfirmIntent rejects pending clarification.
+	sc, err := eng.Start(ctx, StartOptions{Slug: "clarify-then-echo", HasRequestedTier: true, RequestedTier: 1, BaselineUnitTests: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imAmbig := map[string]any{
+		"schema_version":         1,
+		"proposed_tier":          1,
+		"target_files":           []string{"main.go"},
+		"contracts_touched":      []string{},
+		"downstream_callers":     []string{},
+		"n1_deploy_invariants":   []string{"safe"},
+		"non_functional_budgets": map[string]any{"timeout_ms": 1000},
+		"intent_echo":            map[string]any{"goal": "Update handler.", "in_scope": []string{"Change response."}, "out_of_scope": []string{}},
+		"behavioral_acceptance_criteria": []map[string]string{
+			{"given": "a", "when": "b", "then": "c"},
+			{"given": "d", "when": "e", "then": "f"},
+			{"given": "g", "when": "h", "then": "i"},
+		},
+		"blocking_ambiguities": []map[string]any{{"id": "q1", "question": "Status code?"}},
+	}
+	rawAmbig, err := json.MarshalIndent(imAmbig, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sc.RunDir, "impact-map.json"), rawAmbig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := eng.CheckArchitect(ctx, sc.RunID); err != nil || resp.Status != "NEEDS_CLARIFICATION" {
+		t.Fatalf("expected NEEDS_CLARIFICATION, got %+v %v", resp, err)
+	}
+	if _, err := eng.ConfirmIntent(ctx, sc.RunID, ""); err == nil || !strings.Contains(err.Error(), "CLARIFICATION_PENDING") {
+		t.Fatalf("expected CLARIFICATION_PENDING on ConfirmIntent, got %v", err)
+	}
+	ansFile := filepath.Join(t.TempDir(), "answers.json")
+	if err := os.WriteFile(ansFile, []byte(`{"schema_version":1,"answers":[{"id":"q1","answer":"200"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := eng.SaveAnswers(ctx, sc.RunID, ansFile)
+	if err != nil || sa.Status != "NEEDS_INTENT_CONFIRMATION" {
+		t.Fatalf("expected SaveAnswers -> NEEDS_INTENT_CONFIRMATION, got %+v %v", sa, err)
+	}
 }
 
 func writeImpactMapWithEcho(t *testing.T, runDir string, tier int, echo map[string]any) {

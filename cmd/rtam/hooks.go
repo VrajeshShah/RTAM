@@ -414,7 +414,9 @@ func runFullWave1Parallel(ctx context.Context, r *runtimeGateRun, entries []stat
 			p.set(k, d.Status)
 		}
 	}
-	if d := condDecisions["perf_deterministic"]; d.Status == "ACTIVE" {
+	if gates.IsSkipPerf(ctx) {
+		p.set("perf_deterministic", "SKIPPED")
+	} else if d := condDecisions["perf_deterministic"]; d.Status == "ACTIVE" {
 		p.add("perf_deterministic", ctx, func() (string, error) {
 			bRes, berr := gates.CheckBundleSizeBudget(r.ServiceDir, r.Config)
 			return bRes.Status, berr
@@ -430,10 +432,23 @@ func runFullWave1Parallel(ctx context.Context, r *runtimeGateRun, entries []stat
 	} else {
 		p.set("integration", "SKIPPED")
 	}
+	if d := condDecisions["sql_static"]; d.Status == "ACTIVE" {
+		p.add("sql_explain", ctx, func() (string, error) {
+			expRes, err := gates.RunLiveSQLExplain(ctx, gates.SQLExplainReq{
+				RepoRoot: r.Opts.Git.RepoRoot, ServiceRelDir: r.Opts.Loaded.ServiceRelDir,
+				Entries: entries, Config: r.Config,
+			})
+			return expRes.Status, err
+		})
+	} else {
+		p.set("sql_explain", d.Status)
+	}
+	hasUIInDiff := condDecisions["ui_static"].Status == "ACTIVE"
 	p.add("dast", ctx, func() (string, error) {
 		dastRes, err := gateRuntime.RunTieredDAST(ctx, gateRuntime.DASTContext{
 			RepoRoot: r.Opts.Git.RepoRoot, ServiceDir: r.ServiceDir, RunDir: runDir,
 			RunID: filepath.Base(runDir), Tier: r.Tier, CIMode: r.Opts.CIMode, Config: r.Config,
+			HasUI: caps.HasUI, HasUIInDiff: hasUIInDiff,
 		})
 		if err != nil {
 			return "", err

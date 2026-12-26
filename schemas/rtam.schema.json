@@ -118,6 +118,9 @@
         "events_compatibility_mode": { "type": "string", "enum": ["", "backward", "forward", "full"] },
         "migrations": { "type": "string" },
         "sql_dialect": { "type": "string", "enum": ["", "postgres", "postgresql", "sqlite", "mysql", "mssql", "generic"] },
+        "sql_explain_enabled": { "type": "boolean" },
+        "sql_explain_queries_dir": { "type": "string" },
+        "sql_explain_dsn": { "type": "string" },
         "index_path": { "type": "string" }
       }
     },
@@ -153,7 +156,9 @@
         "health_url": { "type": "string" },
         "auth_seed_cmd": { "type": "string" },
         "auth_seed_in_network": { "type": "boolean" },
-        "zap_rules": { "type": "string" }
+        "zap_rules": { "type": "string" },
+        "scanner_memory": { "type": "string" },
+        "scanner_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 3600 }
       }
     },
     "ui": {
@@ -161,7 +166,11 @@
       "additionalProperties": false,
       "properties": {
         "design_tokens": { "type": "string" },
-        "primitives_dir": { "type": "string" }
+        "primitives_dir": { "type": "string" },
+        "runtime_enabled": { "type": "boolean" },
+        "runner_image": { "type": "string" },
+        "base_url": { "type": "string" },
+        "viewports": { "type": "array", "items": { "type": "string" } }
       }
     },
     "perf": {
@@ -170,7 +179,13 @@
       "properties": {
         "max_bundle_kb": { "type": "integer", "minimum": 0 },
         "bundle_dir": { "type": "string" },
-        "run_benchmarks": { "type": "boolean" }
+        "run_benchmarks": { "type": "boolean" },
+        "load_enabled": { "type": "boolean" },
+        "load_tool": { "type": "string", "enum": ["", "k6", "vegeta"] },
+        "load_duration_seconds": { "type": "integer", "minimum": 1, "maximum": 120 },
+        "load_rps": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "max_p95_ms": { "type": "integer", "minimum": 1 },
+        "target_url": { "type": "string" }
       }
     }
   }

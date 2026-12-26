@@ -52,4 +52,17 @@ func TestTimingRecorderNilSafeAndPostQAFlag(t *testing.T) {
 	if !IsPostQATestOnly(WithPostQATestOnly(context.Background())) {
 		t.Fatal("expected WithPostQATestOnly context to report true")
 	}
+	var nilCtx context.Context
+	if IsSkipPerf(context.Background()) || IsSkipPerf(nilCtx) {
+		t.Fatal("expected default/nil context not to skip perf")
+	}
+	if !IsSkipPerf(WithSkipPerf(context.Background())) {
+		t.Fatal("expected WithSkipPerf context to report true")
+	}
+	if WithTimingRecorder(context.Background(), nil) == nil {
+		t.Fatal("expected non-nil context when recorder is nil")
+	}
+	if TimingRecorderFromContext(nilCtx) != nil {
+		t.Fatal("expected nil recorder for nil context")
+	}
 }

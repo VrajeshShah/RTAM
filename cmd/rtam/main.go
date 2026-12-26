@@ -526,6 +526,7 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("verify-full", flag.ContinueOnError)
 	runID := fsFlags.String("run-id", "", "run ID")
 	tier := fsFlags.Int("tier", -1, "minimum tier floor")
+	skipPerf := fsFlags.Bool("skip-perf", false, "skip optional performance checks (bundle budget and smoke load) for this local run")
 	root := fsFlags.String("root", "", "service root")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON")
 	if err := fsFlags.Parse(args); err != nil {
@@ -537,6 +538,9 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {
 		return err
+	}
+	if *skipPerf {
+		ctx = gates.WithSkipPerf(ctx)
 	}
 	var tierPtr *int
 	if *tier >= 0 {
@@ -790,6 +794,17 @@ func runVerifyPrelims(ctx context.Context, vctx *verifyExecCtx) error {
 }
 
 func executeVerifyGatePipeline(ctx context.Context, vctx *verifyExecCtx) (map[string]string, error) {
+	rec := gates.NewTimingRecorder()
+	ctx = gates.WithTimingRecorder(ctx, rec)
+	defer func() {
+		if snap := rec.Snapshot(); len(snap) > 0 {
+			parts := make([]string, 0, len(snap))
+			for _, k := range gates.SortedTimingKeys(snap) {
+				parts = append(parts, fmt.Sprintf("%s=%dms", k, snap[k]))
+			}
+			fmt.Fprintf(os.Stderr, "  timings: %s\n", strings.Join(parts, ", "))
+		}
+	}()
 	gateResults := map[string]string{"anti_cheat": "PASS"}
 	tmpVerifyDir, err := state.MkdirTemp("rtam-verify-*")
 	if err != nil {

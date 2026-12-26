@@ -98,17 +98,27 @@ type RepoConfig struct {
 	Perf              PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
 }
 
-// UIConfig holds optional repository-level design governance pointers.
+// UIConfig holds optional repository-level design governance pointers and runtime audit settings.
 type UIConfig struct {
-	DesignTokens  string `yaml:"design_tokens,omitempty" json:"design_tokens,omitempty"`
-	PrimitivesDir string `yaml:"primitives_dir,omitempty" json:"primitives_dir,omitempty"`
+	DesignTokens   string   `yaml:"design_tokens,omitempty" json:"design_tokens,omitempty"`
+	PrimitivesDir  string   `yaml:"primitives_dir,omitempty" json:"primitives_dir,omitempty"`
+	RuntimeEnabled bool     `yaml:"runtime_enabled,omitempty" json:"runtime_enabled,omitempty"`
+	RunnerImage    string   `yaml:"runner_image,omitempty" json:"runner_image,omitempty"`
+	BaseURL        string   `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Viewports      []string `yaml:"viewports,omitempty" json:"viewports,omitempty"`
 }
 
-// PerfConfig holds optional deterministic performance budgets.
+// PerfConfig holds optional deterministic performance budgets and smoke load settings.
 type PerfConfig struct {
-	MaxBundleKB   int    `yaml:"max_bundle_kb,omitempty" json:"max_bundle_kb,omitempty"`
-	BundleDir     string `yaml:"bundle_dir,omitempty" json:"bundle_dir,omitempty"`
-	RunBenchmarks bool   `yaml:"run_benchmarks,omitempty" json:"run_benchmarks,omitempty"`
+	MaxBundleKB         int    `yaml:"max_bundle_kb,omitempty" json:"max_bundle_kb,omitempty"`
+	BundleDir           string `yaml:"bundle_dir,omitempty" json:"bundle_dir,omitempty"`
+	RunBenchmarks       bool   `yaml:"run_benchmarks,omitempty" json:"run_benchmarks,omitempty"`
+	LoadEnabled         bool   `yaml:"load_enabled,omitempty" json:"load_enabled,omitempty"`
+	LoadTool            string `yaml:"load_tool,omitempty" json:"load_tool,omitempty"`
+	LoadDurationSeconds int    `yaml:"load_duration_seconds,omitempty" json:"load_duration_seconds,omitempty"`
+	LoadRPS             int    `yaml:"load_rps,omitempty" json:"load_rps,omitempty"`
+	MaxP95MS            int    `yaml:"max_p95_ms,omitempty" json:"max_p95_ms,omitempty"`
+	TargetURL           string `yaml:"target_url,omitempty" json:"target_url,omitempty"`
 }
 
 type ServiceConfig struct {
@@ -176,6 +186,9 @@ type ContractsConfig struct {
 	EventsCompatibilityMode string `yaml:"events_compatibility_mode,omitempty" json:"events_compatibility_mode,omitempty"`
 	Migrations              string `yaml:"migrations,omitempty" json:"migrations,omitempty"`
 	SQLDialect              string `yaml:"sql_dialect,omitempty" json:"sql_dialect,omitempty"`
+	SQLExplainEnabled       bool   `yaml:"sql_explain_enabled,omitempty" json:"sql_explain_enabled,omitempty"`
+	SQLExplainQueriesDir    string `yaml:"sql_explain_queries_dir,omitempty" json:"sql_explain_queries_dir,omitempty"`
+	SQLExplainDSN           string `yaml:"sql_explain_dsn,omitempty" json:"sql_explain_dsn,omitempty"`
 	IndexPath               string `yaml:"index_path,omitempty" json:"index_path,omitempty"`
 }
 
@@ -203,6 +216,8 @@ type DASTConfig struct {
 	AuthSeedCmd           string `yaml:"auth_seed_cmd,omitempty" json:"auth_seed_cmd,omitempty"`
 	AuthSeedInNetwork     bool   `yaml:"auth_seed_in_network,omitempty" json:"auth_seed_in_network,omitempty"`
 	ZapRules              string `yaml:"zap_rules,omitempty" json:"zap_rules,omitempty"`
+	ScannerMemory         string `yaml:"scanner_memory,omitempty" json:"scanner_memory,omitempty"`
+	ScannerTimeoutSeconds int    `yaml:"scanner_timeout_seconds,omitempty" json:"scanner_timeout_seconds,omitempty"`
 }
 
 // LoadedConfig bundles parsed rtam.yaml with resolved paths.

@@ -850,6 +850,31 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 	return nil, nil
 }
 
+// IsInfraError reports whether err reflects a transient container/network/OOM/toolchain failure
+// rather than a deterministic code, security, or contract defect.
+func IsInfraError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	for _, tok := range []string{
+		"dast_infra_error",
+		"container_runtime_unavailable",
+		"missing_tool",
+		"oomkilled",
+		"oom_killed=true",
+		"exit status 125",
+		"exit status 137",
+		"cannot connect to the docker daemon",
+		"failed to connect to the docker api",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return strings.Contains(low, "network ") && (strings.Contains(low, "already exists") || strings.Contains(low, "not found"))
+}
+
 func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
 	gateResults := copyMap(st.GateResults)
 	if e.Hooks.RunFullStackGates != nil {
@@ -859,6 +884,20 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 		if ferr != nil {
 			if _, invErr := e.checkInvariance(ctx, st, mQA.CanonicalHash); invErr != nil {
 				return nil, nil, invErr
+			}
+			if IsInfraError(ferr) {
+				// Preserve verify_fast GREEN and do NOT burn retry budgets on Docker/OOM/network failures.
+				updated, uerr := store.AppendEvent("STATE_PATCH", map[string]any{"verify_full": "FAILED"})
+				if uerr != nil {
+					return nil, nil, uerr
+				}
+				return nil, &Response{
+					OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
+					Status: "FAIL", Reason: "INFRA_ERROR", Tier: tier,
+					Attempt: updated.FullGateAttempts, MaxAttempts: 3,
+					NextStep: "rtam run full --run-id " + updated.RunID,
+					TreeHash: mQA.CanonicalHash, DistilledErrors: DistillLogs(ferr.Error(), nil),
+				}, nil
 			}
 			resp, rerr := e.handleVerifyFullFailure(store, st, fullFailInfo{
 				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "runtime_assertion", Kind: "FULL_GATE_FAILED",

@@ -1,0 +1,80 @@
+// RTAM Phase 3b: Runtime UI Audit Script (Playwright + optional @axe-core/playwright)
+// Runs inside an optional user-configured Playwright runner image sharing the DAST network.
+import fs from "node:fs";
+import path from "node:path";
+
+const baseURL = process.env.UI_BASE_URL;
+const outDir = process.env.UI_EVIDENCE_DIR || "/ui-evidence";
+const viewportsRaw = process.env.UI_VIEWPORTS || "375x812,768x1024,1440x900";
+
+const report = {
+  base_url: baseURL,
+  console_errors: [],
+  page_errors: [],
+  failed_requests: [],
+  overflows: [],
+  axe_violations: [],
+  screenshots: [],
+};
+
+async function run() {
+  if (!baseURL) {
+    throw new Error("UI_BASE_URL is required");
+  }
+  const { chromium } = await import("playwright");
+  let AxeBuilder = null;
+  try {
+    ({ default: AxeBuilder } = await import("@axe-core/playwright"));
+  } catch {
+    // Optional dependency; accessibility check runs when installed in the runner image.
+  }
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const vp of viewportsRaw.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const [wStr, hStr] = vp.split("x");
+      const width = Number(wStr);
+      const height = Number(hStr);
+      if (!width || !height) continue;
+
+      const context = await browser.newContext({ viewport: { width, height } });
+      const page = await context.newPage();
+      page.on("console", (msg) => {
+        if (msg.type() === "error") report.console_errors.push(`[${vp}] ${msg.text()}`);
+      });
+      page.on("pageerror", (err) => report.page_errors.push(`[${vp}] ${err.message}`));
+      page.on("response", (res) => {
+        if (res.status() >= 400) report.failed_requests.push(`[${vp}] ${res.status()} ${res.url()}`);
+      });
+
+      await page.goto(baseURL, { waitUntil: "networkidle", timeout: 20000 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      if (overflow) {
+        report.overflows.push(`horizontal overflow detected at viewport ${vp}`);
+      }
+      if (AxeBuilder && width >= 1280) {
+        const res = await new AxeBuilder({ page }).analyze();
+        for (const v of res.violations || []) {
+          if (v.impact === "critical" || v.impact === "serious") {
+            report.axe_violations.push(`${v.impact}: ${v.id} (${v.help})`);
+          }
+        }
+      }
+      const shot = path.join(outDir, `viewport-${vp}.png`);
+      await page.screenshot({ path: shot, fullPage: true });
+      report.screenshots.push(shot);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+  const reportPath = path.join(outDir, "ui-audit-report.json");
+  fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report));
+}
+
+run().catch((err) => {
+  console.error(err.message || err);
+  process.exit(1);
+});

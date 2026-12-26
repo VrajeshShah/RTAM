@@ -136,13 +136,15 @@ func (a *AuthSeedPayload) ExtractSecretValues() []string {
 
 // DASTContext bundles target repository, run, tier, and config for RunTieredDAST.
 type DASTContext struct {
-	RepoRoot   string
-	ServiceDir string
-	RunDir     string
-	RunID      string
-	Tier       int
-	CIMode     bool
-	Config     *config.RepoConfig
+	RepoRoot    string
+	ServiceDir  string
+	RunDir      string
+	RunID       string
+	Tier        int
+	CIMode      bool
+	Config      *config.RepoConfig
+	HasUI       bool
+	HasUIInDiff bool
 }
 
 // RunTieredDAST executes sanitized Compose/Dockerfile startup, in-network health polling, and Tier 1/2 scanners.
@@ -158,49 +160,85 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("MISSING_TOOL (container runtime): %w", err)
 	}
-	netName, err := CreateIsolatedNetwork(ctx, env, dctx.RunID)
+	// Scope every verify-full attempt to a unique network/container/label ID so retries never collide.
+	attemptCtx := dctx
+	attemptCtx.RunID = NewAttemptID(dctx.RunID)
+	netName, err := CreateIsolatedNetwork(ctx, env, attemptCtx.RunID)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	var resolvedCompose string
 	var resolvedComposePtr atomic.Pointer[string]
-	stopTrap := RegisterSignalCleanup(env, dctx.RunID, &resolvedComposePtr)
+	stopTrap := RegisterSignalCleanup(env, attemptCtx.RunID, &resolvedComposePtr)
 	defer func() {
 		stopTrap()
-		CleanupRunResources(context.Background(), env, dctx.RunID, resolvedCompose)
+		CleanupRunResources(context.Background(), env, attemptCtx.RunID, resolvedCompose)
 	}()
 
 	bootStart := time.Now()
-	if resolvedCompose, err = launchDASTTarget(ctx, env, dctx, netName, &resolvedComposePtr); err != nil {
+	if resolvedCompose, err = launchDASTTarget(ctx, env, attemptCtx, netName, &resolvedComposePtr); err != nil {
 		gates.RecordTiming(ctx, "dast_boot", bootStart)
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
-	if err := pollInNetworkHealth(ctx, env, dctx, netName); err != nil {
+	if err := pollInNetworkHealth(ctx, env, attemptCtx, netName); err != nil {
 		gates.RecordTiming(ctx, "dast_boot", bootStart)
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	gates.RecordTiming(ctx, "dast_boot", bootStart)
 
 	authStart := time.Now()
-	authSeed, err := ExecuteAuthSeed(ctx, env, dctx.ServiceDir, dctx.RunID, netName, dctx.Config)
+	authSeed, err := ExecuteAuthSeed(ctx, env, attemptCtx.ServiceDir, attemptCtx.RunID, netName, attemptCtx.Config)
 	gates.RecordTiming(ctx, "dast_auth", authStart)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	outcome := &DASTOutcome{Status: "PASS", SecretValues: authSeed.ExtractSecretValues()}
-	if dctx.Tier < 2 {
+	if attemptCtx.Tier < 2 {
 		zapStart := time.Now()
-		err := runZAPScan(ctx, env, dctx, netName, authSeed, outcome)
+		err := runZAPScan(ctx, env, attemptCtx, netName, authSeed, outcome)
 		gates.RecordTiming(ctx, "dast_zap", zapStart)
 		return outcome, err
 	}
-	if err := runZAPAndNucleiParallel(ctx, env, dctx, netName, authSeed, outcome); err != nil {
+	if err := runZAPAndNucleiParallel(ctx, env, attemptCtx, netName, authSeed, outcome); err != nil {
 		return outcome, err
 	}
 	schStart := time.Now()
-	err = runSchemathesisScan(ctx, env, dctx, netName, authSeed)
+	err = runSchemathesisScan(ctx, env, attemptCtx, netName, authSeed)
 	gates.RecordTiming(ctx, "dast_schemathesis", schStart)
-	return outcome, err
+	if err != nil {
+		return outcome, err
+	}
+	return runPhase3RuntimeChecks(ctx, env, attemptCtx, netName, outcome)
+}
+
+func runPhase3RuntimeChecks(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, outcome *DASTOutcome) (*DASTOutcome, error) {
+	uiStart := time.Now()
+	uiRes, uiErr := RunUIRuntimeAudit(ctx, UIRuntimeReq{
+		RunID: dctx.RunID, RunDir: dctx.RunDir, NetName: netName, Env: env,
+		Config: dctx.Config, HasUI: dctx.HasUI, HasUIInDiff: dctx.HasUIInDiff,
+	})
+	gates.RecordTiming(ctx, "dast_ui_audit", uiStart)
+	if uiRes.Reason != "" {
+		outcome.Notes = append(outcome.Notes, "ui_runtime="+uiRes.Status+": "+uiRes.Reason)
+	}
+	if uiErr != nil {
+		outcome.Status = "FAIL"
+		return outcome, uiErr
+	}
+
+	loadStart := time.Now()
+	loadRes, loadErr := RunSmokeLoadTest(ctx, LoadSmokeReq{
+		RunID: dctx.RunID, NetName: netName, Env: env, Config: dctx.Config,
+	})
+	gates.RecordTiming(ctx, "dast_load_smoke", loadStart)
+	if loadRes.Reason != "" {
+		outcome.Notes = append(outcome.Notes, "load_smoke="+loadRes.Status+": "+loadRes.Reason)
+	}
+	if loadErr != nil {
+		outcome.Status = "FAIL"
+		return outcome, loadErr
+	}
+	return outcome, nil
 }
 
 func runZAPAndNucleiParallel(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
@@ -291,9 +329,85 @@ func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContex
 		"--network", netName, "--network-alias", "app", "--label", "rtam-run-id="+dctx.RunID, appTag)
 	rCmd.Env = env.SubprocessEnv()
 	if out, rerr := rCmd.CombinedOutput(); rerr != nil {
+		if isDockerInfraFailure(rerr, string(out)) {
+			return fmt.Errorf("DAST_INFRA_ERROR: dast dockerfile run failed: %w\n%s", rerr, string(out))
+		}
 		return fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
 	}
 	return nil
+}
+
+func scannerTimeout(cfg *config.RepoConfig) time.Duration {
+	if cfg != nil && cfg.DAST.ScannerTimeoutSeconds > 0 {
+		return time.Duration(cfg.DAST.ScannerTimeoutSeconds) * time.Second
+	}
+	return 300 * time.Second
+}
+
+func scannerMemory(cfg *config.RepoConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.DAST.ScannerMemory)
+}
+
+func isDockerInfraFailure(err error, out string) bool {
+	code := exitCodeFromErr(err)
+	if code == 125 || code == 137 {
+		return true
+	}
+	low := strings.ToLower(out)
+	return strings.Contains(low, "network ") && (strings.Contains(low, "not found") || strings.Contains(low, "already exists"))
+}
+
+type containerStateInfo struct {
+	OOMKilled bool
+	ExitCode  int
+	ErrorText string
+}
+
+func inspectContainerState(env *ContainerEnv, cname string) containerStateInfo {
+	cmd := exec.Command(env.Binary, "inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}} {{.State.Error}}", cname)
+	cmd.Env = env.SubprocessEnv()
+	raw, err := cmd.Output()
+	if err != nil {
+		return containerStateInfo{}
+	}
+	fields := strings.SplitN(strings.TrimSpace(string(raw)), " ", 3)
+	info := containerStateInfo{}
+	if len(fields) >= 1 {
+		info.OOMKilled = fields[0] == "true"
+	}
+	if len(fields) >= 2 {
+		_, _ = fmt.Sscanf(fields[1], "%d", &info.ExitCode)
+	}
+	if len(fields) >= 3 {
+		info.ErrorText = strings.TrimSpace(fields[2])
+	}
+	return info
+}
+
+type scannerFailInfo struct {
+	Scanner  string
+	ExitCode int
+	OOM      bool
+	Elapsed  time.Duration
+	Timeout  time.Duration
+	Memory   string
+	Detail   string
+}
+
+func formatScannerInfraError(info scannerFailInfo) error {
+	memLabel := info.Memory
+	if memLabel == "" {
+		memLabel = "default"
+	}
+	err := fmt.Errorf("DAST_INFRA_ERROR (%s): exit=%d oom_killed=%t elapsed=%s timeout=%s memory=%s — increase Docker/Colima RAM or configure dast.scanner_memory / dast.scanner_timeout_seconds in rtam.yaml",
+		info.Scanner, info.ExitCode, info.OOM, info.Elapsed.Round(time.Millisecond), info.Timeout, memLabel)
+	if strings.TrimSpace(info.Detail) != "" {
+		return fmt.Errorf("%w\n%s", err, info.Detail)
+	}
+	return err
 }
 
 func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
@@ -308,12 +422,24 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 	}()
 	zapArgs = append(zapArgs, dctx.Config.GateImage, zapScript, "-t", zapTarget)
 	zapArgs = append(zapArgs, extraZAPFlags...)
-	zapCmd := exec.CommandContext(ctx, env.Binary, zapArgs...)
+	timeout := scannerTimeout(dctx.Config)
+	scanCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	start := time.Now()
+	zapCmd := exec.CommandContext(scanCtx, env.Binary, zapArgs...)
 	zapCmd.Env = env.SubprocessEnv()
 	var zapOut bytes.Buffer
 	zapCmd.Stdout = &zapOut
 	zapCmd.Stderr = &zapOut
-	exitCode := exitCodeFromErr(zapCmd.Run())
+	runErr := zapCmd.Run()
+	elapsed := time.Since(start)
+	exitCode := exitCodeFromErr(runErr)
+	if exitCode == 137 || exitCode == 125 || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
+		return formatScannerInfraError(scannerFailInfo{
+			Scanner: "zap", ExitCode: exitCode, Elapsed: elapsed, Timeout: timeout,
+			Memory: scannerMemory(dctx.Config), Detail: scrubSecrets(zapOut.String(), authSeed),
+		})
+	}
 	zStatus, zMappedErr := MapZAPExitCode(exitCode, zapOut.String())
 	if zMappedErr != nil {
 		return zMappedErr
@@ -396,13 +522,60 @@ func runSchemathesisScan(ctx context.Context, env *ContainerEnv, dctx DASTContex
 	if hdrFile != "" {
 		defer func() { _ = os.Remove(hdrFile) }()
 	}
+	cname := "rtam-st-" + dctx.RunID
+	timeout := scannerTimeout(dctx.Config)
+	mem := scannerMemory(dctx.Config)
+	scanCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Do NOT pass --rm so State.OOMKilled/ExitCode remain inspectable if killed with SIGKILL (137).
 	args := buildSchemathesisArgs(env, dctx, netName, specPath, baseURL, hdrFile)
-	cmd := exec.CommandContext(ctx, env.Binary, args...)
+	args = injectContainerRunFlags(args, cname, mem)
+	start := time.Now()
+	cmd := exec.CommandContext(scanCtx, env.Binary, args...)
 	cmd.Env = env.SubprocessEnv()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("DAST_SCHEMATHESIS_FAIL: %w\n%s", err, scrubSecrets(string(out), authSeed))
+	out, err := cmd.CombinedOutput()
+	elapsed := time.Since(start)
+	defer func() {
+		rm := exec.Command(env.Binary, "rm", "-f", cname)
+		rm.Env = env.SubprocessEnv()
+		_ = rm.Run()
+	}()
+	if err != nil {
+		scrubbed := scrubSecrets(string(out), authSeed)
+		info := inspectContainerState(env, cname)
+		exitCode := exitCodeFromErr(err)
+		if info.ExitCode != 0 {
+			exitCode = info.ExitCode
+		}
+		if info.OOMKilled || exitCode == 137 || exitCode == 125 || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
+			return formatScannerInfraError(scannerFailInfo{
+				Scanner: "schemathesis", ExitCode: exitCode, OOM: info.OOMKilled,
+				Elapsed: elapsed, Timeout: timeout, Memory: mem, Detail: scrubbed,
+			})
+		}
+		return fmt.Errorf("DAST_SCHEMATHESIS_FAIL (elapsed=%s): %w\n%s", elapsed.Round(time.Millisecond), err, scrubbed)
 	}
 	return nil
+}
+
+func injectContainerRunFlags(args []string, cname, mem string) []string {
+	out := make([]string, 0, len(args)+4)
+	inserted := false
+	for _, a := range args {
+		if a == "--rm" {
+			continue
+		}
+		out = append(out, a)
+		if a == "run" && !inserted {
+			out = append(out, "--name", cname)
+			if mem != "" {
+				out = append(out, "--memory", mem)
+			}
+			inserted = true
+		}
+	}
+	return out
 }
 
 func extractBaseURL(raw string) string {
@@ -453,11 +626,24 @@ func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, net
 	}
 	nucArgs = append(nucArgs, dctx.Config.GateImage, "nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent")
 	nucArgs = append(nucArgs, postImgFlags...)
-	nucCmd := exec.CommandContext(ctx, env.Binary, nucArgs...)
+	timeout := scannerTimeout(dctx.Config)
+	scanCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	start := time.Now()
+	nucCmd := exec.CommandContext(scanCtx, env.Binary, nucArgs...)
 	nucCmd.Env = env.SubprocessEnv()
 	out, nerr := nucCmd.CombinedOutput()
+	elapsed := time.Since(start)
 	if nerr != nil {
-		return fmt.Errorf("DAST_NUCLEI_FAIL: %w\n%s", nerr, scrubSecrets(string(out), authSeed))
+		scrubbed := scrubSecrets(string(out), authSeed)
+		exitCode := exitCodeFromErr(nerr)
+		if exitCode == 137 || exitCode == 125 || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
+			return formatScannerInfraError(scannerFailInfo{
+				Scanner: "nuclei", ExitCode: exitCode, Elapsed: elapsed, Timeout: timeout,
+				Memory: scannerMemory(dctx.Config), Detail: scrubbed,
+			})
+		}
+		return fmt.Errorf("DAST_NUCLEI_FAIL (elapsed=%s): %w\n%s", elapsed.Round(time.Millisecond), nerr, scrubbed)
 	}
 	if matches := countNucleiJSONLFindings(out); matches > 0 {
 		return fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, scrubSecrets(string(out), authSeed))

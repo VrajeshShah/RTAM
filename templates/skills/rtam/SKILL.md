@@ -65,4 +65,9 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 * **Upgrading RTAM & syncing skills (`rtam upgrade`):**
   Run `rtam upgrade` to download and SHA-256-verify the latest release binary, automatically refresh installed user-level `SKILL.md`/`steps/` from the new binary (`--sync-skills-only` also refreshes skills directly), and pull the matching `rtam-gates` container image if cached.
 
+* **Optional Phase 3 runtime checks (auto-skip when N/A or disabled):**
+  * `contracts.sql_explain_enabled: true` + `sql_explain_queries_dir` runs live `EXPLAIN` (SQLite ephemeral replay, or Postgres/MySQL via `sql_explain_dsn`) to catch full-table scans.
+  * `ui.runtime_enabled: true` + `ui.runner_image` runs `templates/ui-audit.mjs` (Playwright + optional `axe-core`, overflow, screenshots) reusing the DAST network.
+  * `perf.load_enabled: true` runs a short `k6` or `vegeta` smoke pass (0% errors, p95 ceiling; default 5s at 10 RPS) after `Schemathesis` inside the same DAST run. Opt-in by default (`false`); developers can also skip optional perf checks on a local run with `rtam run full --run-id <id> --skip-perf` (logged explicitly as `SKIPPED`).
+
 *Note:* Config resolves repo `rtam.yaml` (team mode, `rtam init --team`) over personal zero-footprint `~/.rtam/configs/<repo_id>/rtam.yaml` (default `rtam init`).

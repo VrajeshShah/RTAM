@@ -3,6 +3,8 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -265,7 +267,15 @@ func validateBindMountSource(svcName, src, cleanRoot string) error {
 	return nil
 }
 
+// NewAttemptID returns a collision-free per-attempt resource identifier derived from runID.
+func NewAttemptID(runID string) string {
+	var b [3]byte
+	_, _ = rand.Read(b[:])
+	return runID + "-" + hex.EncodeToString(b[:])
+}
+
 // CreateIsolatedNetwork creates an internal-only container network labeled with rtam-run-id=<runID>.
+// If an exact-named stale network already exists, it fails clearly with DAST_INFRA_ERROR so retries never burn code attempts.
 func CreateIsolatedNetwork(ctx context.Context, env *ContainerEnv, runID string) (string, error) {
 	netName := "rtam-net-" + runID
 	cmd := exec.CommandContext(ctx, env.Binary, "network", "create", "--internal", "--label", "rtam-run-id="+runID, netName)
@@ -274,7 +284,8 @@ func CreateIsolatedNetwork(ctx context.Context, env *ContainerEnv, runID string)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("create internal network %s: %w\n%s", netName, err, out.String())
+		msg := strings.TrimSpace(out.String())
+		return "", fmt.Errorf("DAST_INFRA_ERROR: create internal network %s: %w\n%s", netName, err, msg)
 	}
 	return netName, nil
 }

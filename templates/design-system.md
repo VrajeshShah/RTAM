@@ -27,3 +27,13 @@ Every screen or async action must handle:
 - Form controls have visible `<label>` associations
 - Interactive elements use native `<button>`/`<a>` or provide `role`, `tabindex`, and keyboard handlers
 - Destructive actions follow one consistent confirmation pattern
+
+## Optional Runtime UI Audit (Phase 3)
+To run automated Playwright + optional `@axe-core/playwright` checks (console/page errors, failed requests, horizontal overflow at `375x812`, `768x1024`, `1440x900`, and screenshots saved to `<run_dir>/ui-evidence/`), configure in `rtam.yaml`:
+```yaml
+ui:
+  design_tokens: "src/styles/tokens.css"
+  primitives_dir: "src/components/ui"
+  runtime_enabled: true
+  runner_image: "mcr.microsoft.com/playwright:v1.52.0-noble"
+```

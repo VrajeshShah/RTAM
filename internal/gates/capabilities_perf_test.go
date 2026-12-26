@@ -54,6 +54,45 @@ func TestDetectRepoCapabilitiesAndConditionalGates(t *testing.T) {
 	if len(active) == 0 {
 		t.Fatalf("expected active gates non-empty, got active=%v skipped=%v", active, skipped)
 	}
+	m := fsCaps.AsMap()
+	if !m["has_ui"] || !m["has_sql"] || !m["has_perf_surface"] {
+		t.Fatalf("unexpected AsMap: %+v", m)
+	}
+
+	// 3. Explicit config pointers + nested package.json + benchmarks dir + sql/bench files.
+	cfgDir := t.TempDir()
+	writeFile(t, filepath.Join(cfgDir, "web", "package.json"), `{"dependencies":{"react":"^19.0.0"}}`)
+	writeFile(t, filepath.Join(cfgDir, "benchmarks", "b.txt"), "x")
+	writeFile(t, filepath.Join(cfgDir, "schema.sql"), "CREATE TABLE t(id INT);")
+	writeFile(t, filepath.Join(cfgDir, "node_modules", "ignored.tsx"), "export default 1;")
+	cfgCap := &config.RepoConfig{
+		UI:        config.UIConfig{DesignTokens: "tokens.css"},
+		Contracts: config.ContractsConfig{Migrations: "db/migrations"},
+		Perf:      config.PerfConfig{MaxBundleKB: 100},
+	}
+	c3 := DetectRepoCapabilities(cfgDir, ".", cfgCap)
+	if !c3.HasUI || !c3.HasSQL || !c3.HasPerfSurface {
+		t.Fatalf("expected config-driven capabilities true, got %+v", c3)
+	}
+	// Configured bundle dir missing -> SKIPPED; present relative dir -> PASS.
+	if r, e := CheckBundleSizeBudget(cfgDir, &config.RepoConfig{Perf: config.PerfConfig{MaxBundleKB: 10, BundleDir: "nope"}}); e != nil || r.Status != "SKIPPED" {
+		t.Fatalf("expected SKIPPED on missing bundle dir, got %+v %v", r, e)
+	}
+	writeFile(t, filepath.Join(cfgDir, "custom-out", "main.css"), "body{margin:0}\n")
+	if r, e := CheckBundleSizeBudget(cfgDir, &config.RepoConfig{Perf: config.PerfConfig{MaxBundleKB: 10, BundleDir: "custom-out"}}); e != nil || r.Status != "PASS" {
+		t.Fatalf("expected PASS on custom bundle dir, got %+v %v", r, e)
+	}
+	// Bench-only filename triggers has_perf_surface, docs-only diff skips SQL.
+	bDir := t.TempDir()
+	writeFile(t, filepath.Join(bDir, "foo_bench_test.go"), "package foo\n")
+	bc := DetectRepoCapabilities(bDir, ".", &config.RepoConfig{})
+	if !bc.HasPerfSurface {
+		t.Fatalf("expected HasPerfSurface from _bench_test.go, got %+v", bc)
+	}
+	docDec := EvaluateConditionalGates(fsCaps, ".", []state.ChangedEntry{{Path: "README.md", Status: "M"}}, fsCfg)
+	if docDec["sql_static"].Status != "SKIPPED" || docDec["perf_deterministic"].Status != "SKIPPED" {
+		t.Fatalf("expected docs-only diff to skip sql & perf, got %+v", docDec)
+	}
 }
 
 func TestCheckBundleSizeBudget(t *testing.T) {

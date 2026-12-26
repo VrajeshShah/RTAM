@@ -9,6 +9,7 @@ import (
 
 type timingCtxKey struct{}
 type postQATestOnlyCtxKey struct{}
+type skipPerfCtxKey struct{}
 
 // TimingRecorder collects wall-clock durations (ms) for gates across concurrent lanes.
 type TimingRecorder struct {
@@ -103,5 +104,19 @@ func IsPostQATestOnly(ctx context.Context) bool {
 		return false
 	}
 	v, _ := ctx.Value(postQATestOnlyCtxKey{}).(bool)
+	return v
+}
+
+// WithSkipPerf marks ctx to skip optional performance checks (bundle budget and smoke load) for a local run.
+func WithSkipPerf(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipPerfCtxKey{}, true)
+}
+
+// IsSkipPerf reports whether optional performance checks are opted out for this local run.
+func IsSkipPerf(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(skipPerfCtxKey{}).(bool)
 	return v
 }
