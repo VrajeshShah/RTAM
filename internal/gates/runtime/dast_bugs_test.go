@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/gates"
 )
 
 func TestDASTAttemptIDAndInfraDiagnostics(t *testing.T) {
@@ -19,20 +20,19 @@ func TestDASTAttemptIDAndInfraDiagnostics(t *testing.T) {
 		t.Fatalf("expected unique attempt IDs with run prefix, got %q and %q", id1, id2)
 	}
 
-	args := injectContainerRunFlags([]string{"run", "--rm", "--network", "rtam-net-x", "img"}, "rtam-st-x", "2g")
-	joined := strings.Join(args, " ")
-	if strings.Contains(joined, "--rm") || !strings.Contains(joined, "--name rtam-st-x") || !strings.Contains(joined, "--memory 2g") {
-		t.Fatalf("unexpected injected flags: %s", joined)
-	}
-
-	err137 := formatScannerInfraError(scannerFailInfo{
-		Scanner: "schemathesis", ExitCode: 137, OOM: true,
-		Elapsed: 4 * time.Second, Timeout: 300 * time.Second, Memory: "2g", Detail: "killed",
-	})
+	err137 := gates.FormatContainerInfraError(
+		gates.ContainerExecSpec{Tool: "schemathesis", Timeout: 300 * time.Second, Memory: "2g"},
+		gates.ContainerExecResult{ExitCode: 137, OOMKilled: true, Elapsed: 4 * time.Second},
+		"killed",
+	)
 	if !strings.Contains(err137.Error(), "DAST_INFRA_ERROR (schemathesis)") || !strings.Contains(err137.Error(), "oom_killed=true") || !strings.Contains(err137.Error(), "exit=137") {
 		t.Fatalf("unexpected infra error: %v", err137)
 	}
-	errDefaultMem := formatScannerInfraError(scannerFailInfo{Scanner: "zap", ExitCode: 137, Elapsed: time.Second, Timeout: time.Minute})
+	errDefaultMem := gates.FormatContainerInfraError(
+		gates.ContainerExecSpec{Tool: "zap", Timeout: time.Minute},
+		gates.ContainerExecResult{ExitCode: 137, Elapsed: time.Second},
+		"",
+	)
 	if !strings.Contains(errDefaultMem.Error(), "memory=default") {
 		t.Fatalf("expected memory=default label, got: %v", errDefaultMem)
 	}

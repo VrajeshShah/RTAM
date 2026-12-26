@@ -4,6 +4,10 @@ All notable changes to RTAM are documented in this file.
 
 ## [1.3.1] - 2026-12-26
 
+### Added
+- **Unified container runner (`ExecContainer`)** ([container_exec.go](internal/gates/container_exec.go)): routes `gitleaks`, `opengrep`, `jscpd`, `lizard`, `osv-scanner`, `conftest`, `oasdiff`, `buf`, `zap`, `nuclei`, `schemathesis`, `auth-seed`, `health-probe`, and `ui-audit` through one shared wrapper enforcing unique container names, auto-created mount directories, explicit timeouts, optional `--memory`, `State.OOMKilled`/exit-code inspection before cleanup, guaranteed `rm -f` on exit/cancel, and uniform `DAST_INFRA_ERROR` classification.
+- **Real-container CI smoke job** ([ci.yml](.github/workflows/ci.yml)): runs the real `rtam-gates:ci` image against a temporary TypeScript + Vitest repo (`rtam run fast`) and a temporary Python `Dockerfile.dast` + OpenAPI 3.0.3 API (`rtam run full`), verifying zero orphaned networks/containers afterward.
+
 ### Fixed
 - **`jscpd` `ENOENT: open '/reports/jscpd-report.json'` under parallel execution** ([scanners.go](internal/gates/scanners.go), [typescript.go](internal/gates/stacks/typescript.go)):
   - Vitest's default `clean: true` wiped `<run_dir>/reports/` (including `reports/jscpd/`) while the parallel `jscpd` container had it bind-mounted.

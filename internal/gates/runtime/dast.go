@@ -92,24 +92,37 @@ func ExecuteAuthSeed(ctx context.Context, env *ContainerEnv, serviceDir, runID, 
 	if strings.TrimSpace(cfg.DAST.AuthSeedCmd) == "" {
 		return &AuthSeedPayload{}, nil
 	}
-	var cmd *exec.Cmd
+	var stdout, stderr []byte
+	var err error
 	if cfg.DAST.AuthSeedInNetwork {
-		cmd = exec.CommandContext(ctx, env.Binary, "run", "--rm", "--network", netName, "--label", "rtam-run-id="+runID,
-			"-v", fmt.Sprintf("%s:/workspace:ro%s", serviceDir, env.SELinuxSuffix), "-w", "/workspace",
-			cfg.GateImage, "sh", "-c", cfg.DAST.AuthSeedCmd)
-		cmd.Env = env.SubprocessEnv()
+		spec := gates.ContainerExecSpec{
+			Tool: "auth-seed", Runtime: env.Binary, Env: env.SubprocessEnv(),
+			Image: cfg.GateImage, Args: []string{"sh", "-c", cfg.DAST.AuthSeedCmd},
+			Network: netName, Labels: []string{"rtam-run-id=" + runID}, WorkDir: "/workspace",
+			Mounts:        []gates.ContainerMount{{HostPath: serviceDir, ContainerPath: "/workspace", ReadOnly: true}},
+			SELinuxSuffix: env.SELinuxSuffix,
+			Timeout:       scannerTimeout(cfg),
+			Memory:        scannerMemory(cfg),
+		}
+		res, rerr := gates.ExecContainer(ctx, spec)
+		if rerr != nil && gates.IsContainerInfraFailure(res) {
+			return nil, gates.FormatContainerInfraError(spec, res, string(res.Combined()))
+		}
+		stdout, stderr, err = res.Stdout, res.Stderr, rerr
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", cfg.DAST.AuthSeedCmd)
+		cmd := exec.CommandContext(ctx, "sh", "-c", cfg.DAST.AuthSeedCmd)
 		cmd.Dir = serviceDir
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err = cmd.Run()
+		stdout, stderr = outBuf.Bytes(), errBuf.Bytes()
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("DAST_AUTH_SEED_FAILED: %w\n%s", err, stderr.String())
+	if err != nil {
+		return nil, fmt.Errorf("DAST_AUTH_SEED_FAILED: %w\n%s", err, string(stderr))
 	}
 	var payload AuthSeedPayload
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &payload); err != nil {
+	if err := json.Unmarshal(bytes.TrimSpace(stdout), &payload); err != nil {
 		return nil, fmt.Errorf("DAST_AUTH_SEED_FAILED: invalid JSON stdout: %w", err)
 	}
 	return &payload, nil
@@ -352,62 +365,10 @@ func scannerMemory(cfg *config.RepoConfig) string {
 }
 
 func isDockerInfraFailure(err error, out string) bool {
-	code := exitCodeFromErr(err)
-	if code == 125 || code == 137 {
-		return true
-	}
-	low := strings.ToLower(out)
-	return strings.Contains(low, "network ") && (strings.Contains(low, "not found") || strings.Contains(low, "already exists"))
-}
-
-type containerStateInfo struct {
-	OOMKilled bool
-	ExitCode  int
-	ErrorText string
-}
-
-func inspectContainerState(env *ContainerEnv, cname string) containerStateInfo {
-	cmd := exec.Command(env.Binary, "inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}} {{.State.Error}}", cname)
-	cmd.Env = env.SubprocessEnv()
-	raw, err := cmd.Output()
-	if err != nil {
-		return containerStateInfo{}
-	}
-	fields := strings.SplitN(strings.TrimSpace(string(raw)), " ", 3)
-	info := containerStateInfo{}
-	if len(fields) >= 1 {
-		info.OOMKilled = fields[0] == "true"
-	}
-	if len(fields) >= 2 {
-		_, _ = fmt.Sscanf(fields[1], "%d", &info.ExitCode)
-	}
-	if len(fields) >= 3 {
-		info.ErrorText = strings.TrimSpace(fields[2])
-	}
-	return info
-}
-
-type scannerFailInfo struct {
-	Scanner  string
-	ExitCode int
-	OOM      bool
-	Elapsed  time.Duration
-	Timeout  time.Duration
-	Memory   string
-	Detail   string
-}
-
-func formatScannerInfraError(info scannerFailInfo) error {
-	memLabel := info.Memory
-	if memLabel == "" {
-		memLabel = "default"
-	}
-	err := fmt.Errorf("DAST_INFRA_ERROR (%s): exit=%d oom_killed=%t elapsed=%s timeout=%s memory=%s — increase Docker/Colima RAM or configure dast.scanner_memory / dast.scanner_timeout_seconds in rtam.yaml",
-		info.Scanner, info.ExitCode, info.OOM, info.Elapsed.Round(time.Millisecond), info.Timeout, memLabel)
-	if strings.TrimSpace(info.Detail) != "" {
-		return fmt.Errorf("%w\n%s", err, info.Detail)
-	}
-	return err
+	return gates.IsContainerInfraFailure(gates.ContainerExecResult{
+		ExitCode: exitCodeFromErr(err),
+		Stderr:   []byte(out),
+	})
 }
 
 func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
@@ -420,27 +381,12 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 			_ = os.RemoveAll(p)
 		}
 	}()
-	zapArgs = append(zapArgs, dctx.Config.GateImage, zapScript, "-t", zapTarget)
-	zapArgs = append(zapArgs, extraZAPFlags...)
-	timeout := scannerTimeout(dctx.Config)
-	scanCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	start := time.Now()
-	zapCmd := exec.CommandContext(scanCtx, env.Binary, zapArgs...)
-	zapCmd.Env = env.SubprocessEnv()
-	var zapOut bytes.Buffer
-	zapCmd.Stdout = &zapOut
-	zapCmd.Stderr = &zapOut
-	runErr := zapCmd.Run()
-	elapsed := time.Since(start)
-	exitCode := exitCodeFromErr(runErr)
-	if exitCode == 137 || exitCode == 125 || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
-		return formatScannerInfraError(scannerFailInfo{
-			Scanner: "zap", ExitCode: exitCode, Elapsed: elapsed, Timeout: timeout,
-			Memory: scannerMemory(dctx.Config), Detail: scrubSecrets(zapOut.String(), authSeed),
-		})
+	spec := specFromLegacyRunArgs("zap", env, dctx, netName, zapArgs, append([]string{zapScript, "-t", zapTarget}, extraZAPFlags...))
+	res, execErr := gates.ExecContainer(ctx, spec)
+	if execErr != nil && gates.IsContainerInfraFailure(res) {
+		return gates.FormatContainerInfraError(spec, res, scrubSecrets(string(res.Combined()), authSeed))
 	}
-	zStatus, zMappedErr := MapZAPExitCode(exitCode, zapOut.String())
+	zStatus, zMappedErr := MapZAPExitCode(res.ExitCode, string(res.Combined()))
 	if zMappedErr != nil {
 		return zMappedErr
 	}
@@ -448,6 +394,30 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 		outcome.Notes = append(outcome.Notes, "ZAP exited with code 2 (warnings logged)")
 	}
 	return nil
+}
+
+func specFromLegacyRunArgs(tool string, env *ContainerEnv, dctx DASTContext, netName string, rawArgs, toolArgs []string) gates.ContainerExecSpec {
+	var mounts []gates.ContainerMount
+	for i := 0; i+1 < len(rawArgs); i++ {
+		if rawArgs[i] != "-v" {
+			continue
+		}
+		parts := strings.Split(rawArgs[i+1], ":")
+		if len(parts) < 2 {
+			continue
+		}
+		ro := len(parts) >= 3 && strings.Contains(parts[2], "ro")
+		mounts = append(mounts, gates.ContainerMount{
+			HostPath: parts[0], ContainerPath: parts[1], ReadOnly: ro, EnsureDir: !ro,
+		})
+	}
+	return gates.ContainerExecSpec{
+		Tool: tool, Runtime: env.Binary, Env: env.SubprocessEnv(),
+		Image: dctx.Config.GateImage, Args: toolArgs,
+		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
+		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
+		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
+	}
 }
 
 func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) ([]string, string, string, []string, []string, error) {
@@ -522,60 +492,30 @@ func runSchemathesisScan(ctx context.Context, env *ContainerEnv, dctx DASTContex
 	if hdrFile != "" {
 		defer func() { _ = os.Remove(hdrFile) }()
 	}
-	cname := "rtam-st-" + dctx.RunID
-	timeout := scannerTimeout(dctx.Config)
-	mem := scannerMemory(dctx.Config)
-	scanCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	// Do NOT pass --rm so State.OOMKilled/ExitCode remain inspectable if killed with SIGKILL (137).
-	args := buildSchemathesisArgs(env, dctx, netName, specPath, baseURL, hdrFile)
-	args = injectContainerRunFlags(args, cname, mem)
-	start := time.Now()
-	cmd := exec.CommandContext(scanCtx, env.Binary, args...)
-	cmd.Env = env.SubprocessEnv()
-	out, err := cmd.CombinedOutput()
-	elapsed := time.Since(start)
-	defer func() {
-		rm := exec.Command(env.Binary, "rm", "-f", cname)
-		rm.Env = env.SubprocessEnv()
-		_ = rm.Run()
-	}()
+	mounts := []gates.ContainerMount{{HostPath: specPath, ContainerPath: "/openapi-spec", ReadOnly: true}}
+	toolArgs := []string{"schemathesis", "run", "--checks", "all", "--request-timeout", "10", "--url", baseURL, "/openapi-spec"}
+	if hdrFile != "" {
+		mounts = append(mounts, gates.ContainerMount{HostPath: hdrFile, ContainerPath: "/auth-headers.txt", ReadOnly: true})
+		toolArgs = []string{"sh", "-c",
+			`base="$1"; shift; hdr="$1"; set --; while IFS= read -r h; do [ -n "$h" ] && set -- "$@" -H "$h"; done < "$hdr"; exec schemathesis run --checks all --request-timeout 10 --url "$base" "$@" /openapi-spec`,
+			"rtam-schemathesis", baseURL, "/auth-headers.txt"}
+	}
+	spec := gates.ContainerExecSpec{
+		Tool: "schemathesis", Runtime: env.Binary, Env: env.SubprocessEnv(),
+		Image: dctx.Config.GateImage, Args: toolArgs,
+		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
+		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
+		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
+	}
+	res, err := gates.ExecContainer(ctx, spec)
 	if err != nil {
-		scrubbed := scrubSecrets(string(out), authSeed)
-		info := inspectContainerState(env, cname)
-		exitCode := exitCodeFromErr(err)
-		if info.ExitCode != 0 {
-			exitCode = info.ExitCode
+		scrubbed := scrubSecrets(string(res.Combined()), authSeed)
+		if gates.IsContainerInfraFailure(res) {
+			return gates.FormatContainerInfraError(spec, res, scrubbed)
 		}
-		if info.OOMKilled || exitCode == 137 || exitCode == 125 || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
-			return formatScannerInfraError(scannerFailInfo{
-				Scanner: "schemathesis", ExitCode: exitCode, OOM: info.OOMKilled,
-				Elapsed: elapsed, Timeout: timeout, Memory: mem, Detail: scrubbed,
-			})
-		}
-		return fmt.Errorf("DAST_SCHEMATHESIS_FAIL (elapsed=%s): %w\n%s", elapsed.Round(time.Millisecond), err, scrubbed)
+		return fmt.Errorf("DAST_SCHEMATHESIS_FAIL (elapsed=%s): %w\n%s", res.Elapsed.Round(time.Millisecond), err, scrubbed)
 	}
 	return nil
-}
-
-func injectContainerRunFlags(args []string, cname, mem string) []string {
-	out := make([]string, 0, len(args)+4)
-	inserted := false
-	for _, a := range args {
-		if a == "--rm" {
-			continue
-		}
-		out = append(out, a)
-		if a == "run" && !inserted {
-			out = append(out, "--name", cname)
-			if mem != "" {
-				out = append(out, "--memory", mem)
-			}
-			inserted = true
-		}
-	}
-	return out
 }
 
 func extractBaseURL(raw string) string {
@@ -613,37 +553,32 @@ func exitCodeFromErr(err error) int {
 }
 
 func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) error {
-	nucArgs := []string{"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID}
 	hdrFile, err := writeAuthHeadersFile(dctx.RunDir, "rtam-nuc-headers-*.txt", authSeed)
 	if err != nil {
 		return err
 	}
-	var postImgFlags []string
+	var mounts []gates.ContainerMount
+	toolArgs := []string{"nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
 	if hdrFile != "" {
 		defer func() { _ = os.Remove(hdrFile) }()
-		nucArgs = append(nucArgs, "-v", fmt.Sprintf("%s:/nuclei-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
-		postImgFlags = append(postImgFlags, "-H", "/nuclei-headers.txt")
+		mounts = append(mounts, gates.ContainerMount{HostPath: hdrFile, ContainerPath: "/nuclei-headers.txt", ReadOnly: true})
+		toolArgs = append(toolArgs, "-H", "/nuclei-headers.txt")
 	}
-	nucArgs = append(nucArgs, dctx.Config.GateImage, "nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent")
-	nucArgs = append(nucArgs, postImgFlags...)
-	timeout := scannerTimeout(dctx.Config)
-	scanCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	start := time.Now()
-	nucCmd := exec.CommandContext(scanCtx, env.Binary, nucArgs...)
-	nucCmd.Env = env.SubprocessEnv()
-	out, nerr := nucCmd.CombinedOutput()
-	elapsed := time.Since(start)
+	spec := gates.ContainerExecSpec{
+		Tool: "nuclei", Runtime: env.Binary, Env: env.SubprocessEnv(),
+		Image: dctx.Config.GateImage, Args: toolArgs,
+		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
+		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
+		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
+	}
+	res, nerr := gates.ExecContainer(ctx, spec)
+	out := res.Combined()
 	if nerr != nil {
 		scrubbed := scrubSecrets(string(out), authSeed)
-		exitCode := exitCodeFromErr(nerr)
-		if exitCode == 137 || exitCode == 125 || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
-			return formatScannerInfraError(scannerFailInfo{
-				Scanner: "nuclei", ExitCode: exitCode, Elapsed: elapsed, Timeout: timeout,
-				Memory: scannerMemory(dctx.Config), Detail: scrubbed,
-			})
+		if gates.IsContainerInfraFailure(res) {
+			return gates.FormatContainerInfraError(spec, res, scrubbed)
 		}
-		return fmt.Errorf("DAST_NUCLEI_FAIL (elapsed=%s): %w\n%s", elapsed.Round(time.Millisecond), nerr, scrubbed)
+		return fmt.Errorf("DAST_NUCLEI_FAIL (elapsed=%s): %w\n%s", res.Elapsed.Round(time.Millisecond), nerr, scrubbed)
 	}
 	if matches := countNucleiJSONLFindings(out); matches > 0 {
 		return fmt.Errorf("DAST_NUCLEI_FAIL: nuclei detected %d security finding(s):\n%s", matches, scrubSecrets(string(out), authSeed))
@@ -654,10 +589,13 @@ func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, net
 func pollInNetworkHealth(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string) error {
 	deadline := time.Now().Add(time.Duration(dctx.Config.DAST.StartupTimeoutSeconds) * time.Second)
 	for {
-		cmd := exec.CommandContext(ctx, env.Binary, "run", "--rm", "--network", netName, "--label", "rtam-run-id="+dctx.RunID,
-			dctx.Config.GateImage, "curl", "-fsS", "--max-time", "3", dctx.Config.DAST.HealthURL)
-		cmd.Env = env.SubprocessEnv()
-		if err := cmd.Run(); err == nil {
+		spec := gates.ContainerExecSpec{
+			Tool: "health-probe", Runtime: env.Binary, Env: env.SubprocessEnv(),
+			Image: dctx.Config.GateImage, Args: []string{"curl", "-fsS", "--max-time", "3", dctx.Config.DAST.HealthURL},
+			Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
+			Timeout: 15 * time.Second,
+		}
+		if _, err := gates.ExecContainer(ctx, spec); err == nil {
 			return nil
 		}
 		if time.Now().After(deadline) {

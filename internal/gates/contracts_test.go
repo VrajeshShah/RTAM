@@ -268,9 +268,13 @@ channels:
 	if d := detectSQLDialect(d1Dir, ".", []SQLMigrationFile{{Raw: "CREATE INDEX idx_c ON clients(slug);"}}, ""); d != "sqlite" {
 		t.Fatalf("expected sqlite dialect from wrangler.jsonc d1_databases, got %q", d)
 	}
-	cmd := buildConftestStdinCmd(t.Context(), &ResolvedTool{Mode: ModeContainer, ContainerRuntime: "docker", GateImage: "img:1"}, "/tmp/pol", "sql_migrations.rego")
-	if cmd == nil || len(cmd.Args) == 0 {
-		t.Fatal("expected container conftest cmd")
+	cArgs := assembleContainerArgs(ContainerExecSpec{
+		Tool: "conftest", Image: "img:1", Stdin: []byte("{}"),
+		Mounts: []ContainerMount{{HostPath: "/tmp/pol", ContainerPath: "/policies", ReadOnly: true}},
+		Args:   []string{"conftest", "test", "--parser", "json", "-p", "/policies/sql_migrations.rego", "-"},
+	}, "rtam-conftest-test")
+	if len(cArgs) == 0 {
+		t.Fatal("expected container conftest args")
 	}
 	if !avroTypesCompatible("ev", "int", "long") {
 		t.Fatal("expected int->long promotion compatibility")

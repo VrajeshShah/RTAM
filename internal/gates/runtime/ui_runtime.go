@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/templates"
 )
 
@@ -117,32 +117,38 @@ func execUIRuntimeContainer(ctx context.Context, req UIRuntimeReq, runnerImg, ba
 		return UIRuntimeOutcome{Status: "FAIL"}, err
 	}
 	evidenceDir := filepath.Join(req.RunDir, "ui-evidence")
-	if err := os.MkdirAll(evidenceDir, 0o700); err != nil {
-		return UIRuntimeOutcome{Status: "FAIL"}, err
-	}
 	viewports := strings.Join(req.Config.UI.Viewports, ",")
 	if viewports == "" {
 		viewports = "375x812,768x1024,1440x900"
 	}
-	args := []string{
-		"run", "--rm", "--network", req.NetName, "--label", "rtam-run-id=" + req.RunID,
-		"-e", "UI_BASE_URL=" + baseURL,
-		"-e", "UI_EVIDENCE_DIR=/ui-evidence",
-		"-e", "UI_VIEWPORTS=" + viewports,
-		"-v", fmt.Sprintf("%s:/ui-audit.mjs:ro%s", scriptPath, req.Env.SELinuxSuffix),
-		"-v", fmt.Sprintf("%s:/ui-evidence:rw%s", evidenceDir, req.Env.SELinuxSuffix),
-		runnerImg, "node", "/ui-audit.mjs",
+	spec := gates.ContainerExecSpec{
+		Tool: "ui-audit", Runtime: req.Env.Binary, Env: req.Env.SubprocessEnv(),
+		Image: runnerImg, Args: []string{"node", "/ui-audit.mjs"},
+		Network: req.NetName, Labels: []string{"rtam-run-id=" + req.RunID},
+		EnvVars: []string{
+			"UI_BASE_URL=" + baseURL,
+			"UI_EVIDENCE_DIR=/ui-evidence",
+			"UI_VIEWPORTS=" + viewports,
+		},
+		Mounts: []gates.ContainerMount{
+			{HostPath: scriptPath, ContainerPath: "/ui-audit.mjs", ReadOnly: true},
+			{HostPath: evidenceDir, ContainerPath: "/ui-evidence", EnsureDir: true},
+		},
+		SELinuxSuffix: req.Env.SELinuxSuffix,
+		Timeout:       scannerTimeout(req.Config),
+		Memory:        scannerMemory(req.Config),
 	}
-	cmd := exec.CommandContext(ctx, req.Env.Binary, args...)
-	cmd.Env = req.Env.SubprocessEnv()
-	out, rerr := cmd.CombinedOutput()
+	res, rerr := gates.ExecContainer(ctx, spec)
 	if rerr != nil {
-		return UIRuntimeOutcome{Status: "FAIL", Reason: strings.TrimSpace(string(out))},
-			fmt.Errorf("UI_RUNTIME_AUDIT_FAILED: %w\n%s", rerr, strings.TrimSpace(string(out)))
+		if gates.IsContainerInfraFailure(res) {
+			return UIRuntimeOutcome{Status: "FAIL", Reason: "INFRA_ERROR"}, gates.FormatContainerInfraError(spec, res, string(res.Combined()))
+		}
+		return UIRuntimeOutcome{Status: "FAIL", Reason: strings.TrimSpace(string(res.Combined()))},
+			fmt.Errorf("UI_RUNTIME_AUDIT_FAILED: %w\n%s", rerr, strings.TrimSpace(string(res.Combined())))
 	}
 	repRaw, readErr := os.ReadFile(filepath.Join(evidenceDir, "ui-audit-report.json"))
 	if readErr != nil {
-		repRaw = out
+		repRaw = res.Stdout
 	}
 	return ParseUIRuntimeReport(repRaw)
 }

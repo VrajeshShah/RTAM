@@ -56,15 +56,32 @@ func runResolvedTool(ctx context.Context, spec toolExecSpec) ([]byte, error) {
 }
 
 func runResolvedToolSplit(ctx context.Context, spec toolExecSpec) ([]byte, []byte, error) {
-	var cmd *exec.Cmd
 	if spec.Resolved.Mode == ModeContainer {
-		args := buildContainerRunArgs(spec)
-		cmd = exec.CommandContext(ctx, spec.Resolved.ContainerRuntime, args...)
-	} else {
-		cmd = exec.CommandContext(ctx, spec.Resolved.BinaryPath, spec.HostArgs...)
-		if spec.WorkDir != "" {
-			cmd.Dir = spec.WorkDir
+		mounts := make([]ContainerMount, 0, len(spec.Mounts))
+		for _, m := range spec.Mounts {
+			mounts = append(mounts, ContainerMount{
+				HostPath: m.hostPath, ContainerPath: m.containerPath,
+				ReadOnly: m.readOnly, EnsureDir: !m.readOnly,
+			})
 		}
+		toolName := "scanner"
+		if len(spec.ContainerArgs) > 0 {
+			toolName = spec.ContainerArgs[0]
+		}
+		cSpec := ContainerExecSpec{
+			Tool: toolName, Runtime: spec.Resolved.ContainerRuntime, Image: spec.Resolved.GateImage,
+			Args: spec.ContainerArgs, WorkDir: spec.WorkDir, Mounts: mounts,
+			SELinuxSuffix: spec.Resolved.SELinuxSuffix, Stdin: spec.Stdin,
+		}
+		res, err := ExecContainer(ctx, cSpec)
+		if err != nil && IsContainerInfraFailure(res) {
+			return res.Stdout, res.Stderr, FormatContainerInfraError(cSpec, res, string(res.Combined()))
+		}
+		return res.Stdout, res.Stderr, err
+	}
+	cmd := exec.CommandContext(ctx, spec.Resolved.BinaryPath, spec.HostArgs...)
+	if spec.WorkDir != "" {
+		cmd.Dir = spec.WorkDir
 	}
 	if spec.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
@@ -74,25 +91,6 @@ func runResolvedToolSplit(ctx context.Context, spec toolExecSpec) ([]byte, []byt
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), err
-}
-
-func buildContainerRunArgs(spec toolExecSpec) []string {
-	args := []string{"run", "--rm"}
-	if spec.Stdin != nil {
-		args = append(args, "-i")
-	}
-	if spec.WorkDir != "" {
-		args = append(args, "-w", spec.WorkDir)
-	}
-	for _, m := range spec.Mounts {
-		mode := ":rw"
-		if m.readOnly {
-			mode = ":ro"
-		}
-		args = append(args, "-v", fmt.Sprintf("%s:%s%s%s", m.hostPath, m.containerPath, mode, spec.Resolved.SELinuxSuffix))
-	}
-	args = append(args, spec.Resolved.GateImage)
-	return append(args, spec.ContainerArgs...)
 }
 
 func nonDeletedRepoFiles(entries []state.ChangedEntry) []string {

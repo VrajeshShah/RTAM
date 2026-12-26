@@ -176,7 +176,25 @@ func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, po
 	if err != nil {
 		return err
 	}
-	cmd := buildConftestStdinCmd(ctx, resolved, policyDir, "sql_migrations.rego")
+	if resolved.Mode == ModeContainer {
+		cSpec := ContainerExecSpec{
+			Tool: "conftest", Runtime: resolved.ContainerRuntime, Image: resolved.GateImage,
+			Args:          []string{"test", "--parser", "json", "-p", "/policies/sql_migrations.rego", "-"},
+			Mounts:        []ContainerMount{{HostPath: policyDir, ContainerPath: "/policies", ReadOnly: true}},
+			SELinuxSuffix: resolved.SELinuxSuffix,
+			Stdin:         jsonBytes,
+		}
+		cSpec.Args = append([]string{"conftest"}, cSpec.Args...)
+		res, cerr := ExecContainer(ctx, cSpec)
+		if cerr != nil {
+			if IsContainerInfraFailure(res) {
+				return FormatContainerInfraError(cSpec, res, string(res.Combined()))
+			}
+			return fmt.Errorf("OPA_POLICY_VIOLATION (sql_migrations): %s", string(res.Combined()))
+		}
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", filepath.Join(policyDir, "sql_migrations.rego"), "-")
 	cmd.Stdin = bytes.NewReader(jsonBytes)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -320,15 +338,6 @@ func collectSQLMigrationFiles(sc ScannerContext, migrationsDir string) ([]SQLMig
 	return files, nil
 }
 
-func buildConftestStdinCmd(ctx context.Context, resolved *ResolvedTool, policyDir, regoFile string) *exec.Cmd {
-	if resolved.Mode == ModeContainer {
-		mountOpt := fmt.Sprintf("%s:/policies:ro%s", policyDir, resolved.SELinuxSuffix)
-		return exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-i", "-v", mountOpt, resolved.GateImage,
-			"conftest", "test", "--parser", "json", "-p", "/policies/"+regoFile, "-")
-	}
-	return exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", filepath.Join(policyDir, regoFile), "-")
-}
-
 // HasContractOrPolicyTargets reports whether any changed file triggers contract, event, SQL migration, or infra checks.
 func HasContractOrPolicyTargets(sc ScannerContext, cfg *config.RepoConfig) bool {
 	if cfg.Contracts.OpenAPI != "" && anyPathMatches(sc.Entries, sc.ServiceRelDir, cfg.Contracts.OpenAPI) {
@@ -410,15 +419,26 @@ func runOpenAPIBreakingCheck(ctx context.Context, req ContractDiffReq) error {
 		return err
 	}
 	curSpec := filepath.Join(req.ServiceDir, filepath.FromSlash(req.Config.Contracts.OpenAPI))
-	var cmd *exec.Cmd
 	if resolved.Mode == ModeContainer {
-		mountRepo := fmt.Sprintf("%s:/workspace:ro%s", req.Git.RepoRoot, resolved.SELinuxSuffix)
-		mountBase := fmt.Sprintf("%s:/base.yaml:ro%s", tmpBase.Name(), resolved.SELinuxSuffix)
-		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-v", mountRepo, "-v", mountBase, resolved.GateImage,
-			"oasdiff", "breaking", "/base.yaml", "/workspace/"+specRel, "--fail-on", "ERR")
-	} else {
-		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "breaking", tmpBase.Name(), curSpec, "--fail-on", "ERR")
+		cSpec := ContainerExecSpec{
+			Tool: "oasdiff", Runtime: resolved.ContainerRuntime, Image: resolved.GateImage,
+			Args: []string{"oasdiff", "breaking", "/base.yaml", "/workspace/" + specRel, "--fail-on", "ERR"},
+			Mounts: []ContainerMount{
+				{HostPath: req.Git.RepoRoot, ContainerPath: "/workspace", ReadOnly: true},
+				{HostPath: tmpBase.Name(), ContainerPath: "/base.yaml", ReadOnly: true},
+			},
+			SELinuxSuffix: resolved.SELinuxSuffix,
+		}
+		res, cerr := ExecContainer(ctx, cSpec)
+		if cerr != nil {
+			if IsContainerInfraFailure(res) {
+				return FormatContainerInfraError(cSpec, res, string(res.Combined()))
+			}
+			return fmt.Errorf("OPENAPI_BREAKING_CHANGE: %s", string(res.Combined()))
+		}
+		return nil
 	}
+	cmd := exec.CommandContext(ctx, resolved.BinaryPath, "breaking", tmpBase.Name(), curSpec, "--fail-on", "ERR")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -434,15 +454,25 @@ func runBufBreakingCheck(ctx context.Context, req ContractDiffReq) error {
 		return err
 	}
 	protoRel := joinServiceRel(req.Scanner.ServiceRelDir, req.Config.Contracts.ProtoDir)
-	var cmd *exec.Cmd
 	if resolved.Mode == ModeContainer {
-		mountRepo := fmt.Sprintf("%s:/workspace:ro%s", req.Git.RepoRoot, resolved.SELinuxSuffix)
-		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-w", "/workspace", "-v", mountRepo, resolved.GateImage,
-			"buf", "breaking", protoRel, "--against", ".git#ref="+req.BaseSHA+",subdir="+protoRel)
-	} else {
-		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "breaking", protoRel, "--against", ".git#ref="+req.BaseSHA+",subdir="+protoRel)
-		cmd.Dir = req.Git.RepoRoot
+		cSpec := ContainerExecSpec{
+			Tool: "buf", Runtime: resolved.ContainerRuntime, Image: resolved.GateImage,
+			WorkDir:       "/workspace",
+			Args:          []string{"buf", "breaking", protoRel, "--against", ".git#ref=" + req.BaseSHA + ",subdir=" + protoRel},
+			Mounts:        []ContainerMount{{HostPath: req.Git.RepoRoot, ContainerPath: "/workspace", ReadOnly: true}},
+			SELinuxSuffix: resolved.SELinuxSuffix,
+		}
+		res, cerr := ExecContainer(ctx, cSpec)
+		if cerr != nil {
+			if IsContainerInfraFailure(res) {
+				return FormatContainerInfraError(cSpec, res, string(res.Combined()))
+			}
+			return fmt.Errorf("PROTO_BREAKING_CHANGE: %s", string(res.Combined()))
+		}
+		return nil
 	}
+	cmd := exec.CommandContext(ctx, resolved.BinaryPath, "breaking", protoRel, "--against", ".git#ref="+req.BaseSHA+",subdir="+protoRel)
+	cmd.Dir = req.Git.RepoRoot
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

@@ -246,14 +246,13 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 		t.Fatalf("RunLizardComplexity: %+v %v", cres, err)
 	}
 
-	// Container mode argument building + error formatting.
-	contRes := &ResolvedTool{Name: "conftest", Mode: ModeContainer, ContainerRuntime: "docker", GateImage: "img:1"}
-	args := buildContainerRunArgs(toolExecSpec{
-		Resolved: contRes, WorkDir: "/workspace", Stdin: []byte("{}"),
-		Mounts:        []containerMount{{hostPath: repo, containerPath: "/workspace", readOnly: true}},
-		ContainerArgs: []string{"conftest", "test", "-"},
-	})
-	if strings.Join(args, " ") != "run --rm -i -w /workspace -v "+repo+":/workspace:ro img:1 conftest test -" {
+	// Container mode argument building via unified assembleContainerArgs + error formatting.
+	args := assembleContainerArgs(ContainerExecSpec{
+		Tool: "conftest", Image: "img:1", WorkDir: "/workspace", Stdin: []byte("{}"),
+		Mounts: []ContainerMount{{HostPath: repo, ContainerPath: "/workspace", ReadOnly: true}},
+		Args:   []string{"conftest", "test", "-"},
+	}, "rtam-conftest-abc123")
+	if strings.Join(args, " ") != "run --name rtam-conftest-abc123 -i -w /workspace -v "+repo+":/workspace:ro img:1 conftest test -" {
 		t.Fatalf("unexpected container args: %v", args)
 	}
 	if (&AntiCheatViolation{Code: "X", Details: []string{"a"}}).Error() != "X: a" {

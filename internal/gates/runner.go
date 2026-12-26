@@ -113,21 +113,7 @@ func RunScopedGitleaks(ctx context.Context, repoRoot, tmpDir, gateImage string, 
 	if err != nil {
 		return err
 	}
-	var cmd *exec.Cmd
-	if resolved.Mode == ModeContainer {
-		mountOpt := fmt.Sprintf("%s:/scan:ro%s", tmpDir, resolved.SELinuxSuffix)
-		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-v", mountOpt, resolved.GateImage,
-			"gitleaks", "dir", "/scan", "--no-banner")
-	} else {
-		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "dir", tmpDir, "--no-banner")
-	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return classifyGitleaksError(out.String())
-	}
-	return nil
+	return execGitleaksDir(ctx, resolved, tmpDir, false)
 }
 
 // RunWholeTreeGitleaks runs gitleaks dir across the entire target directory without mutating it.
@@ -136,14 +122,34 @@ func RunWholeTreeGitleaks(ctx context.Context, targetDir, gateImage string, ciMo
 	if err != nil {
 		return err
 	}
-	var cmd *exec.Cmd
+	return execGitleaksDir(ctx, resolved, targetDir, true)
+}
+
+func execGitleaksDir(ctx context.Context, resolved *ResolvedTool, hostDir string, redact bool) error {
 	if resolved.Mode == ModeContainer {
-		mountOpt := fmt.Sprintf("%s:/scan:ro%s", targetDir, resolved.SELinuxSuffix)
-		cmd = exec.CommandContext(ctx, resolved.ContainerRuntime, "run", "--rm", "-v", mountOpt, resolved.GateImage,
-			"gitleaks", "dir", "/scan", "--no-banner", "--redact")
-	} else {
-		cmd = exec.CommandContext(ctx, resolved.BinaryPath, "dir", targetDir, "--no-banner", "--redact")
+		args := []string{"gitleaks", "dir", "/scan", "--no-banner"}
+		if redact {
+			args = append(args, "--redact")
+		}
+		cSpec := ContainerExecSpec{
+			Tool: "gitleaks", Runtime: resolved.ContainerRuntime, Image: resolved.GateImage,
+			Args: args, Mounts: []ContainerMount{{HostPath: hostDir, ContainerPath: "/scan", ReadOnly: true}},
+			SELinuxSuffix: resolved.SELinuxSuffix,
+		}
+		res, err := ExecContainer(ctx, cSpec)
+		if err != nil {
+			if IsContainerInfraFailure(res) {
+				return FormatContainerInfraError(cSpec, res, string(res.Combined()))
+			}
+			return classifyGitleaksError(string(res.Combined()))
+		}
+		return nil
 	}
+	args := []string{"dir", hostDir, "--no-banner"}
+	if redact {
+		args = append(args, "--redact")
+	}
+	cmd := exec.CommandContext(ctx, resolved.BinaryPath, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
