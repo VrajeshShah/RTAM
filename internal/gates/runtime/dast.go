@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
@@ -168,29 +170,63 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 		CleanupRunResources(context.Background(), env, dctx.RunID, resolvedCompose)
 	}()
 
+	bootStart := time.Now()
 	if resolvedCompose, err = launchDASTTarget(ctx, env, dctx, netName, &resolvedComposePtr); err != nil {
+		gates.RecordTiming(ctx, "dast_boot", bootStart)
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	if err := pollInNetworkHealth(ctx, env, dctx, netName); err != nil {
+		gates.RecordTiming(ctx, "dast_boot", bootStart)
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
+	gates.RecordTiming(ctx, "dast_boot", bootStart)
+
+	authStart := time.Now()
 	authSeed, err := ExecuteAuthSeed(ctx, env, dctx.ServiceDir, dctx.RunID, netName, dctx.Config)
+	gates.RecordTiming(ctx, "dast_auth", authStart)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
 	outcome := &DASTOutcome{Status: "PASS", SecretValues: authSeed.ExtractSecretValues()}
-	if err := runZAPScan(ctx, env, dctx, netName, authSeed, outcome); err != nil {
+	if dctx.Tier < 2 {
+		zapStart := time.Now()
+		err := runZAPScan(ctx, env, dctx, netName, authSeed, outcome)
+		gates.RecordTiming(ctx, "dast_zap", zapStart)
 		return outcome, err
 	}
-	if dctx.Tier >= 2 {
-		if err := runSchemathesisScan(ctx, env, dctx, netName, authSeed); err != nil {
-			return outcome, err
-		}
-		if err := runNucleiScan(ctx, env, dctx, netName, authSeed); err != nil {
-			return outcome, err
-		}
+	if err := runZAPAndNucleiParallel(ctx, env, dctx, netName, authSeed, outcome); err != nil {
+		return outcome, err
 	}
-	return outcome, nil
+	schStart := time.Now()
+	err = runSchemathesisScan(ctx, env, dctx, netName, authSeed)
+	gates.RecordTiming(ctx, "dast_schemathesis", schStart)
+	return outcome, err
+}
+
+func runZAPAndNucleiParallel(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload, outcome *DASTOutcome) error {
+	var (
+		wg     sync.WaitGroup
+		zapErr error
+		nucErr error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		start := time.Now()
+		zapErr = runZAPScan(ctx, env, dctx, netName, authSeed, outcome)
+		gates.RecordTiming(ctx, "dast_zap", start)
+	}()
+	go func() {
+		defer wg.Done()
+		start := time.Now()
+		nucErr = runNucleiScan(ctx, env, dctx, netName, authSeed)
+		gates.RecordTiming(ctx, "dast_nuclei", start)
+	}()
+	wg.Wait()
+	if zapErr != nil || nucErr != nil {
+		return errors.Join(zapErr, nucErr)
+	}
+	return nil
 }
 
 func launchDASTTarget(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, resolvedPtr *atomic.Pointer[string]) (string, error) {

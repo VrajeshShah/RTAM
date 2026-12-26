@@ -42,6 +42,7 @@ type Response struct {
 	NITs             []state.FingerprintedFinding `json:"nits,omitempty"`
 	PendingInputFile string                       `json:"pending_input_file,omitempty"`
 	LockfileDigest   string                       `json:"lockfile_digest,omitempty"`
+	TimingsMS        map[string]int64             `json:"timings_ms,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -352,7 +353,14 @@ func (e *Engine) ApproveDeps(ctx context.Context, runID, digest string) (*Respon
 }
 
 // VerifyFast executes Stage 3 fast deterministic gates with canonical manifest invariance.
-func (e *Engine) VerifyFast(ctx context.Context, runID string) (*Response, error) {
+func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, err error) {
+	rec := gates.NewTimingRecorder()
+	ctx = gates.WithTimingRecorder(ctx, rec)
+	defer func() {
+		if resp != nil {
+			resp.TimingsMS = rec.Snapshot()
+		}
+	}()
 	store, st, unlock, err := e.openLockedRun(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -410,16 +418,23 @@ func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, ent
 }
 
 func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
+	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mStart.Entries, st.AllowPolicyChange); err != nil {
+		gates.RecordTiming(ctx, "anti_cheat", antiStart)
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", []string{err.Error()})
 	}
 	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mStart.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
+		gates.RecordTiming(ctx, "anti_cheat", antiStart)
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "SUPPRESSION_TOKEN_DETECTED", []string{err.Error()})
 	}
+	gates.RecordTiming(ctx, "anti_cheat", antiStart)
 	if _, err := e.checkInvariance(ctx, st, mStart.CanonicalHash); err != nil {
 		return nil, err
 	}
-	if err := e.runScopedSecretCheck(ctx, store, mStart.Entries); err != nil {
+	glStart := time.Now()
+	err := e.runScopedSecretCheck(ctx, store, mStart.Entries)
+	gates.RecordTiming(ctx, "gitleaks", glStart)
+	if err != nil {
 		var mErr *gates.MissingToolError
 		if errors.As(err, &mErr) || strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
 			return nil, err
@@ -469,7 +484,9 @@ func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, s
 	if e.Hooks.RunFastStackGates == nil {
 		return nil, nil
 	}
+	fgStart := time.Now()
 	executedTests, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
+	gates.RecordTiming(ctx, "fast_gates", fgStart)
 	if gerr != nil {
 		if _, invErr := e.checkInvariance(ctx, st, mStart.CanonicalHash); invErr != nil {
 			return nil, invErr
@@ -580,7 +597,14 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 }
 
 // VerifyFull executes Stage 3.8 full gates, ownership enforcement, post-QA re-verification, and bounded routing.
-func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *int) (*Response, error) {
+func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *int) (resp *Response, err error) {
+	rec := gates.NewTimingRecorder()
+	ctx = gates.WithTimingRecorder(ctx, rec)
+	defer func() {
+		if resp != nil {
+			resp.TimingsMS = rec.Snapshot()
+		}
+	}()
 	store, st, unlock, err := e.openLockedRun(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -649,13 +673,20 @@ func (e *Engine) verifyPostQAChanges(ctx context.Context, store *state.Store, st
 }
 
 func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
+	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mQA.Entries, st.AllowPolicyChange); err != nil {
+		gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)
 		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "anticheat", Kind: "POLICY_TAMPER_DETECTED", Offending: mQA.VerifiedFiles, Errs: []string{err.Error()}})
 	}
 	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mQA.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
+		gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)
 		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "anticheat", Kind: "SUPPRESSION_TOKEN_DETECTED", Offending: mQA.VerifiedFiles, Errs: []string{err.Error()}})
 	}
-	if err := e.runScopedSecretCheck(ctx, store, mQA.Entries); err != nil {
+	gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)
+	glStart := time.Now()
+	err := e.runScopedSecretCheck(ctx, store, mQA.Entries)
+	gates.RecordTiming(ctx, "qa_gitleaks", glStart)
+	if err != nil {
 		var mErr *gates.MissingToolError
 		if errors.As(err, &mErr) || strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
 			return nil, err
@@ -663,7 +694,9 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_secret_or_lint", Kind: "SECRET_DETECTED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(err.Error(), nil)})
 	}
 	if e.Hooks.RunFastStackGates != nil {
-		executedTests, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
+		qaStart := time.Now()
+		executedTests, gerr := e.Hooks.RunFastStackGates(gates.WithPostQATestOnly(ctx), e.Loaded.ServiceDir, store.ReportsDir(), &e.Loaded.Config)
+		gates.RecordTiming(ctx, "qa_fast_gates", qaStart)
 		if gerr != nil {
 			return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_compile_or_fixture", Kind: "POST_QA_FAST_GATE_FAILED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(gerr.Error(), nil)})
 		}
@@ -680,7 +713,9 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
 	gateResults := copyMap(st.GateResults)
 	if e.Hooks.RunFullStackGates != nil {
+		fgStart := time.Now()
 		fullRes, ferr := e.Hooks.RunFullStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
+		gates.RecordTiming(ctx, "full_gates", fgStart)
 		if ferr != nil {
 			if _, invErr := e.checkInvariance(ctx, st, mQA.CanonicalHash); invErr != nil {
 				return nil, nil, invErr

@@ -1343,6 +1343,13 @@ func printResponse(resp *engine.Response, asJSON bool) error {
 		return nil
 	}
 	fmt.Printf("[%s] %s (run_id=%s tier=%d attempt=%d/%d)\n", resp.Stage, resp.Status, resp.RunID, resp.Tier, resp.Attempt, resp.MaxAttempts)
+	if len(resp.TimingsMS) > 0 {
+		parts := make([]string, 0, len(resp.TimingsMS))
+		for _, k := range gates.SortedTimingKeys(resp.TimingsMS) {
+			parts = append(parts, fmt.Sprintf("%s=%dms", k, resp.TimingsMS[k]))
+		}
+		fmt.Printf("  timings: %s\n", strings.Join(parts, ", "))
+	}
 	for _, e := range resp.DistilledErrors {
 		fmt.Fprintf(os.Stderr, "  - %s\n", e)
 	}
