@@ -303,6 +303,10 @@ func execJSCPD(ctx context.Context, resolved *ResolvedTool, sc ScannerContext, c
 		if rerr != nil {
 			return nil, fmt.Errorf("jscpd failed: %w\n%s", rerr, strings.TrimSpace(string(out)))
 		}
+		if os.IsNotExist(readErr) {
+			// jscpd exits 0 without writing jscpd-report.json when no files meet --min-lines.
+			return []byte(`{"duplicates":[]}`), nil
+		}
 		return nil, fmt.Errorf("jscpd report missing at %s: %w", reportPath, readErr)
 	}
 	return raw, nil
