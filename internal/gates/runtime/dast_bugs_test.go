@@ -32,6 +32,13 @@ func TestDASTAttemptIDAndInfraDiagnostics(t *testing.T) {
 	if !strings.Contains(err137.Error(), "DAST_INFRA_ERROR (schemathesis)") || !strings.Contains(err137.Error(), "oom_killed=true") || !strings.Contains(err137.Error(), "exit=137") {
 		t.Fatalf("unexpected infra error: %v", err137)
 	}
+	errDefaultMem := formatScannerInfraError(scannerFailInfo{Scanner: "zap", ExitCode: 137, Elapsed: time.Second, Timeout: time.Minute})
+	if !strings.Contains(errDefaultMem.Error(), "memory=default") {
+		t.Fatalf("expected memory=default label, got: %v", errDefaultMem)
+	}
+	if scannerTimeout(nil) != 300*time.Second || scannerMemory(nil) != "" {
+		t.Fatal("unexpected nil config scanner defaults")
+	}
 
 	if !isDockerInfraFailure(errors.New("err"), "Error: network rtam-net-abc not found") {
 		t.Fatal("expected network not found to be classified as docker infra failure")
@@ -69,5 +76,10 @@ exit 0
 	}, "rtam-net-run1-abc", nil)
 	if err == nil || !strings.Contains(err.Error(), "DAST_INFRA_ERROR (schemathesis)") || !strings.Contains(err.Error(), "oom_killed=true") || !strings.Contains(err.Error(), "exit=137") {
 		t.Fatalf("expected OOM diagnostic error, got: %v", err)
+	}
+	if err := runNucleiScan(context.Background(), &ContainerEnv{Binary: fakeDocker}, DASTContext{
+		ServiceDir: svcDir, RunDir: t.TempDir(), RunID: "run1-nuc", Tier: 2, Config: cfg,
+	}, "rtam-net-run1-nuc", nil); err == nil || !strings.Contains(err.Error(), "DAST_INFRA_ERROR (nuclei)") {
+		t.Fatalf("expected nuclei infra diagnostic error, got: %v", err)
 	}
 }
