@@ -2,6 +2,15 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.3.1] - 2026-12-26
+
+### Fixed
+- **`jscpd` `ENOENT: open '/reports/jscpd-report.json'` under parallel execution** ([scanners.go](internal/gates/scanners.go), [typescript.go](internal/gates/stacks/typescript.go)):
+  - Vitest's default `clean: true` wiped `<run_dir>/reports/` (including `reports/jscpd/`) while the parallel `jscpd` container had it bind-mounted.
+  - Isolated `RunJSCPD` and `RunWholeTreeJSCPD` into dedicated ephemeral `rtam-jscpd-*` temp directories outside `reportsDir`.
+  - Isolated TS/JS coverage output into `<reportsDir>/coverage` (and added `--coverage.clean=false` for Vitest) with fallback discovery in `<reportsDir>/`.
+  - Added regression tests ([jscpd_isolation_test.go](internal/gates/jscpd_isolation_test.go), [typescript_isolation_test.go](internal/gates/stacks/typescript_isolation_test.go)).
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

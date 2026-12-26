@@ -174,10 +174,11 @@ func RunWholeTreeJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoC
 	if err != nil {
 		return 0, err
 	}
-	outDir := filepath.Join(sc.ReportsDir, "jscpd")
-	if err := os.MkdirAll(outDir, state.DirPerm); err != nil {
+	outDir, err := state.MkdirTemp("rtam-jscpd-tree-*")
+	if err != nil {
 		return 0, err
 	}
+	defer func() { _ = os.RemoveAll(outDir) }()
 	raw, err := execJSCPD(ctx, resolved, sc, cfg, outDir)
 	if err != nil {
 		return 0, err
@@ -251,10 +252,11 @@ func RunJSCPD(ctx context.Context, sc ScannerContext, cfg *config.RepoConfig, to
 	if err != nil {
 		return nil, err
 	}
-	outDir := filepath.Join(sc.ReportsDir, "jscpd")
-	if err := os.MkdirAll(outDir, state.DirPerm); err != nil {
+	outDir, err := state.MkdirTemp("rtam-jscpd-*")
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = os.RemoveAll(outDir) }()
 	raw, err := execJSCPD(ctx, resolved, sc, cfg, outDir)
 	if err != nil {
 		return nil, err

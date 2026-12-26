@@ -118,7 +118,13 @@ func (TypeScriptPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext
 func loadTSCoverage(sc StackContext, covReport string) (map[string]*gates.FileCoverage, bool) {
 	candidates := []string{covReport}
 	if strings.TrimSpace(sc.Config.Commands.CoverageReportPath) == "" {
-		candidates = append(candidates, filepath.Join(sc.ReportsDir, "lcov.info"))
+		covDir := filepath.Join(sc.ReportsDir, "coverage")
+		candidates = []string{
+			filepath.Join(covDir, "cobertura-coverage.xml"),
+			filepath.Join(covDir, "lcov.info"),
+			covReport,
+			filepath.Join(sc.ReportsDir, "lcov.info"),
+		}
 	}
 	for _, p := range candidates {
 		if p == "" {
@@ -152,13 +158,14 @@ func isLCOVReport(path string, data []byte) bool {
 
 func defaultTSUnitCmd(serviceDir, reportsDir, unitReport string) string {
 	pm := detectJSPackageManager(serviceDir)
+	covDir := filepath.Join(reportsDir, "coverage")
 	if firstExistingFile(serviceDir, "jest.config.js", "jest.config.ts", "jest.config.mjs", "jest.config.cjs", "jest.config.json") != "" {
-		return fmt.Sprintf(`%s jest --coverage --coverageReporters=cobertura --coverageDirectory="%s"`, pm.exec, reportsDir)
+		return fmt.Sprintf(`%s jest --coverage --coverageReporters=cobertura --coverageDirectory="%s"`, pm.exec, covDir)
 	}
 	if pm.name == "bun" && !packageJSONContains(serviceDir, `"vitest"`) {
-		return fmt.Sprintf(`bun test --reporter=junit --reporter-outfile="%s" --coverage --coverage-reporter=lcov --coverage-dir="%s"`, unitReport, reportsDir)
+		return fmt.Sprintf(`bun test --reporter=junit --reporter-outfile="%s" --coverage --coverage-reporter=lcov --coverage-dir="%s"`, unitReport, covDir)
 	}
-	return fmt.Sprintf(`%s vitest run --reporter=junit --outputFile="%s" --coverage --coverage.reporter=cobertura --coverage.reportsDirectory="%s"`, pm.exec, unitReport, reportsDir)
+	return fmt.Sprintf(`%s vitest run --reporter=junit --outputFile="%s" --coverage --coverage.reporter=cobertura --coverage.reportsDirectory="%s" --coverage.clean=false`, pm.exec, unitReport, covDir)
 }
 
 func (TypeScriptPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.MutationResult, error) {
