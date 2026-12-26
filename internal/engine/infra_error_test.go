@@ -84,3 +84,27 @@ func TestVerifyFullInfraErrorPreservesFastAndRetryBudget(t *testing.T) {
 		t.Fatal("expected infra errors NOT to escalate run")
 	}
 }
+
+func TestVerifyFastSecretCheckInfraErrorNotMislabeled(t *testing.T) {
+	ctx := context.Background()
+	_, eng := setupTestEngine(t, gates.GateHooks{
+		RunSecretScan: func(context.Context, string) error {
+			return errors.New("DAST_INFRA_ERROR (gitleaks): exit=125 oom_killed=false timed_out=false")
+		},
+	})
+	s0, err := eng.Start(ctx, StartOptions{Slug: "fast-infra", PreApproved: true, BaselineUnitTests: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidImpactMap(t, s0.RunDir, []map[string]any{})
+	if _, err := eng.CheckArchitect(ctx, s0.RunID); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := eng.VerifyFast(ctx, s0.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.OK || resp.Reason != "INFRA_ERROR" || resp.Attempt != 0 {
+		t.Fatalf("expected VerifyFast FAIL/INFRA_ERROR without burning retries, got %+v", resp)
+	}
+}

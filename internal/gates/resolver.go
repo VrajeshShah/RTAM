@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/rtam-dev/rtam/internal/state"
 )
@@ -84,7 +85,7 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 				Hint: fmt.Sprintf("gate_image %q must be pinned with @sha256: digest in --ci mode", gateImage),
 			}
 		}
-		if rt, err := DetectContainerRuntime(); err == nil {
+		if rt, err := DetectContainerRuntimeForImage(ctx, gateImage); err == nil {
 			return &ResolvedTool{
 				Name:             spec.Name,
 				Mode:             ModeContainer,
@@ -101,21 +102,40 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 	}
 }
 
-// DetectContainerRuntime returns "podman" (preferred), "docker" fallback, or RTAM_CONTAINER_RUNTIME override.
-func DetectContainerRuntime() (string, error) {
+// DetectContainerRuntimeForImage prefers the runtime (podman or docker) that already has gateImage cached locally.
+func DetectContainerRuntimeForImage(ctx context.Context, gateImage string) (string, error) {
 	if override := strings.TrimSpace(os.Getenv("RTAM_CONTAINER_RUNTIME")); override != "" {
 		if _, err := exec.LookPath(override); err != nil {
 			return "", fmt.Errorf("RTAM_CONTAINER_RUNTIME=%q not found: %w", override, err)
 		}
 		return override, nil
 	}
-	if _, err := exec.LookPath("podman"); err == nil {
-		return "podman", nil
+	var available []string
+	for _, rt := range []string{"podman", "docker"} {
+		if _, err := exec.LookPath(rt); err == nil {
+			available = append(available, rt)
+		}
 	}
-	if _, err := exec.LookPath("docker"); err == nil {
-		return "docker", nil
+	if len(available) == 0 {
+		return "", errors.New("neither podman nor docker found in PATH")
 	}
-	return "", errors.New("neither podman nor docker found in PATH")
+	if len(available) == 1 || strings.TrimSpace(gateImage) == "" {
+		return available[0], nil
+	}
+	for _, rt := range available {
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := exec.CommandContext(probeCtx, rt, "image", "inspect", gateImage).Run()
+		cancel()
+		if err == nil {
+			return rt, nil
+		}
+	}
+	return available[0], nil
+}
+
+// DetectContainerRuntime returns "podman" (preferred), "docker" fallback, or RTAM_CONTAINER_RUNTIME override.
+func DetectContainerRuntime() (string, error) {
+	return DetectContainerRuntimeForImage(context.Background(), "")
 }
 
 func verifyToolVersion(ctx context.Context, binPath string, versionArgs []string, expected string) bool {

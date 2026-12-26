@@ -565,6 +565,15 @@ func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, 
 		if errors.As(err, &mErr) || strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
 			return nil, err
 		}
+		if IsInfraError(err) {
+			return &Response{
+				OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-fast",
+				Status: "FAIL", Reason: "INFRA_ERROR", Tier: tier,
+				Attempt: st.FastGateAttempts, MaxAttempts: 3,
+				NextStep: "rtam run fast --run-id " + st.RunID,
+				TreeHash: mStart.CanonicalHash, DistilledErrors: DistillLogs(err.Error(), nil),
+			}, nil
+		}
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "SECRET_DETECTED", DistillLogs(err.Error(), nil))
 	}
 	return nil, nil
@@ -616,6 +625,15 @@ func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, s
 	if gerr != nil {
 		if _, invErr := e.checkInvariance(ctx, st, mStart.CanonicalHash); invErr != nil {
 			return nil, invErr
+		}
+		if IsInfraError(gerr) {
+			return &Response{
+				OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-fast",
+				Status: "FAIL", Reason: "INFRA_ERROR", Tier: tier,
+				Attempt: st.FastGateAttempts, MaxAttempts: 3,
+				NextStep: "rtam run fast --run-id " + st.RunID,
+				TreeHash: mStart.CanonicalHash, DistilledErrors: DistillLogs(gerr.Error(), nil),
+			}, nil
 		}
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "FAST_GATE_FAILED", DistillLogs(gerr.Error(), nil))
 	}
@@ -830,6 +848,15 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 		var mErr *gates.MissingToolError
 		if errors.As(err, &mErr) || strings.Contains(err.Error(), "CONTAINER_RUNTIME_UNAVAILABLE") {
 			return nil, err
+		}
+		if IsInfraError(err) {
+			return &Response{
+				OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-full",
+				Status: "FAIL", Reason: "INFRA_ERROR", Tier: tier,
+				Attempt: st.FullGateAttempts, MaxAttempts: 3,
+				NextStep: "rtam run full --run-id " + st.RunID,
+				TreeHash: mQA.CanonicalHash, DistilledErrors: DistillLogs(err.Error(), nil),
+			}, nil
 		}
 		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_secret_or_lint", Kind: "SECRET_DETECTED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(err.Error(), nil)})
 	}
