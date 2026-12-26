@@ -94,6 +94,21 @@ type RepoConfig struct {
 	RiskTriggers      RiskTriggersConfig `yaml:"risk_triggers,omitempty" json:"risk_triggers,omitempty"`
 	Mutation          MutationConfig     `yaml:"mutation,omitempty" json:"mutation,omitempty"`
 	DAST              DASTConfig         `yaml:"dast,omitempty" json:"dast,omitempty"`
+	UI                UIConfig           `yaml:"ui,omitempty" json:"ui,omitempty"`
+	Perf              PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
+}
+
+// UIConfig holds optional repository-level design governance pointers.
+type UIConfig struct {
+	DesignTokens  string `yaml:"design_tokens,omitempty" json:"design_tokens,omitempty"`
+	PrimitivesDir string `yaml:"primitives_dir,omitempty" json:"primitives_dir,omitempty"`
+}
+
+// PerfConfig holds optional deterministic performance budgets.
+type PerfConfig struct {
+	MaxBundleKB   int    `yaml:"max_bundle_kb,omitempty" json:"max_bundle_kb,omitempty"`
+	BundleDir     string `yaml:"bundle_dir,omitempty" json:"bundle_dir,omitempty"`
+	RunBenchmarks bool   `yaml:"run_benchmarks,omitempty" json:"run_benchmarks,omitempty"`
 }
 
 type ServiceConfig struct {

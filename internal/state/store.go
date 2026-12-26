@@ -94,6 +94,9 @@ type RunState struct {
 	GateResults                map[string]string      `json:"gate_results,omitempty"`
 	QualityMetrics             map[string]any         `json:"quality_metrics,omitempty"`
 	MutationResult             map[string]any         `json:"mutation_result,omitempty"`
+	Capabilities               map[string]bool        `json:"capabilities,omitempty"`
+	IntentConfirmed            bool                   `json:"intent_confirmed,omitempty"`
+	IntentConfirmedBy          string                 `json:"intent_confirmed_by,omitempty"`
 	CommitSHA                  string                 `json:"commit_sha,omitempty"`
 }
 

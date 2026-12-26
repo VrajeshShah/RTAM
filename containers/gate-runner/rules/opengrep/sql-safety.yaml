@@ -1,0 +1,48 @@
+# RTAM-authored SQL query review OpenGrep rules
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 RTAM Contributors
+rules:
+  - id: rtam-sql-update-without-where
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include:
+        - "*.sql"
+    message: "UPDATE statement without WHERE modifies every row in the table."
+    pattern-regex: "(?is)\\bUPDATE\\s+[A-Za-z0-9_.\"`]+\\s+SET\\b(?:(?!\\bWHERE\\b)[^;])*;"
+
+  - id: rtam-sql-delete-without-where
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include:
+        - "*.sql"
+    message: "DELETE FROM statement without WHERE deletes every row in the table."
+    pattern-regex: "(?is)\\bDELETE\\s+FROM\\s+[A-Za-z0-9_.\"`]+(?:(?!\\bWHERE\\b)[^;])*;"
+
+  - id: rtam-sql-select-star-multiline
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.sql"
+    message: "SELECT * returns unnecessary columns and can break callers or bloat I/O; list explicit columns."
+    pattern-regex: "(?is)\\bSELECT\\s+\\*\\s+FROM\\s+[A-Za-z0-9_.\"`]+"
+
+  - id: rtam-sql-leading-wildcard-like
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.sql"
+    message: "Leading wildcard LIKE '%...' prevents B-tree index usage and triggers full scans."
+    pattern-regex: "(?i)\\bLIKE\\s+'%[^']*"
+
+  - id: rtam-sql-order-by-random
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.sql"
+    message: "ORDER BY RAND()/RANDOM() sorts the entire table; avoid on large result sets."
+    pattern-regex: "(?i)\\bORDER\\s+BY\\s+(?:RAND|RANDOM)\\s*\\(\\s*\\)"

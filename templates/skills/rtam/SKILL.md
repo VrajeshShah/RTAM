@@ -13,16 +13,18 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 * **First-time repo setup:** If no `rtam.yaml` or personal config exists, run `rtam init` first (deterministic detection sets `service.type` and `exposed_surfaces` automatically). If `rtam init` prints `NEEDS_SERVICE_PROFILE`, inspect the repo, propose the right type (`http-api|grpc-api|cli|worker|library`), confirm with the user, and re-run `rtam init --type <choice> --force` (with `--team` for team mode). Never hand-write `rtam.yaml` or silently set `exposed_surfaces: ["none"]`.
 
 1. **Stage 0 — Baseline (`rtam run start`):**
-   Run `rtam run start --slug <kebab-slug> --keywords "<comma-keywords>" --json`.
-   Save `run_id` and `run_dir` (`~/.rtam/runs/<repo_id>/<run_id>`).
+   Run `rtam run start --slug <kebab-slug> --keywords "<comma-keywords>" --json`. (Use `--pre-approved` only for structured/autonomous tickets with pre-approved acceptance criteria.)
+   Save `run_id`, `run_dir` (`~/.rtam/runs/<repo_id>/<run_id>`), and `capabilities` (`has_ui`, `has_sql`, `has_perf_surface`).
 
 2. **Stage 1 — Architect (`steps/01-architect.md`):**
-   Spawn a **read-only** subagent with `steps/01-architect.md` to inspect the codebase and write `<run_dir>/impact-map.json`.
+   Spawn a **read-only** subagent with `steps/01-architect.md` to inspect the codebase and write `<run_dir>/impact-map.json` (including `intent_echo` in ASD-STE100 for Tier 1–2 runs).
    Run `rtam run architect --run-id <id> --json`.
 
-3. **Stage 1.5 — Clarification (ASD-STE100):**
-   If `status == "NEEDS_CLARIFICATION"`, ask **one question at a time** (`Question X/Y`), using active voice, $\le 20$ words per sentence, 2–3 short options, max 8 lines.
-   Write `<run_dir>/answers.json` and run `rtam run answers --run-id <id> --file <run_dir>/answers.json --json`.
+3. **Stage 1.5 — Clarification & Intent Echo Confirmation (ASD-STE100):**
+   * If `status == "NEEDS_CLARIFICATION"`, ask **one question at a time** (`Question X/Y`), using active voice, $\le 20$ words per sentence, 2–3 short options, max 8 lines.
+     Write `<run_dir>/answers.json` and run `rtam run answers --run-id <id> --file <run_dir>/answers.json --json`.
+   * If `status == "NEEDS_INTENT_CONFIRMATION"` (Tier 1–2 interactive runs), display `intent_echo` (`goal`, `in_scope`, `out_of_scope`, `user_flows`, `affected_surfaces`, `assumptions`) in short active-voice ASD-STE100 sentences and ask: *"Does this match what you want? Reply `yes` or tell me what to change."*
+     Only after explicit confirmation, run `rtam run confirm --run-id <id> --json`. If the user corrects intent, update `impact-map.json` and re-run `rtam run architect`.
 
 4. **Stage 2 — Implementation (`steps/02-developer.md`):**
    Delegate implementation + unit/property/concurrent tests to a subagent using `steps/02-developer.md` and `impact-map.json`.

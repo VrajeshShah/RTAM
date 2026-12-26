@@ -1,0 +1,72 @@
+# RTAM-authored UI consistency & static accessibility OpenGrep rules
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 RTAM Contributors
+rules:
+  - id: rtam-ui-img-missing-alt
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include:
+        - "*.html"
+        - "*.svelte"
+        - "*.vue"
+        - "*.tsx"
+        - "*.jsx"
+    message: "<img> element must include an alt attribute for accessibility."
+    pattern-regex: "<img\\b(?![^>]*\\balt\\s*=)[^>]*>"
+
+  - id: rtam-ui-inline-style-attr
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.html"
+        - "*.svelte"
+        - "*.vue"
+        - "*.tsx"
+        - "*.jsx"
+    message: "Avoid inline style attributes; use shared design tokens or CSS classes."
+    pattern-regex: "\\bstyle\\s*=\\s*(?:\"|\\{\\{)"
+
+  - id: rtam-ui-tailwind-arbitrary-value
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.html"
+        - "*.svelte"
+        - "*.vue"
+        - "*.tsx"
+        - "*.jsx"
+    message: "Avoid arbitrary Tailwind values (e.g. p-[13px], bg-[#...]); use design-system scale tokens."
+    pattern-regex: "\\b(?:p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|text|w|h|rounded|bg|border)-\\[(?:[0-9]+px|#[0-9A-Fa-f]{3,8})\\]"
+
+  - id: rtam-ui-hardcoded-hex-color
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.css"
+        - "*.scss"
+        - "*.svelte"
+        - "*.vue"
+        - "*.tsx"
+        - "*.jsx"
+      exclude:
+        - "*token*"
+        - "*theme*"
+        - "*variable*"
+    message: "Avoid hardcoded hex colors outside design-token/theme files; reference CSS variables or theme tokens."
+    pattern-regex: "(?:color|background(?:-color)?|border(?:-color)?|fill|stroke)\\s*:\\s*#[0-9A-Fa-f]{3,8}\\b"
+
+  - id: rtam-ui-clickable-div-no-role
+    languages: [generic]
+    severity: WARNING
+    paths:
+      include:
+        - "*.tsx"
+        - "*.jsx"
+        - "*.svelte"
+        - "*.vue"
+    message: "Clickable <div>/<span> lacks keyboard accessibility; prefer <button> or add explicit role and key handler."
+    pattern-regex: "<(?:div|span)\\b(?![^>]*\\brole\\s*=)[^>]*\\b(?:onClick|on:click|@click)\\s*="

@@ -98,6 +98,8 @@ func cmdRun(ctx context.Context, args []string) error {
 		"check-architect": cmdCheckArchitect,
 		"answers":         cmdSaveAnswers,
 		"save-answers":    cmdSaveAnswers,
+		"confirm":         cmdConfirmIntent,
+		"confirm-intent":  cmdConfirmIntent,
 		"approve-deps":    cmdApproveDeps,
 		"fast":            cmdVerifyFast,
 		"verify-fast":     cmdVerifyFast,
@@ -126,6 +128,7 @@ func printRunUsage() {
   start           Initialize a feature run (Stage 0)
   architect       Validate impact-map.json (Stage 1)
   answers         Save clarification answers (Stage 1.5)
+  confirm         Confirm ASD-STE100 intent echo before coding (Stage 1.5)
   approve-deps    Approve changed lockfiles (interactive TTY)
   fast            Run fast verification gates (Stage 3)
   full            Run full verification gates + DAST (Stage 3.8)
@@ -322,6 +325,7 @@ func cmdStart(ctx context.Context, args []string) error {
 	fsFlags.Var(&allowPaths, "allow-path", "extra allowed repo-relative glob")
 	allowPolicy := fsFlags.Bool("allow-policy-change", false, "allow policy file changes")
 	allowDirty := fsFlags.Bool("allow-dirty-baseline", false, "allow pre-existing dirty files inside allowed_paths")
+	preApproved := fsFlags.Bool("pre-approved", false, "mark intent echo pre-approved (for structured/autonomous tickets)")
 	baselineTests := fsFlags.Int("baseline-tests", 0, "baseline unit test count override")
 	root := fsFlags.String("root", "", "service directory containing rtam.yaml")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON output")
@@ -349,6 +353,7 @@ func cmdStart(ctx context.Context, args []string) error {
 		AllowPaths:         allowPaths,
 		AllowPolicyChange:  *allowPolicy,
 		AllowDirtyBaseline: *allowDirty,
+		PreApproved:        *preApproved,
 		BaselineUnitTests:  *baselineTests,
 	}
 	resp, err := eng.Start(ctx, opts)
@@ -372,6 +377,29 @@ func cmdCheckArchitect(ctx context.Context, args []string) error {
 		return err
 	}
 	return printResponse(resp, jsonOut)
+}
+
+func cmdConfirmIntent(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("confirm", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	note := fsFlags.String("note", "", "optional confirmation note")
+	root := fsFlags.String("root", "", "service root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" {
+		return errors.New("--run-id is required")
+	}
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
+	if err != nil {
+		return err
+	}
+	resp, err := eng.ConfirmIntent(ctx, *runID, *note)
+	if err != nil {
+		return err
+	}
+	return printResponse(resp, *jsonOut)
 }
 
 func cmdSaveAnswers(ctx context.Context, args []string) error {
@@ -1343,6 +1371,9 @@ func printResponse(resp *engine.Response, asJSON bool) error {
 		return nil
 	}
 	fmt.Printf("[%s] %s (run_id=%s tier=%d attempt=%d/%d)\n", resp.Stage, resp.Status, resp.RunID, resp.Tier, resp.Attempt, resp.MaxAttempts)
+	if len(resp.ActiveGates) > 0 || len(resp.SkippedGates) > 0 {
+		fmt.Printf("  gates: active=[%s] skipped=[%s]\n", strings.Join(resp.ActiveGates, ","), strings.Join(resp.SkippedGates, ","))
+	}
 	if len(resp.TimingsMS) > 0 {
 		parts := make([]string, 0, len(resp.TimingsMS))
 		for _, k := range gates.SortedTimingKeys(resp.TimingsMS) {

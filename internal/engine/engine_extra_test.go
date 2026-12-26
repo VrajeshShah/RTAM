@@ -146,7 +146,7 @@ func TestStateMachineTerminalBaselineAndCommitMismatch(t *testing.T) {
 	if _, err := eng.Start(ctx, StartOptions{Slug: "dirty-block"}); err == nil || !strings.Contains(err.Error(), "DIRTY_BASELINE") {
 		t.Fatalf("expected DIRTY_BASELINE error, got %v", err)
 	}
-	s0, err := eng.Start(ctx, StartOptions{Slug: "tier1-inval", HasRequestedTier: true, RequestedTier: 1, AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	s0, err := eng.Start(ctx, StartOptions{Slug: "tier1-inval", HasRequestedTier: true, RequestedTier: 1, PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatalf("Start failed: %+v %v", s0, err)
 	}
@@ -179,7 +179,7 @@ func TestStateMachineTerminalBaselineAndCommitMismatch(t *testing.T) {
 	}
 
 	// Schema retry escalation after 3 invalid impact-maps + DistillLogs > 150 lines + Uninstall.
-	sBad, err := eng.Start(ctx, StartOptions{Slug: "bad-schema", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sBad, err := eng.Start(ctx, StartOptions{Slug: "bad-schema", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestStateMachineTerminalBaselineAndCommitMismatch(t *testing.T) {
 	}
 
 	// Test 3-round CheckAudit escalation -> recordAuditRoundExhausted.
-	sEsc, err := eng.Start(ctx, StartOptions{Slug: "audit-esc", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sEsc, err := eng.Start(ctx, StartOptions{Slug: "audit-esc", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func assertSetupOwnershipAndStage5Helpers(ctx context.Context, t *testing.T) {
 	_ = repo
 
 	// Stage 5 VerifyFull failure triggers recordStage5FullFailure.
-	s5, err := eng.Start(ctx, StartOptions{Slug: "s5-full-fail", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	s5, err := eng.Start(ctx, StartOptions{Slug: "s5-full-fail", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 			return 2, nil
 		},
 	})
-	sl, err := eng.Start(ctx, StartOptions{Slug: "lock-and-fast", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sl, err := eng.Start(ctx, StartOptions{Slug: "lock-and-fast", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	// Post-QA fast re-verification + SaveAnswers error paths + VerifyCommit ancestry error.
 	runGitCmd(t, repo, "checkout", "--", "go.mod")
 	failFast = false
-	sq, err := eng.Start(ctx, StartOptions{Slug: "post-qa", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sq, err := eng.Start(ctx, StartOptions{Slug: "post-qa", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 			return map[string]string{"integration": "PASS", "mutation": "NO_ELIGIBLE_MUTANTS", "dast": "NOT_APPLICABLE"}, nil
 		},
 	})
-	sr, err := badEng.Start(ctx, StartOptions{Slug: "non-anc", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sr, err := badEng.Start(ctx, StartOptions{Slug: "non-anc", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +523,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 			return map[string]string{"integration": "PASS", "mutation": "NO_ELIGIBLE_MUTANTS", "dast": "NOT_APPLICABLE"}, nil
 		},
 	})
-	so, err := fullEng.Start(ctx, StartOptions{Slug: "own-abort", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	so, err := fullEng.Start(ctx, StartOptions{Slug: "own-abort", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 		t.Fatalf("expected 2nd OWNERSHIP_VIOLATION escalated, got %+v %v", rO2, err)
 	}
 	// CheckAudit with NITs + verify RenderPREvidenceMarkdown renders them cleanly.
-	sn, err := fullEng.Start(ctx, StartOptions{Slug: "nits-ok", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sn, err := fullEng.Start(ctx, StartOptions{Slug: "nits-ok", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +570,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if _, err := fullEng.CheckAudit(ctx, "missing-run"); err == nil {
 		t.Fatal("expected CheckAudit missing run error")
 	}
-	sd, err := fullEng.Start(ctx, StartOptions{Slug: "verdict-err", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sd, err := fullEng.Start(ctx, StartOptions{Slug: "verdict-err", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 		},
 	})
 	_ = rRepo
-	sb, err := rEng.Start(ctx, StartOptions{Slug: "verdict-bad", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sb, err := rEng.Start(ctx, StartOptions{Slug: "verdict-bad", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +662,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if ca, err := rEng.CheckAudit(ctx, sb.RunID); err != nil || ca.OK {
 		t.Fatalf("expected inconsistent APPROVED-with-BLOCKER failure, got %+v %v", ca, err)
 	}
-	sFull, err := rEng.Start(ctx, StartOptions{Slug: "full-3x", AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	sFull, err := rEng.Start(ctx, StartOptions{Slug: "full-3x", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

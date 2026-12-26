@@ -155,6 +155,23 @@
         "auth_seed_in_network": { "type": "boolean" },
         "zap_rules": { "type": "string" }
       }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "design_tokens": { "type": "string" },
+        "primitives_dir": { "type": "string" }
+      }
+    },
+    "perf": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_bundle_kb": { "type": "integer", "minimum": 0 },
+        "bundle_dir": { "type": "string" },
+        "run_benchmarks": { "type": "boolean" }
+      }
     }
   }
 }

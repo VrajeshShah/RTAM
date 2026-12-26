@@ -63,6 +63,19 @@
       }
     },
     "requires_adr_signoff": { "type": "boolean" },
+    "intent_echo": {
+      "type": "object",
+      "required": ["goal", "in_scope", "out_of_scope"],
+      "additionalProperties": false,
+      "properties": {
+        "goal": { "type": "string", "minLength": 1 },
+        "in_scope": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "out_of_scope": { "type": "array", "items": { "type": "string" } },
+        "user_flows": { "type": "array", "items": { "type": "string" } },
+        "affected_surfaces": { "type": "array", "items": { "type": "string" } },
+        "assumptions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "resolved_answers": {
       "type": "array",
       "items": {

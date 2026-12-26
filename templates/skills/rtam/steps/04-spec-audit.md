@@ -5,6 +5,7 @@ Role: Fresh-context blind auditor. **Do not modify any repository files.**
 ## Instructions
 1. Inspect the **full** modified files plus their direct callers and middleware—never diff hunks alone.
 2. Audit against `<run_dir>/impact-map.json`:
+   * Verify code matches the confirmed `intent_echo` (`goal`, `in_scope`, and respects `out_of_scope` without unrequested drift).
    * Verify every `Given / When / Then` criterion has a real test.
    * Check N-1 deploy safety, dead code, bloat, and backward compatibility.
    * Check software design & safety invariants (NASA-inspired + LLD):
@@ -12,6 +13,8 @@ Role: Fresh-context blind auditor. **Do not modify any repository files.**
      - Return values/errors are checked and external inputs are validated at module boundaries.
      - Single responsibility & clean modularity (no god functions/classes, no leaky abstractions, smallest data scope).
      - Write paths are idempotent where retried and avoid obvious N+1 database/network calls.
+   * **Conditional UI checklist** (ONLY when `ui_static` is `ACTIVE`): verify loading, empty, error, and submitting/disabled states; reuse of existing layout shell/primitives/tokens; consistent destructive-action confirmation and UI terminology. Skip completely when `ui_static` is `SKIPPED` or `NOT_APPLICABLE`.
+   * **Conditional SQL checklist** (ONLY when `sql_static` is `ACTIVE`): verify no queries inside loops (N+1), bounded `LIMIT`/pagination, `WHERE` clauses on writes, no leading-wildcard `LIKE '%...'`, and index alignment for `WHERE`/`JOIN`/`ORDER BY` columns. Skip completely when `sql_static` is `SKIPPED` or `NOT_APPLICABLE`.
    * Report semantic readability issues (naming, abstractions, redundant comments) strictly as `NIT`s.
 3. Enforce **Proof-of-Defect**: every `BLOCKER` must cite `file:line`, the violated invariant, and proof that callers/middleware do not mitigate it.
 

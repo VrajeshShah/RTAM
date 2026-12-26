@@ -109,7 +109,7 @@ func TestEndToEndReadOnlyWorkflowAndPostCommitDrift(t *testing.T) {
 		},
 	}
 	repo, eng := setupTestEngine(t, hooks)
-	startResp, err := eng.Start(ctx, StartOptions{Slug: "add-feature", BaselineUnitTests: 5})
+	startResp, err := eng.Start(ctx, StartOptions{Slug: "add-feature", PreApproved: true, BaselineUnitTests: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func assertPartialCommitInvalidated(ctx context.Context, t *testing.T, eng *Engi
 
 func assertMultiWIPCommitsAccepted(ctx context.Context, t *testing.T, eng *Engine, repo string) {
 	t.Helper()
-	start2, err := eng.Start(ctx, StartOptions{Slug: "wip-net", BaselineUnitTests: 5})
+	start2, err := eng.Start(ctx, StartOptions{Slug: "wip-net", PreApproved: true, BaselineUnitTests: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestQAOwnershipPostQAFastGateAndStage5Triggers(t *testing.T) {
 
 func verifyLockfileAndQAOwnership(ctx context.Context, t *testing.T, eng *Engine, repo string) {
 	t.Helper()
-	start, err := eng.Start(ctx, StartOptions{Slug: "stage5-test", BaselineUnitTests: 5})
+	start, err := eng.Start(ctx, StartOptions{Slug: "stage5-test", PreApproved: true, BaselineUnitTests: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func startStage5Round1(ctx context.Context, t *testing.T, eng *Engine, repo stri
 	t.Helper()
 	runGitCmd(t, repo, "checkout", "--", "go.mod")
 	writeTestFile(t, filepath.Join(repo, "app.go"), "package app\nfunc Add(a, b int) int { return a + b + 3 }\n")
-	startB, err := eng.Start(ctx, StartOptions{Slug: "trigger-ab", BaselineUnitTests: 5, AllowDirtyBaseline: true})
+	startB, err := eng.Start(ctx, StartOptions{Slug: "trigger-ab", PreApproved: true, BaselineUnitTests: 5, AllowDirtyBaseline: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestMidGateSourceMutationAndProtectedInputDrift(t *testing.T) {
 	repo, eng := setupTestEngine(t, hooks)
 	repoRef = repo
 
-	start, err := eng.Start(ctx, StartOptions{Slug: "mid-gate-drift", BaselineUnitTests: 5})
+	start, err := eng.Start(ctx, StartOptions{Slug: "mid-gate-drift", PreApproved: true, BaselineUnitTests: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestFullGateBudgetPolicyTamperAndPostQAFloor(t *testing.T) {
 		},
 	}
 	repo, eng := setupTestEngine(t, hooks)
-	s0, err := eng.Start(ctx, StartOptions{Slug: "anticheat-test", BaselineUnitTests: 5})
+	s0, err := eng.Start(ctx, StartOptions{Slug: "anticheat-test", PreApproved: true, BaselineUnitTests: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,9 @@ type Response struct {
 	PendingInputFile string                       `json:"pending_input_file,omitempty"`
 	LockfileDigest   string                       `json:"lockfile_digest,omitempty"`
 	TimingsMS        map[string]int64             `json:"timings_ms,omitempty"`
+	Capabilities     map[string]bool              `json:"capabilities,omitempty"`
+	ActiveGates      []string                     `json:"active_gates,omitempty"`
+	SkippedGates     []string                     `json:"skipped_gates,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -54,6 +58,7 @@ type StartOptions struct {
 	AllowPaths         []string
 	AllowPolicyChange  bool
 	AllowDirtyBaseline bool
+	PreApproved        bool
 	BaselineUnitTests  int
 }
 
@@ -154,6 +159,11 @@ func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest st
 	if err != nil {
 		return nil, err
 	}
+	caps := gates.DetectRepoCapabilities(e.Git.RepoRoot, e.Loaded.ServiceRelDir, &e.Loaded.Config)
+	intentConfirmedBy := ""
+	if opts.PreApproved {
+		intentConfirmedBy = "pre_approved"
+	}
 	initState := map[string]any{
 		"schema_version": 1, "run_id": runID, "repo_id": store.RepoID, "base_sha": baseSHA,
 		"service_rel_dir": e.Loaded.ServiceRelDir, "slug": sanitizeSlug(opts.Slug),
@@ -166,6 +176,7 @@ func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest st
 		"protected_paths": e.Loaded.Config.ProtectedPaths, "policy_manifest_digest": policyDigest,
 		"protected_inputs_manifest": protDigest, "dirty_baseline_manifest": dirtyManifest,
 		"gate_results": map[string]string{}, "quality_metrics": map[string]any{},
+		"capabilities": caps.AsMap(), "intent_confirmed": opts.PreApproved, "intent_confirmed_by": intentConfirmedBy,
 	}
 	st, err := store.AppendEvent("RUN_STARTED", initState)
 	if err != nil {
@@ -174,6 +185,7 @@ func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest st
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "start",
 		Status: "READY", Tier: st.Tier, Attempt: 1, MaxAttempts: 1, NextStep: "steps/01-architect.md",
+		Capabilities: caps.AsMap(),
 	}, nil
 }
 
@@ -232,24 +244,37 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 		TargetFiles         []string `json:"target_files"`
 		BlockingAmbiguities []any    `json:"blocking_ambiguities"`
 		RequiresADRSignoff  bool     `json:"requires_adr_signoff"`
+		IntentEcho          *struct {
+			Goal string `json:"goal"`
+		} `json:"intent_echo"`
 	}
 	if err := json.Unmarshal(raw, &im); err != nil {
 		return nil, err
 	}
-	if aiTier := classifier.ClassifyTargetPaths(st.ServiceRelDir, im.TargetFiles, im.ProposedTier, &e.Loaded.Config); aiTier > st.AITier {
-		st.AITier = aiTier
+	targetTier := classifier.ClassifyTargetPaths(st.ServiceRelDir, im.TargetFiles, im.ProposedTier, &e.Loaded.Config)
+	if targetTier > st.AITier {
+		st.AITier = targetTier
 	}
 	newTier := classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier)
-	archState, respStatus, nextStep, pendingFile := "GREEN", "READY", "steps/02-developer.md", ""
-	runStatus := "RUNNING"
-	if len(im.BlockingAmbiguities) > 0 || (newTier == 2 && im.RequiresADRSignoff) {
-		archState, respStatus, nextStep = "NEEDS_CLARIFICATION", "NEEDS_CLARIFICATION", "stage-1.5-clarify"
-		pendingFile = filepath.Join(store.RunDir, "impact-map.json")
-		runStatus = "NEEDS_CLARIFICATION"
+	caps := gates.DetectRepoCapabilities(e.Git.RepoRoot, st.ServiceRelDir, &e.Loaded.Config)
+	archState, respStatus, nextStep, pendingFile, runStatus, echoMissing := resolveArchitectTransition(architectTransitionReq{
+		RunDir:         store.RunDir,
+		State:          st,
+		NewTier:        newTier,
+		TargetTier:     targetTier,
+		TargetCount:    len(im.TargetFiles),
+		HasAmbiguities: len(im.BlockingAmbiguities) > 0,
+		NeedsADR:       im.RequiresADRSignoff,
+		HasEcho:        im.IntentEcho != nil && strings.TrimSpace(im.IntentEcho.Goal) != "",
+		CIMode:         e.CIMode,
+	})
+	if echoMissing {
+		return e.recordSchemaRetry(store, st, "check-architect", "steps/01-architect.md",
+			errors.New("INTENT_ECHO_REQUIRED: populate intent_echo (goal, in_scope, out_of_scope) in ASD-STE100 before Tier 1/2 implementation"))
 	}
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"architect": archState, "ai_tier": st.AITier, "tier": newTier,
-		"schema_retries": 0, "status": runStatus,
+		"schema_retries": 0, "status": runStatus, "capabilities": caps.AsMap(),
 	})
 	if err != nil {
 		return nil, err
@@ -257,7 +282,85 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-architect",
 		Status: respStatus, Tier: st.Tier, Attempt: 1, MaxAttempts: 3,
-		NextStep: nextStep, PendingInputFile: pendingFile,
+		NextStep: nextStep, PendingInputFile: pendingFile, Capabilities: caps.AsMap(),
+	}, nil
+}
+
+type architectTransitionReq struct {
+	RunDir         string
+	State          *state.RunState
+	NewTier        int
+	TargetTier     int
+	TargetCount    int
+	HasAmbiguities bool
+	NeedsADR       bool
+	HasEcho        bool
+	CIMode         bool
+}
+
+func resolveArchitectTransition(req architectTransitionReq) (archState, respStatus, nextStep, pendingFile, runStatus string, echoMissing bool) {
+	if req.HasAmbiguities || (req.NewTier == 2 && req.NeedsADR) {
+		return "NEEDS_CLARIFICATION", "NEEDS_CLARIFICATION", "stage-1.5-clarify", filepath.Join(req.RunDir, "impact-map.json"), "NEEDS_CLARIFICATION", false
+	}
+	needsEcho := req.NewTier >= 1 && !req.State.IntentConfirmed && !req.CIMode
+	if needsEcho && req.State.RequestedTier == 0 && req.State.DetectedTier <= 1 && req.TargetTier == 0 && req.TargetCount > 0 {
+		needsEcho = false
+	}
+	if needsEcho {
+		if !req.HasEcho {
+			return "", "", "", "", "", true
+		}
+		return "NEEDS_INTENT_CONFIRMATION", "NEEDS_INTENT_CONFIRMATION", "rtam run confirm --run-id " + req.State.RunID, filepath.Join(req.RunDir, "impact-map.json"), "NEEDS_INTENT_CONFIRMATION", false
+	}
+	return "GREEN", "READY", "steps/02-developer.md", "", "RUNNING", false
+}
+
+// ConfirmIntent records user confirmation of the Stage 1 ASD-STE100 intent_echo before Stage 2 coding proceeds.
+func (e *Engine) ConfirmIntent(ctx context.Context, runID, note string) (*Response, error) {
+	store, st, unlock, err := e.openLockedRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	if st.Architect == "NEEDS_CLARIFICATION" {
+		return nil, errors.New("CLARIFICATION_PENDING: resolve blocking ambiguities with `rtam run answers` first")
+	}
+	if st.Architect != "NEEDS_INTENT_CONFIRMATION" && st.Architect != "GREEN" {
+		return nil, errors.New("ARCHITECT_PENDING: run `rtam run architect` before confirming intent")
+	}
+	imRaw, err := store.ReadRunFile("impact-map.json")
+	if err != nil {
+		return nil, fmt.Errorf("read impact-map.json: %w", err)
+	}
+	sum := sha256.Sum256(imRaw)
+	record := map[string]any{
+		"run_id":          st.RunID,
+		"confirmed_at":    time.Now().UTC().Format(time.RFC3339),
+		"impact_map_hash": hex.EncodeToString(sum[:]),
+		"confirmed_by":    "user",
+		"note":            strings.TrimSpace(note),
+	}
+	recBytes, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := store.WriteRunFile("intent-confirmation.json", recBytes); err != nil {
+		return nil, err
+	}
+	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"architect":           "GREEN",
+		"status":              "RUNNING",
+		"intent_confirmed":    true,
+		"intent_confirmed_by": "user",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: true, RunID: updated.RunID, RunDir: store.RunDir, Stage: "confirm-intent",
+		Status: "READY", Tier: updated.Tier, Attempt: 1, MaxAttempts: 1,
+		NextStep: "steps/02-developer.md", Capabilities: updated.Capabilities,
 	}, nil
 }
 
@@ -304,25 +407,48 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 		return nil, err
 	}
 
+	stCur, _, err := store.LoadOrRecover()
+	if err != nil {
+		return nil, err
+	}
+	nextArch, nextStatus, nextRespStatus, nextStep, pendingFile := resolvePostAnswersArchitectState(store.RunDir, stCur, im, e.CIMode)
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
-		"architect": "GREEN",
-		"status":    "RUNNING",
+		"architect": nextArch,
+		"status":    nextStatus,
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	return &Response{
-		OK:          true,
-		RunID:       st.RunID,
-		RunDir:      store.RunDir,
-		Stage:       "save-answers",
-		Status:      "READY",
-		Tier:        st.Tier,
-		Attempt:     1,
-		MaxAttempts: 1,
-		NextStep:    "steps/02-developer.md",
+		OK:               true,
+		RunID:            st.RunID,
+		RunDir:           store.RunDir,
+		Stage:            "save-answers",
+		Status:           nextRespStatus,
+		Tier:             st.Tier,
+		Attempt:          1,
+		MaxAttempts:      1,
+		NextStep:         nextStep,
+		PendingInputFile: pendingFile,
+		Capabilities:     st.Capabilities,
 	}, nil
+}
+
+func resolvePostAnswersArchitectState(runDir string, st *state.RunState, im map[string]any, ciMode bool) (arch, runStatus, respStatus, nextStep, pendingFile string) {
+	if st.Tier >= 1 && !st.IntentConfirmed && !ciMode && hasIntentEchoGoal(im) {
+		return "NEEDS_INTENT_CONFIRMATION", "NEEDS_INTENT_CONFIRMATION", "NEEDS_INTENT_CONFIRMATION", "rtam run confirm --run-id " + st.RunID, filepath.Join(runDir, "impact-map.json")
+	}
+	return "GREEN", "RUNNING", "READY", "steps/02-developer.md", ""
+}
+
+func hasIntentEchoGoal(im map[string]any) bool {
+	echo, ok := im["intent_echo"].(map[string]any)
+	if !ok {
+		return false
+	}
+	goal, _ := echo["goal"].(string)
+	return strings.TrimSpace(goal) != ""
 }
 
 // ApproveDeps records the developer's interactive confirmation of the changed lockfile SHA-256 digest.
@@ -514,10 +640,23 @@ func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, 
 	if err := SavePreQARecords(store, mEnd); err != nil {
 		return nil, err
 	}
+	caps := gates.DetectRepoCapabilities(e.Git.RepoRoot, st.ServiceRelDir, &e.Loaded.Config)
+	decisions := gates.EvaluateConditionalGates(caps, st.ServiceRelDir, mEnd.Entries, &e.Loaded.Config)
+	active, skipped := gates.SplitActiveAndSkipped(decisions)
+	for k, d := range decisions {
+		if _, exists := gateResults[k]; !exists {
+			if d.Status == "ACTIVE" {
+				gateResults[k] = "PASS"
+			} else {
+				gateResults[k] = d.Status
+			}
+		}
+	}
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_fast": "GREEN", "verify_full": "STALE", "audit": "STALE", "green_manifest": "",
 		"detected_tier": st.DetectedTier, "tier": newTier, "pre_qa_manifest": mEnd.CanonicalHash,
 		"qa_edits_allowed": qaAllowed, "gate_results": gateResults, "status": "RUNNING",
+		"capabilities": caps.AsMap(),
 	})
 	if err != nil {
 		return nil, err
@@ -526,6 +665,7 @@ func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, 
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-fast",
 		Status: "PASS", Tier: st.Tier, Attempt: st.FastGateAttempts + 1, MaxAttempts: 3,
 		NeedsQARerun: st.NeedsQARerun, NextStep: nextStep, TreeHash: mEnd.CanonicalHash,
+		Capabilities: caps.AsMap(), ActiveGates: active, SkippedGates: skipped,
 	}, nil
 }
 
@@ -744,10 +884,23 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 
 func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
 	gateResults["verify_full"] = "PASS"
+	caps := gates.DetectRepoCapabilities(e.Git.RepoRoot, e.Loaded.ServiceRelDir, &e.Loaded.Config)
+	decisions := gates.EvaluateConditionalGates(caps, e.Loaded.ServiceRelDir, mEnd.Entries, &e.Loaded.Config)
+	active, skipped := gates.SplitActiveAndSkipped(decisions)
+	for k, d := range decisions {
+		if _, exists := gateResults[k]; !exists {
+			if d.Status == "ACTIVE" {
+				gateResults[k] = "PASS"
+			} else {
+				gateResults[k] = d.Status
+			}
+		}
+	}
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_full": "GREEN", "qa_edits_allowed": false, "stage5_full_repairs": 0,
 		"green_manifest": mEnd.CanonicalHash, "candidate_manifest": mEnd.CanonicalHash,
 		"verified_files": mEnd.VerifiedFiles, "tier": tier, "gate_results": gateResults, "status": "RUNNING",
+		"capabilities": caps.AsMap(),
 	})
 	if err != nil {
 		return nil, err
@@ -764,6 +917,7 @@ func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.Manifest
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-full", Status: "PASS",
 		Tier: st.Tier, Attempt: attempt, MaxAttempts: maxAttempts, NextStep: nextStep,
 		TreeHash: mEnd.CanonicalHash, VerifiedFiles: mEnd.VerifiedFiles,
+		Capabilities: caps.AsMap(), ActiveGates: active, SkippedGates: skipped,
 	}, nil
 }
 
@@ -1256,9 +1410,11 @@ func assertArchitectReady(st *state.RunState) error {
 	case "GREEN":
 		return nil
 	case "NEEDS_CLARIFICATION":
-		return errors.New("CLARIFICATION_PENDING: run `rtam save-answers` before proceeding")
+		return errors.New("CLARIFICATION_PENDING: run `rtam run answers` before proceeding")
+	case "NEEDS_INTENT_CONFIRMATION":
+		return errors.New("INTENT_CONFIRMATION_PENDING: show intent_echo to the user and run `rtam run confirm` before proceeding")
 	default:
-		return errors.New("ARCHITECT_PENDING: run `rtam check-architect` before proceeding")
+		return errors.New("ARCHITECT_PENDING: run `rtam run architect` before proceeding")
 	}
 }
 

@@ -339,6 +339,12 @@ type parallelLaneRunner struct {
 	res  map[string]string
 }
 
+func (p *parallelLaneRunner) set(name, status string) {
+	p.mu.Lock()
+	p.res[name] = status
+	p.mu.Unlock()
+}
+
 func (p *parallelLaneRunner) add(name string, ctx context.Context, fn func() (string, error)) {
 	p.wg.Add(1)
 	go func() {
@@ -396,13 +402,33 @@ func runFullWave1Parallel(ctx context.Context, r *runtimeGateRun, entries []stat
 		st, err := r.Plugin.ArchFitness(ctx, r.StackCtx)
 		return st.Status, err
 	})
+	caps := gates.DetectRepoCapabilities(r.Opts.Git.RepoRoot, r.Opts.Loaded.ServiceRelDir, r.Config)
+	condDecisions := gates.EvaluateConditionalGates(caps, r.Opts.Loaded.ServiceRelDir, entries, r.Config)
+	for k, d := range condDecisions {
+		if k == "perf_deterministic" {
+			continue
+		}
+		if d.Status == "ACTIVE" {
+			p.set(k, "PASS")
+		} else {
+			p.set(k, d.Status)
+		}
+	}
+	if d := condDecisions["perf_deterministic"]; d.Status == "ACTIVE" {
+		p.add("perf_deterministic", ctx, func() (string, error) {
+			bRes, berr := gates.CheckBundleSizeBudget(r.ServiceDir, r.Config)
+			return bRes.Status, berr
+		})
+	} else {
+		p.set("perf_deterministic", d.Status)
+	}
 	if r.Tier > 0 {
 		p.add("integration", ctx, func() (string, error) {
 			_, err := r.Plugin.IntegrationTest(ctx, r.StackCtx)
 			return "PASS", err
 		})
 	} else {
-		p.res["integration"] = "SKIPPED"
+		p.set("integration", "SKIPPED")
 	}
 	p.add("dast", ctx, func() (string, error) {
 		dastRes, err := gateRuntime.RunTieredDAST(ctx, gateRuntime.DASTContext{
