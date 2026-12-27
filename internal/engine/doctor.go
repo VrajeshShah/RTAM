@@ -118,12 +118,34 @@ func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
 	// 5. Host language SDK compatibility check.
 	rep.Checks = append(rep.Checks, checkStackSDK(ctx, stack)...)
 
-	// 6. Install manifest, user-level skill drift, and cached image version parity.
+	// 6. Install manifest, user-level skill drift, wiki health, and cached image version parity.
 	rep.Checks = append(rep.Checks, checkInstallStateAndSkills()...)
+	if cwd, werr := os.Getwd(); werr == nil {
+		if wc := checkWikiHealth(ctx, cwd); wc != nil {
+			rep.Checks = append(rep.Checks, *wc)
+		}
+	}
 	if cerr == nil {
 		rep.Checks = append(rep.Checks, checkCachedImageParity(ctx, env)...)
 	}
 	return rep
+}
+
+func checkWikiHealth(ctx context.Context, repoRoot string) *DoctorCheck {
+	id, dir, err := WikiDir(ctx, repoRoot)
+	if err != nil || !isDir(dir) {
+		return nil
+	}
+	if issues := LintWiki(ctx, repoRoot); len(issues) > 0 {
+		return &DoctorCheck{
+			Name: "wiki", Status: "WARN", TrustBoundary: "HOST",
+			Detail: fmt.Sprintf("wiki %s has %d issue(s): %s", id, len(issues), strings.Join(issues, "; ")),
+		}
+	}
+	return &DoctorCheck{
+		Name: "wiki", Status: "OK", TrustBoundary: "HOST",
+		Detail: fmt.Sprintf("wiki %s healthy (within caps, citations valid)", id),
+	}
 }
 
 func checkGateImagePins(gateImgs config.GateImagesConfig) []DoctorCheck {

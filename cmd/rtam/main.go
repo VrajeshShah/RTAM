@@ -59,6 +59,7 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		// Backward-compatible flat aliases (kept quiet in --help).
 		"doctor":          cmdDoctor,
 		"bootstrap":       cmdBootstrap,
+		"wiki":            cmdWiki,
 		"start":           cmdStart,
 		"check-architect": cmdCheckArchitect,
 		"save-answers":    cmdSaveAnswers,
@@ -113,6 +114,7 @@ func cmdRun(ctx context.Context, args []string) error {
 		"clean":           cmdClean,
 		"doctor":          cmdDoctor,
 		"bootstrap":       cmdBootstrap,
+		"wiki":            cmdWiki,
 		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":            cmdEval,
 	}
