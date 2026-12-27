@@ -2,6 +2,26 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.4.0] - 2026-12-27
+
+### Added
+- **Role-based 3-image container split** (`containers/gate-runner/Containerfile.{core,dast,ui}`, `internal/gates/images.go`):
+  - `ghcr.io/vrajeshshah/rtam-gates-core:<ver>` (**1.04 GB**, down 77% from 4.52 GB): `opengrep`, `gitleaks`, `osv-scanner`, `conftest`, `oasdiff`, `buf`, `jscpd`, `lizard`, and OpenGrep rules (no Java/ZAP/Nuclei/Schemathesis/Chromium).
+  - `ghcr.io/vrajeshshah/rtam-gates-dast:<ver>` (**3.86 GB**): OWASP ZAP 2.16.0, Schemathesis 4.36.4, Nuclei 3.3.9, and templates (pulled only for HTTP APIs in Tier 2 / CI).
+  - `ghcr.io/vrajeshshah/rtam-gates-ui:<ver>`: Node 22 + Playwright + Chromium + `@axe-core/playwright` (built in `release.yml` and on UI runner changes in `ci.yml`).
+- **Persistent setup manifest (`~/.rtam/install.json`)** ([install_state.go](internal/engine/install_state.go)): records chosen stacks, scanner mode, skill targets, and embedded skill SHA-256 hash.
+- **New `rtam doctor` checks** ([doctor.go](internal/engine/doctor.go)): validates `install_state`, detects missing/outdated user-level skills by content hash, and verifies cached role image `org.opencontainers.image.version` parity.
+
+### Changed
+- **Breaking:** Removed legacy single `gate_image` in favor of `gate_images: { core, dast, ui }` (no legacy fallback; `rtam init --team` automatically strips old `gate_image` keys).
+- **Breaking:** Removed repo-level skill installs and `rtam init --with-skill` / `--scope` / `--target`; skills are strictly user-level and managed by `rtam setup` + `rtam upgrade`.
+- **Self-healing `rtam upgrade`** ([upgrade.go](internal/engine/upgrade.go)): recreates missing recorded skill dirs, auto-detects installed AI harness dirs when migrating from `<= 1.3.2`, warns loudly if 0 skill targets exist, and pulls only cached role images.
+- **CI/Release workflows** ([ci.yml](.github/workflows/ci.yml), [release.yml](.github/workflows/release.yml)): matrix publish for `core`/`dast`/`ui`, Option A conditional `ui` build in CI, and live-verified smoke tests on `core` + `dast`.
+
+### Fixed
+- **Docker network/volume cleanup leak** ([network.go](internal/gates/runtime/network.go), [doctor.go](internal/engine/doctor.go)): fixed `docker network -q` / `docker volume -q` to `docker network ls -q` / `docker volume ls -q` so `rtam` actually detects and removes `rtam-run-id` resources.
+- **macOS symlink normalization** ([repo_config.go](internal/config/repo_config.go), [container_exec.go](internal/gates/container_exec.go)): resolved symlinked paths via `filepath.EvalSymlinks` before `filepath.Rel` and Docker bind mounts.
+
 ## [1.3.2] - 2026-12-26
 
 ### Fixed
