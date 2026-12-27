@@ -7,13 +7,34 @@ strip_sql_comments(stmt) := out if {
 	out := regex.replace(no_block, `--[^\n]*`, " ")
 }
 
+is_sqlite_dialect if {
+	lower(input.dialect) == "sqlite"
+}
+
+is_sqlite_table_rebuild_drop(f, lower_stmt) if {
+	is_sqlite_dialect
+	regex.match("^\\s*drop\\s+table\\s+(?:if\\s+exists\\s+)?(?:[a-z0-9_]+\\.)?[`\"\\[]?[a-z0-9_]+[`\"\\]]?\\s*$", lower_stmt)
+	some tbl in f.rebuilt_tables
+	norm_tbl := lower(tbl)
+	regex.match(sprintf("^\\s*drop\\s+table\\s+(?:if\\s+exists\\s+)?(?:[a-z0-9_]+\\.)?[`\"\\[]?%s[`\"\\]]?\\s*$", [norm_tbl]), lower_stmt)
+}
+
 # Enforces expand-contract N-1 rolling deploy safety on SQL migrations.
 deny contains msg if {
 	some f in input.files
 	some stmt in f.statements
 	lower_stmt := lower(strip_sql_comments(stmt))
 	regex.match(`\bdrop\s+(table|column)\b`, lower_stmt)
+	not is_sqlite_table_rebuild_drop(f, lower_stmt)
 	msg := sprintf("%s: destructive DROP TABLE/COLUMN breaks N-1 rolling deploys; use expand-contract", [f.path])
+}
+
+warn contains msg if {
+	some f in input.files
+	some stmt in f.statements
+	lower_stmt := lower(strip_sql_comments(stmt))
+	is_sqlite_table_rebuild_drop(f, lower_stmt)
+	msg := sprintf("%s: SQLite ordered table rebuild DROP TABLE allowed (verify row count and PRAGMA foreign_key_check)", [f.path])
 }
 
 deny contains msg if {

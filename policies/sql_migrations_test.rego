@@ -58,3 +58,44 @@ test_allows_mysql_create_index_without_concurrently if {
 	}
 	count(msgs) == 0
 }
+
+test_warns_not_denies_verified_sqlite_table_rebuild if {
+	inp := {
+		"dialect": "sqlite",
+		"files": [{
+			"path": "db/migrations/00006.sql",
+			"statements": ["DROP TABLE clients"],
+			"rebuilt_tables": ["clients"],
+		}],
+	}
+	d := deny with input as inp
+	w := warn with input as inp
+	count(d) == 0
+	count(w) == 1
+}
+
+test_still_denies_unrelated_sqlite_drop_alongside_rebuild if {
+	inp := {
+		"dialect": "sqlite",
+		"files": [{
+			"path": "db/migrations/00007.sql",
+			"statements": ["DROP TABLE clients", "DROP TABLE payments"],
+			"rebuilt_tables": ["clients"],
+		}],
+	}
+	d := deny with input as inp
+	count(d) == 1
+}
+
+test_still_denies_postgres_drop_even_if_rebuilt_tables_set if {
+	inp := {
+		"dialect": "postgres",
+		"files": [{
+			"path": "db/migrations/00008.sql",
+			"statements": ["DROP TABLE clients"],
+			"rebuilt_tables": ["clients"],
+		}],
+	}
+	d := deny with input as inp
+	count(d) == 1
+}

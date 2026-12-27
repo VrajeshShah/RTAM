@@ -19,9 +19,10 @@ import (
 
 // SQLMigrationFile represents one parsed SQL migration file passed to Conftest.
 type SQLMigrationFile struct {
-	Path       string   `json:"path"`
-	Raw        string   `json:"raw"`
-	Statements []string `json:"statements"`
+	Path          string   `json:"path"`
+	Raw           string   `json:"raw"`
+	Statements    []string `json:"statements"`
+	RebuiltTables []string `json:"rebuilt_tables,omitempty"`
 }
 
 // SplitSQLStatements splits SQL scripts while respecting quotes, comments, and $$ dollar-quoting.
@@ -165,11 +166,17 @@ func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, po
 	if err != nil {
 		return err
 	}
+	dialect := detectSQLDialect(sc.RepoRoot, sc.ServiceRelDir, files, configuredDialect)
+	if dialect == "sqlite" {
+		for i := range files {
+			files[i].RebuiltTables = DetectSQLiteTableRebuilds(files[i].Statements)
+		}
+	}
 	payload := struct {
 		Dialect string             `json:"dialect"`
 		Files   []SQLMigrationFile `json:"files"`
 	}{
-		Dialect: detectSQLDialect(sc.RepoRoot, sc.ServiceRelDir, files, configuredDialect),
+		Dialect: dialect,
 		Files:   files,
 	}
 	jsonBytes, err := json.Marshal(payload)
