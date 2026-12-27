@@ -2,6 +2,11 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.5.2] - 2026-12-27
+
+### Fixed
+- **Multi-arch `rtam-gates-ui` image build** ([Containerfile.ui](containers/gate-runner/Containerfile.ui)): switched base image to official multi-arch `mcr.microsoft.com/playwright:v1.52.0-noble` (native `linux/amd64` + `linux/arm64` with Chromium and OS deps pre-installed), removing `apt-get` / `npx playwright install chromium --with-deps` QEMU failures and reducing npm install to ~5s.
+
 ## [1.5.1] - 2026-12-27
 
 ### Added
