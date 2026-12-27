@@ -27,6 +27,7 @@ type EvidenceDoc struct {
 	BreakGlassIncident      string                       `json:"break_glass_incident,omitempty"`
 	BreakGlassReason        string                       `json:"break_glass_reason,omitempty"`
 	ApprovedBreakingWaivers []state.BreakingWaiver       `json:"approved_breaking_waivers,omitempty"`
+	ApprovedApprovals       []state.ApprovalRequest      `json:"approved_approvals,omitempty"`
 	VerifiedFiles           []string                     `json:"verified_files,omitempty"`
 	GateResults             map[string]string            `json:"gate_results"`
 	QualityMetrics          map[string]any               `json:"quality_metrics,omitempty"`
@@ -84,6 +85,7 @@ func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
 		BreakGlassIncident:      in.BGIncident,
 		BreakGlassReason:        in.BGReason,
 		ApprovedBreakingWaivers: st.ApprovedBreakingWaivers,
+		ApprovedApprovals:       st.ApprovedApprovals,
 		VerifiedFiles:           st.VerifiedFiles,
 		GateResults:             gateResults,
 		QualityMetrics:          st.QualityMetrics,
@@ -112,6 +114,12 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	}
 	if ev.BreakGlass {
 		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", ev.BreakGlassIncident, ev.BreakGlassReason)
+	}
+	if len(ev.ApprovedApprovals) > 0 {
+		b.WriteString("\n## Human Approvals\n\n| ID | Scope | Risk | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
+		for _, a := range ev.ApprovedApprovals {
+			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", a.ApprovalID, a.Scope, a.Risk, a.Reason, a.Actor)
+		}
 	}
 	if len(ev.ApprovedBreakingWaivers) > 0 {
 		b.WriteString("\n## Approved Breaking Changes\n\n| Scope | File | Fingerprint | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")

@@ -29,6 +29,7 @@
     "break_glass_incident": { "type": "string" },
     "break_glass_reason": { "type": "string" },
     "approved_breaking_waivers": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "approved_approvals": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
     "verified_files": { "type": "array", "items": { "type": "string" } },
     "gate_results": {
       "type": "object",

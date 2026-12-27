@@ -58,6 +58,20 @@ type BreakingWaiver struct {
 	ApprovedAt  string `json:"approved_at"`
 }
 
+// ApprovalRequest represents one unified human-approval card across deps, breaking, pipeline, and config scopes.
+type ApprovalRequest struct {
+	ApprovalID       string `json:"approval_id"`
+	Scope            string `json:"scope"` // deps | breaking | pipeline | config
+	Problem          string `json:"problem"`
+	Description      string `json:"description"`
+	ProposedSolution string `json:"proposed_solution"`
+	Risk             string `json:"risk"` // medium | high
+	Digest           string `json:"digest"`
+	Reason           string `json:"reason,omitempty"`
+	Actor            string `json:"actor,omitempty"`
+	ApprovedAt       string `json:"approved_at,omitempty"`
+}
+
 // RunState is the deterministic projection rebuilt from events.jsonl.
 type RunState struct {
 	SchemaVersion              int                    `json:"schema_version"`
@@ -87,6 +101,8 @@ type RunState struct {
 	ApprovedLockfileDigest     string                 `json:"approved_lockfile_digest,omitempty"`
 	ApprovedBreakingWaivers    []BreakingWaiver       `json:"approved_breaking_waivers,omitempty"`
 	PendingBreakingFindings    []BreakingWaiver       `json:"pending_breaking_findings,omitempty"`
+	PendingApprovals           []ApprovalRequest      `json:"pending_approvals,omitempty"`
+	ApprovedApprovals          []ApprovalRequest      `json:"approved_approvals,omitempty"`
 	PolicyManifestDigest       string                 `json:"policy_manifest_digest,omitempty"`
 	PreQAManifest              string                 `json:"pre_qa_manifest,omitempty"`
 	GreenManifest              string                 `json:"green_manifest,omitempty"`

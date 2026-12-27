@@ -49,6 +49,7 @@ type Response struct {
 	SkippedGates     []string                     `json:"skipped_gates,omitempty"`
 	Warnings         []string                     `json:"warnings,omitempty"`
 	WikiSuggestion   string                       `json:"wiki_suggestion,omitempty"`
+	PendingApprovals []state.ApprovalRequest      `json:"pending_approvals,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -557,8 +558,17 @@ func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, ent
 func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
 	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mStart.Entries, st.AllowPolicyChange); err != nil {
-		gates.RecordTiming(ctx, "anti_cheat", antiStart)
-		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", []string{err.Error()})
+		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, mStart.Entries, err); card != nil {
+			if IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
+				// Human explicitly approved this exact pipeline/config digest via TTY.
+			} else {
+				gates.RecordTiming(ctx, "anti_cheat", antiStart)
+				return e.pauseForPolicyApproval(store, st, mStart, tier, card)
+			}
+		} else {
+			gates.RecordTiming(ctx, "anti_cheat", antiStart)
+			return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", []string{err.Error()})
+		}
 	}
 	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mStart.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
 		gates.RecordTiming(ctx, "anti_cheat", antiStart)
