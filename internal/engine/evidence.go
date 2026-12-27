@@ -13,26 +13,27 @@ import (
 
 // EvidenceDoc matches schemas/evidence.schema.json (v1).
 type EvidenceDoc struct {
-	SchemaVersion      int                          `json:"schema_version"`
-	Authority          string                       `json:"authority"`
-	RunID              string                       `json:"run_id,omitempty"`
-	CommitSHA          string                       `json:"commit_sha"`
-	BaseSHA            string                       `json:"base_sha"`
-	RTAMVersion        string                       `json:"rtam_version"`
-	GateImageDigest    string                       `json:"gate_image_digest,omitempty"`
-	PolicyDigest       string                       `json:"policy_digest,omitempty"`
-	GreenManifest      string                       `json:"green_manifest,omitempty"`
-	Tier               int                          `json:"tier"`
-	BreakGlass         bool                         `json:"break_glass,omitempty"`
-	BreakGlassIncident string                       `json:"break_glass_incident,omitempty"`
-	BreakGlassReason   string                       `json:"break_glass_reason,omitempty"`
-	VerifiedFiles      []string                     `json:"verified_files,omitempty"`
-	GateResults        map[string]string            `json:"gate_results"`
-	QualityMetrics     map[string]any               `json:"quality_metrics,omitempty"`
-	MutationResult     map[string]any               `json:"mutation_result,omitempty"`
-	AIAttestations     []map[string]any             `json:"ai_attestations,omitempty"`
-	NITs               []state.FingerprintedFinding `json:"nits,omitempty"`
-	GeneratedAt        string                       `json:"generated_at"`
+	SchemaVersion           int                          `json:"schema_version"`
+	Authority               string                       `json:"authority"`
+	RunID                   string                       `json:"run_id,omitempty"`
+	CommitSHA               string                       `json:"commit_sha"`
+	BaseSHA                 string                       `json:"base_sha"`
+	RTAMVersion             string                       `json:"rtam_version"`
+	GateImageDigest         string                       `json:"gate_image_digest,omitempty"`
+	PolicyDigest            string                       `json:"policy_digest,omitempty"`
+	GreenManifest           string                       `json:"green_manifest,omitempty"`
+	Tier                    int                          `json:"tier"`
+	BreakGlass              bool                         `json:"break_glass,omitempty"`
+	BreakGlassIncident      string                       `json:"break_glass_incident,omitempty"`
+	BreakGlassReason        string                       `json:"break_glass_reason,omitempty"`
+	ApprovedBreakingWaivers []state.BreakingWaiver       `json:"approved_breaking_waivers,omitempty"`
+	VerifiedFiles           []string                     `json:"verified_files,omitempty"`
+	GateResults             map[string]string            `json:"gate_results"`
+	QualityMetrics          map[string]any               `json:"quality_metrics,omitempty"`
+	MutationResult          map[string]any               `json:"mutation_result,omitempty"`
+	AIAttestations          []map[string]any             `json:"ai_attestations,omitempty"`
+	NITs                    []state.FingerprintedFinding `json:"nits,omitempty"`
+	GeneratedAt             string                       `json:"generated_at"`
 }
 
 // EvidenceInput bundles inputs for BuildEvidence.
@@ -69,26 +70,27 @@ func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
 	}
 
 	ev := &EvidenceDoc{
-		SchemaVersion:      1,
-		Authority:          in.Authority,
-		RunID:              st.RunID,
-		CommitSHA:          in.CommitSHA,
-		BaseSHA:            st.BaseSHA,
-		RTAMVersion:        in.RTAMVersion,
-		GateImageDigest:    in.GateImageDigest,
-		PolicyDigest:       st.PolicyManifestDigest,
-		GreenManifest:      st.GreenManifest,
-		Tier:               st.Tier,
-		BreakGlass:         in.BreakGlass,
-		BreakGlassIncident: in.BGIncident,
-		BreakGlassReason:   in.BGReason,
-		VerifiedFiles:      st.VerifiedFiles,
-		GateResults:        gateResults,
-		QualityMetrics:     st.QualityMetrics,
-		MutationResult:     st.MutationResult,
-		AIAttestations:     attestations,
-		NITs:               st.LoggedNITs,
-		GeneratedAt:        time.Now().UTC().Format(time.RFC3339),
+		SchemaVersion:           1,
+		Authority:               in.Authority,
+		RunID:                   st.RunID,
+		CommitSHA:               in.CommitSHA,
+		BaseSHA:                 st.BaseSHA,
+		RTAMVersion:             in.RTAMVersion,
+		GateImageDigest:         in.GateImageDigest,
+		PolicyDigest:            st.PolicyManifestDigest,
+		GreenManifest:           st.GreenManifest,
+		Tier:                    st.Tier,
+		BreakGlass:              in.BreakGlass,
+		BreakGlassIncident:      in.BGIncident,
+		BreakGlassReason:        in.BGReason,
+		ApprovedBreakingWaivers: st.ApprovedBreakingWaivers,
+		VerifiedFiles:           st.VerifiedFiles,
+		GateResults:             gateResults,
+		QualityMetrics:          st.QualityMetrics,
+		MutationResult:          st.MutationResult,
+		AIAttestations:          attestations,
+		NITs:                    st.LoggedNITs,
+		GeneratedAt:             time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := config.ValidateValue("evidence.schema.json", ev); err != nil {
 		return nil, err
@@ -110,6 +112,12 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	}
 	if ev.BreakGlass {
 		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", ev.BreakGlassIncident, ev.BreakGlassReason)
+	}
+	if len(ev.ApprovedBreakingWaivers) > 0 {
+		b.WriteString("\n## Approved Breaking Changes\n\n| Scope | File | Fingerprint | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
+		for _, w := range ev.ApprovedBreakingWaivers {
+			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", w.Scope, w.FilePath, w.Fingerprint, w.Reason, w.Actor)
+		}
 	}
 
 	b.WriteString("\n## Gate Results\n\n| Gate | Status |\n| :--- | :--- |\n")

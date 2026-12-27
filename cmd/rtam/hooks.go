@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/engine"
 	"github.com/rtam-dev/rtam/internal/gates"
 	gateRuntime "github.com/rtam-dev/rtam/internal/gates/runtime"
 	"github.com/rtam-dev/rtam/internal/gates/stacks"
@@ -483,9 +484,10 @@ func runContractAndPolicyChecks(ctx context.Context, r *runtimeGateRun, scCtx ga
 		}()
 	}
 	run("contract_diffs", func() error {
-		return gates.RunContractDiffs(ctx, gates.ContractDiffReq{
+		err := gates.RunContractDiffs(ctx, gates.ContractDiffReq{
 			Scanner: scCtx, Git: r.Opts.Git, BaseSHA: r.Opts.BaseSHA, ServiceDir: r.ServiceDir, Config: r.Config,
 		})
+		return allowIfBreakingWaived(ctx, r, err)
 	})
 	run("event_schemas", func() error {
 		return gates.CheckEventSchemasCompatibility(ctx, gates.EventSchemaReq{
@@ -494,7 +496,8 @@ func runContractAndPolicyChecks(ctx context.Context, r *runtimeGateRun, scCtx ga
 		})
 	})
 	run("sql_migrations", func() error {
-		return gates.RunSQLMigrationPolicyWithDialect(ctx, scCtx, tmpPolicyDir, r.Config.Contracts.Migrations, r.Config.Contracts.SQLDialect)
+		err := gates.RunSQLMigrationPolicyWithDialect(ctx, scCtx, tmpPolicyDir, r.Config.Contracts.Migrations, r.Config.Contracts.SQLDialect)
+		return allowIfBreakingWaived(ctx, r, err)
 	})
 	run("infra_policy", func() error {
 		return gates.RunInfraPolicy(ctx, scCtx, filepath.Join(runDir, "tmp-infra-pol"), r.Config.InfraPaths)
@@ -504,6 +507,24 @@ func runContractAndPolicyChecks(ctx context.Context, r *runtimeGateRun, scCtx ga
 		return errors.Join(errs...)
 	}
 	return nil
+}
+
+func allowIfBreakingWaived(ctx context.Context, r *runtimeGateRun, err error) error {
+	if err == nil {
+		return nil
+	}
+	findings := engine.ParseBreakingFindings(r.Opts.Git.RepoRoot, r.Config.Contracts.OpenAPI, err)
+	if len(findings) == 0 {
+		return err
+	}
+	waivers := engine.ApprovedBreakingWaiversFromContext(ctx)
+	if r.Opts.CIMode {
+		waivers = engine.LoadCommittedWaivers(r.Opts.Git.RepoRoot)
+	}
+	if len(waivers) > 0 && engine.WaiverCoversFindings(waivers, findings) {
+		return nil
+	}
+	return err
 }
 
 type runtimeGateRun struct {

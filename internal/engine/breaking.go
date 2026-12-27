@@ -1,0 +1,253 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rtam-dev/rtam/internal/state"
+)
+
+type breakingWaiversCtxKey struct{}
+
+// WithApprovedBreakingWaivers attaches approved breaking waivers to ctx for full-gate evaluation.
+func WithApprovedBreakingWaivers(ctx context.Context, waivers []state.BreakingWaiver) context.Context {
+	return context.WithValue(ctx, breakingWaiversCtxKey{}, waivers)
+}
+
+// ApprovedBreakingWaiversFromContext extracts approved breaking waivers from ctx.
+func ApprovedBreakingWaiversFromContext(ctx context.Context) []state.BreakingWaiver {
+	if ctx == nil {
+		return nil
+	}
+	w, _ := ctx.Value(breakingWaiversCtxKey{}).([]state.BreakingWaiver)
+	return w
+}
+
+// BreakingApprovalError signals that verify-full hit breaking SQL/OpenAPI changes
+// requiring explicit interactive approval via `rtam run approve-breaking`.
+type BreakingApprovalError struct {
+	Findings []state.BreakingWaiver
+}
+
+func (e *BreakingApprovalError) Error() string {
+	return fmt.Sprintf("NEEDS_BREAKING_APPROVAL: %d breaking change(s) require interactive approval via `rtam run approve-breaking`", len(e.Findings))
+}
+
+// ComputeBreakingFingerprint hashes (scope, file_path, normalized summary).
+func ComputeBreakingFingerprint(scope, filePath, summary string) string {
+	sum := sha256.Sum256([]byte(scope + "\x00" + filepath.ToSlash(filePath) + "\x00" + strings.TrimSpace(summary)))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// ComputeFileContentDigest returns the SHA-256 hex digest of a file relative to repoRoot.
+func ComputeFileContentDigest(repoRoot, relPath string) string {
+	if relPath == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// ParseBreakingFindings extracts structured, fingerprinted findings from SQL OPA or oasdiff errors.
+func ParseBreakingFindings(repoRoot, openAPIPath string, err error) []state.BreakingWaiver {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	var out []state.BreakingWaiver
+	if strings.Contains(msg, "OPA_POLICY_VIOLATION (sql_migrations)") {
+		out = append(out, parseSQLBreakingLines(repoRoot, msg)...)
+	}
+	if strings.Contains(msg, "OPENAPI_BREAKING_CHANGE") {
+		out = append(out, parseOpenAPIBreakingLines(repoRoot, openAPIPath, msg)...)
+	}
+	return out
+}
+
+func parseSQLBreakingLines(repoRoot, msg string) []state.BreakingWaiver {
+	var out []state.BreakingWaiver
+	for _, line := range strings.Split(msg, "\n") {
+		trim := strings.TrimSpace(line)
+		if !strings.Contains(trim, "FAIL") && !strings.Contains(trim, "DROP TABLE") && !strings.Contains(trim, "ALTER COLUMN TYPE") {
+			continue
+		}
+		if !strings.Contains(trim, ".sql") {
+			continue
+		}
+		filePath := extractSQLPath(trim)
+		summary := trim
+		out = append(out, state.BreakingWaiver{
+			Scope:       "sql_migrations",
+			FilePath:    filePath,
+			Fingerprint: ComputeBreakingFingerprint("sql_migrations", filePath, summary),
+			DiffDigest:  ComputeFileContentDigest(repoRoot, filePath),
+			Summary:     summary,
+		})
+	}
+	return out
+}
+
+func extractSQLPath(line string) string {
+	for _, tok := range strings.Fields(line) {
+		if strings.Contains(tok, ".sql") {
+			return strings.TrimSuffix(strings.Trim(tok, "`\"',"), ":")
+		}
+	}
+	return ""
+}
+
+func parseOpenAPIBreakingLines(repoRoot, openAPIPath, msg string) []state.BreakingWaiver {
+	summary := strings.TrimSpace(msg)
+	if len(summary) > 300 {
+		summary = summary[:300]
+	}
+	return []state.BreakingWaiver{{
+		Scope:       "contract_diffs",
+		FilePath:    openAPIPath,
+		Fingerprint: ComputeBreakingFingerprint("contract_diffs", openAPIPath, summary),
+		DiffDigest:  ComputeFileContentDigest(repoRoot, openAPIPath),
+		Summary:     summary,
+	}}
+}
+
+// WaiverCoversFindings returns true iff every finding matches an approved waiver on
+// exact (scope, file_path, fingerprint, diff_digest). Any edit invalidates the waiver.
+func WaiverCoversFindings(waivers []state.BreakingWaiver, findings []state.BreakingWaiver) bool {
+	if len(findings) == 0 {
+		return true
+	}
+	for _, f := range findings {
+		matched := false
+		for _, w := range waivers {
+			if w.Scope == f.Scope && w.FilePath == f.FilePath &&
+				w.Fingerprint == f.Fingerprint && w.DiffDigest == f.DiffDigest &&
+				f.DiffDigest != "" && strings.TrimSpace(w.Reason) != "" {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// LoadCommittedWaivers reads optional committed .rtam/breaking-waivers.json for CI verification.
+func LoadCommittedWaivers(repoRoot string) []state.BreakingWaiver {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".rtam", "breaking-waivers.json"))
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Waivers []state.BreakingWaiver `json:"waivers"`
+	}
+	if json.Unmarshal(raw, &doc) == nil {
+		return doc.Waivers
+	}
+	return nil
+}
+
+// ApproveBreaking records an interactive human waiver for pending breaking SQL/OpenAPI findings.
+// It refuses empty reasons, binds waivers to exact (file_path, fingerprint, diff_digest),
+// logs a tamper-evident BREAKING_CHANGE_APPROVED event, and does not burn retry budgets.
+func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, actor string) (*Response, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return nil, errors.New("BREAKING_REASON_REQUIRED: non-empty --reason is required")
+	}
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	if scope != "sql_migrations" && scope != "contract_diffs" && scope != "both" {
+		return nil, fmt.Errorf("invalid --scope %q (want sql_migrations|contract_diffs|both)", scope)
+	}
+	store, st, unlock, err := e.openLockedRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if len(st.PendingBreakingFindings) == 0 {
+		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	merged := append([]state.BreakingWaiver(nil), st.ApprovedBreakingWaivers...)
+	var approvedNow []state.BreakingWaiver
+	for _, f := range st.PendingBreakingFindings {
+		if scope != "both" && f.Scope != scope {
+			continue
+		}
+		w := f
+		w.Reason = reason
+		w.Actor = actor
+		w.ApprovedAt = now
+		approvedNow = append(approvedNow, w)
+		merged = append(merged, w)
+	}
+	if len(approvedNow) == 0 {
+		return nil, fmt.Errorf("no pending breaking findings match --scope %s", scope)
+	}
+	if _, err := store.AppendEvent("BREAKING_CHANGE_APPROVED", map[string]any{
+		"scope":   scope,
+		"reason":  reason,
+		"actor":   actor,
+		"waivers": approvedNow,
+	}); err != nil {
+		return nil, err
+	}
+	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"approved_breaking_waivers": merged,
+		"pending_breaking_findings": []state.BreakingWaiver{},
+		"status":                    "RUNNING",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: true, RunID: updated.RunID, RunDir: store.RunDir,
+		Stage: "approve-breaking", Status: "APPROVED", Tier: updated.Tier,
+		NextStep: "rtam run full --run-id " + updated.RunID,
+	}, nil
+}
+
+func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int, ferr error) (*Response, error) {
+	if e.CIMode {
+		return nil, nil
+	}
+	policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+	if policy != "approve" {
+		return nil, nil
+	}
+	findings := ParseBreakingFindings(e.Git.RepoRoot, e.Loaded.Config.Contracts.OpenAPI, ferr)
+	if len(findings) == 0 {
+		return nil, nil
+	}
+	if WaiverCoversFindings(st.ApprovedBreakingWaivers, findings) {
+		return nil, nil
+	}
+	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		"status":                    "NEEDS_BREAKING_APPROVAL",
+		"pending_breaking_findings": findings,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
+		Status: "NEEDS_BREAKING_APPROVAL", Reason: "BREAKING_CHANGE_DETECTED", Tier: tier,
+		Attempt: updated.FullGateAttempts, MaxAttempts: 3,
+		NextStep:        "rtam run approve-breaking --run-id " + updated.RunID + " --scope both --reason \"<why safe>\"",
+		TreeHash:        mQA.CanonicalHash,
+		DistilledErrors: DistillLogs(ferr.Error(), nil),
+	}, nil
+}

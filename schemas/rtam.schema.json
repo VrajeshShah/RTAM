@@ -129,6 +129,7 @@
         "sql_explain_enabled": { "type": "boolean" },
         "sql_explain_queries_dir": { "type": "string" },
         "sql_explain_dsn": { "type": "string" },
+        "breaking_policy": { "type": "string", "enum": ["", "deny", "approve"] },
         "index_path": { "type": "string" }
       }
     },

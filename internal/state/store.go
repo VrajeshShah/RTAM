@@ -46,6 +46,18 @@ type FingerprintedFinding struct {
 	TouchesContractOrError bool   `json:"touches_contract_or_error_path,omitempty"`
 }
 
+// BreakingWaiver records an audited, digest-pinned waiver for one breaking SQL or OpenAPI finding.
+type BreakingWaiver struct {
+	Scope       string `json:"scope"`
+	FilePath    string `json:"file_path"`
+	Fingerprint string `json:"fingerprint"`
+	DiffDigest  string `json:"diff_digest"`
+	Summary     string `json:"summary"`
+	Reason      string `json:"reason"`
+	Actor       string `json:"actor"`
+	ApprovedAt  string `json:"approved_at"`
+}
+
 // RunState is the deterministic projection rebuilt from events.jsonl.
 type RunState struct {
 	SchemaVersion              int                    `json:"schema_version"`
@@ -73,6 +85,8 @@ type RunState struct {
 	AllowedPaths               []string               `json:"allowed_paths,omitempty"`
 	ProtectedPaths             []string               `json:"protected_paths,omitempty"`
 	ApprovedLockfileDigest     string                 `json:"approved_lockfile_digest,omitempty"`
+	ApprovedBreakingWaivers    []BreakingWaiver       `json:"approved_breaking_waivers,omitempty"`
+	PendingBreakingFindings    []BreakingWaiver       `json:"pending_breaking_findings,omitempty"`
 	PolicyManifestDigest       string                 `json:"policy_manifest_digest,omitempty"`
 	PreQAManifest              string                 `json:"pre_qa_manifest,omitempty"`
 	GreenManifest              string                 `json:"green_manifest,omitempty"`

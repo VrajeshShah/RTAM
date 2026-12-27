@@ -224,6 +224,7 @@ type ContractsConfig struct {
 	SQLExplainEnabled       bool   `yaml:"sql_explain_enabled,omitempty" json:"sql_explain_enabled,omitempty"`
 	SQLExplainQueriesDir    string `yaml:"sql_explain_queries_dir,omitempty" json:"sql_explain_queries_dir,omitempty"`
 	SQLExplainDSN           string `yaml:"sql_explain_dsn,omitempty" json:"sql_explain_dsn,omitempty"`
+	BreakingPolicy          string `yaml:"breaking_policy,omitempty" json:"breaking_policy,omitempty"`
 	IndexPath               string `yaml:"index_path,omitempty" json:"index_path,omitempty"`
 }
 

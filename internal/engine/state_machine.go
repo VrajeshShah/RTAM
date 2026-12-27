@@ -905,12 +905,16 @@ func IsInfraError(err error) bool {
 func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
 	gateResults := copyMap(st.GateResults)
 	if e.Hooks.RunFullStackGates != nil {
+		fgCtx := WithApprovedBreakingWaivers(ctx, st.ApprovedBreakingWaivers)
 		fgStart := time.Now()
-		fullRes, ferr := e.Hooks.RunFullStackGates(ctx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
+		fullRes, ferr := e.Hooks.RunFullStackGates(fgCtx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
 		gates.RecordTiming(ctx, "full_gates", fgStart)
 		if ferr != nil {
 			if _, invErr := e.checkInvariance(ctx, st, mQA.CanonicalHash); invErr != nil {
 				return nil, nil, invErr
+			}
+			if bResp, bErr := e.handleBreakingPolicyCheck(store, st, mQA, tier, ferr); bErr != nil || bResp != nil {
+				return nil, bResp, bErr
 			}
 			if IsInfraError(ferr) {
 				// Preserve verify_fast GREEN and do NOT burn retry budgets on Docker/OOM/network failures.
