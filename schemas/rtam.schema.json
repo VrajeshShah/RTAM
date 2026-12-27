@@ -9,7 +9,15 @@
     "schema_version": { "type": "integer", "const": 1 },
     "stack": { "type": "string", "enum": ["go", "python", "dotnet", "java", "typescript"] },
     "owners": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "gate_image": { "type": "string" },
+    "gate_images": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "core": { "type": "string" },
+        "dast": { "type": "string" },
+        "ui": { "type": "string" }
+      }
+    },
     "service": {
       "type": "object",
       "required": ["type", "exposed_surfaces"],

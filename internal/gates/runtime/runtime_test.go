@@ -92,7 +92,7 @@ func TestZAPAuthPropertiesAndSecretRedaction(t *testing.T) {
 	}
 	zapArgs, _, _, extraFlags, propFile, err := buildZAPCommandSpec(&ContainerEnv{}, DASTContext{
 		RunDir: t.TempDir(), RunID: "run1",
-		Config: &config.RepoConfig{GateImage: "rtam-gates:ci", DAST: config.DASTConfig{HealthURL: "http://app:8080/health"}},
+		Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "rtam-gates-dast:ci"}, DAST: config.DASTConfig{HealthURL: "http://app:8080/health"}},
 	}, "rtam-net-run1", &AuthSeedPayload{Headers: map[string]string{"Authorization": "Bearer s$cr'et"}})
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestSchemathesisAuthWrapperPreservesBaseURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := buildSchemathesisArgs(&ContainerEnv{}, DASTContext{
-		RunID: "run1", Config: &config.RepoConfig{GateImage: "rtam-gates:ci"},
+		RunID: "run1", Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "rtam-gates-dast:ci"}},
 	}, "rtam-net-run1", "/repo/openapi.yaml", "http://app:8080", hdrFile)
 
 	shIdx := -1

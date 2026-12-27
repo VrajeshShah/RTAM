@@ -586,7 +586,7 @@ func (e *Engine) runScopedSecretCheck(ctx context.Context, store *state.Store, e
 	if len(entries) == 0 {
 		return nil
 	}
-	return gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.GateImage, e.CIMode, entries)
+	return gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.CoreImage(), e.CIMode, entries)
 }
 
 func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
@@ -1316,7 +1316,7 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 func (e *Engine) persistCommitEvidence(store *state.Store, st *state.RunState, commitSHA string) error {
 	evDoc, err := BuildEvidence(EvidenceInput{
 		State: st, Authority: "LOCAL_INFORMATIVE", CommitSHA: commitSHA,
-		RTAMVersion: RTAMVersion, GateImageDigest: e.Loaded.Config.GateImage,
+		RTAMVersion: RTAMVersion, GateImageDigest: e.Loaded.Config.CoreImage(),
 	})
 	if err != nil {
 		return err

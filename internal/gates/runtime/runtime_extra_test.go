@@ -45,7 +45,7 @@ esac`)
 		t.Fatalf("ExecuteAuthSeed valid failed: %+v %v", seed, err)
 	}
 
-	cfgInNet := &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{AuthSeedCmd: "seed", AuthSeedInNetwork: true}}
+	cfgInNet := &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{AuthSeedCmd: "seed", AuthSeedInNetwork: true}}
 	if _, err := ExecuteAuthSeed(ctx, env, svcDir, "r1", "net1", cfgInNet); err == nil {
 		t.Fatal("expected invalid JSON stdout from fake podman")
 	}
@@ -84,9 +84,9 @@ esac`)
 	}
 
 	cfg := &config.RepoConfig{
-		GateImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.0",
-		Service:   config.ServiceConfig{Type: "http-api", ExposedSurfaces: []string{"http"}},
-		Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"},
+		GateImages: config.GateImagesConfig{DAST: "ghcr.io/vrajeshshah/rtam-gates-dast:1.4.0"},
+		Service:    config.ServiceConfig{Type: "http-api", ExposedSurfaces: []string{"http"}},
+		Contracts:  config.ContractsConfig{OpenAPI: "openapi.yaml"},
 		DAST: config.DASTConfig{
 			ComposeFile:           "docker-compose.yaml",
 			HealthURL:             "http://app:8080/health",
@@ -120,9 +120,9 @@ case "$*" in
   *) exit 0 ;;
 esac`)
 	cfgDF := &config.RepoConfig{
-		GateImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.0",
-		Service:   config.ServiceConfig{Type: "http-api", ExposedSurfaces: []string{"http"}},
-		DAST:      config.DASTConfig{Dockerfile: "Dockerfile", BuildContext: ".", HealthURL: "http://app:8080/health"},
+		GateImages: config.GateImagesConfig{DAST: "ghcr.io/vrajeshshah/rtam-gates-dast:1.4.0"},
+		Service:    config.ServiceConfig{Type: "http-api", ExposedSurfaces: []string{"http"}},
+		DAST:       config.DASTConfig{Dockerfile: "Dockerfile", BuildContext: ".", HealthURL: "http://app:8080/health"},
 	}
 	if _, err := RunTieredDAST(ctx, DASTContext{
 		RepoRoot: repo, ServiceDir: repo, RunDir: runDir, RunID: "dast2", Tier: 2, Config: cfgDF,
@@ -158,7 +158,7 @@ esac`)
 	}
 	installFakeRuntimeBin(t, binDir, "docker", "exit 1")
 	if err := pollInNetworkHealth(ctx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
-		RunID: "to1", Config: &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{HealthURL: "http://app/h", StartupTimeoutSeconds: 0}},
+		RunID: "to1", Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{HealthURL: "http://app/h", StartupTimeoutSeconds: 0}},
 	}, "net1"); err == nil || !strings.Contains(err.Error(), "DAST_HEALTH_TIMEOUT") {
 		t.Fatalf("expected DAST_HEALTH_TIMEOUT, got %v", err)
 	}
@@ -194,33 +194,33 @@ esac`)
 	stopTrap()
 	if err := runZAPScan(ctx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
 		RunDir: t.TempDir(), RunID: "z1", Tier: 1,
-		Config: &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{HealthURL: "http://app/h"}},
+		Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{HealthURL: "http://app/h"}},
 	}, "net1", &AuthSeedPayload{}, &DASTOutcome{}); err != nil {
 		t.Fatalf("expected runZAPScan pass with fake docker exit 0, got %v", err)
 	}
 	installFakeRuntimeBin(t, binDir, "docker", "exit 2")
 	if err := runZAPScan(ctx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
 		RunDir: t.TempDir(), RunID: "z2", Tier: 1,
-		Config: &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{HealthURL: "http://app/h"}},
+		Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{HealthURL: "http://app/h"}},
 	}, "net1", &AuthSeedPayload{}, &DASTOutcome{}); err != nil {
 		t.Fatalf("expected ZAP exit 2 WARN to not error, got %v", err)
 	}
 	installFakeRuntimeBin(t, binDir, "docker", "echo boom; exit 1")
 	if err := runZAPScan(ctx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
 		RunDir: t.TempDir(), RunID: "z3", Tier: 1,
-		Config: &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{HealthURL: "http://app/h"}},
+		Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{HealthURL: "http://app/h"}},
 	}, "net1", &AuthSeedPayload{}, &DASTOutcome{}); err == nil {
 		t.Fatal("expected ZAP exit 1 error")
 	}
 	if err := runSchemathesisScan(ctx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
 		ServiceDir: repo, RunDir: t.TempDir(), RunID: "s1",
-		Config: &config.RepoConfig{GateImage: "img:1", Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"}, DAST: config.DASTConfig{HealthURL: "http://app/h"}},
+		Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"}, DAST: config.DASTConfig{HealthURL: "http://app/h"}},
 	}, "net1", &AuthSeedPayload{Headers: map[string]string{"Authorization": "Bearer secret"}}); err == nil {
 		t.Fatal("expected Schemathesis exit 1 error")
 	}
 	if err := runNucleiScan(ctx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
 		RunDir: t.TempDir(), RunID: "n1",
-		Config: &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{HealthURL: "http://app/h"}},
+		Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{HealthURL: "http://app/h"}},
 	}, "net1", &AuthSeedPayload{Headers: map[string]string{"Authorization": "Bearer secret"}}); err == nil {
 		t.Fatal("expected Nuclei exit 1 error")
 	}
@@ -229,7 +229,7 @@ esac`)
 	cCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if err := pollInNetworkHealth(cCtx, &ContainerEnv{Binary: filepath.Join(binDir, "docker")}, DASTContext{
-		RunID: "cancel1", Config: &config.RepoConfig{GateImage: "img:1", DAST: config.DASTConfig{HealthURL: "http://app/h", StartupTimeoutSeconds: 30}},
+		RunID: "cancel1", Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "img:1"}, DAST: config.DASTConfig{HealthURL: "http://app/h", StartupTimeoutSeconds: 30}},
 	}, "net1"); err == nil {
 		t.Fatal("expected context canceled error")
 	}
@@ -247,9 +247,9 @@ esac`)
 		}
 	}
 	cfgZ := &config.RepoConfig{
-		GateImage: "img:1",
-		Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"},
-		DAST:      config.DASTConfig{HealthURL: "http://app:8080/h", ZapRules: "zap.conf"},
+		GateImages: config.GateImagesConfig{DAST: "img:1"},
+		Contracts:  config.ContractsConfig{OpenAPI: "openapi.yaml"},
+		DAST:       config.DASTConfig{HealthURL: "http://app:8080/h", ZapRules: "zap.conf"},
 	}
 	_, _, _, _, cleanZ, err := buildZAPCommandSpec(&ContainerEnv{}, DASTContext{ServiceDir: repo, RunDir: t.TempDir(), RunID: "zt2", Tier: 2, Config: cfgZ}, "net1", nil)
 	if err != nil || len(cleanZ) != 1 {

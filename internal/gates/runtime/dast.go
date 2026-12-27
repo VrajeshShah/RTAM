@@ -97,7 +97,7 @@ func ExecuteAuthSeed(ctx context.Context, env *ContainerEnv, serviceDir, runID, 
 	if cfg.DAST.AuthSeedInNetwork {
 		spec := gates.ContainerExecSpec{
 			Tool: "auth-seed", Runtime: env.Binary, Env: env.SubprocessEnv(),
-			Image: cfg.GateImage, Args: []string{"sh", "-c", cfg.DAST.AuthSeedCmd},
+			Image: cfg.DASTImage(), Args: []string{"sh", "-c", cfg.DAST.AuthSeedCmd},
 			Network: netName, Labels: []string{"rtam-run-id=" + runID}, WorkDir: "/workspace",
 			Mounts:        []gates.ContainerMount{{HostPath: serviceDir, ContainerPath: "/workspace", ReadOnly: true}},
 			SELinuxSuffix: env.SELinuxSuffix,
@@ -413,7 +413,7 @@ func specFromLegacyRunArgs(tool string, env *ContainerEnv, dctx DASTContext, net
 	}
 	return gates.ContainerExecSpec{
 		Tool: tool, Runtime: env.Binary, Env: env.SubprocessEnv(),
-		Image: dctx.Config.GateImage, Args: toolArgs,
+		Image: dctx.Config.DASTImage(), Args: toolArgs,
 		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
 		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
 		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
@@ -467,11 +467,11 @@ func buildSchemathesisArgs(env *ContainerEnv, dctx DASTContext, netName, specPat
 		"-v", fmt.Sprintf("%s:/openapi-spec:ro%s", specPath, env.SELinuxSuffix),
 	}
 	if hdrFile == "" {
-		return append(args, dctx.Config.GateImage,
+		return append(args, dctx.Config.DASTImage(),
 			"schemathesis", "run", "--checks", "all", "--request-timeout", "10", "--url", baseURL, "/openapi-spec")
 	}
 	args = append(args, "-v", fmt.Sprintf("%s:/auth-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
-	return append(args, dctx.Config.GateImage, "sh", "-c",
+	return append(args, dctx.Config.DASTImage(), "sh", "-c",
 		`base="$1"; shift; hdr="$1"; set --; while IFS= read -r h; do [ -n "$h" ] && set -- "$@" -H "$h"; done < "$hdr"; exec schemathesis run --checks all --request-timeout 10 --url "$base" "$@" /openapi-spec`,
 		"rtam-schemathesis", baseURL, "/auth-headers.txt")
 }
@@ -502,7 +502,7 @@ func runSchemathesisScan(ctx context.Context, env *ContainerEnv, dctx DASTContex
 	}
 	spec := gates.ContainerExecSpec{
 		Tool: "schemathesis", Runtime: env.Binary, Env: env.SubprocessEnv(),
-		Image: dctx.Config.GateImage, Args: toolArgs,
+		Image: dctx.Config.DASTImage(), Args: toolArgs,
 		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
 		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
 		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
@@ -566,7 +566,7 @@ func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, net
 	}
 	spec := gates.ContainerExecSpec{
 		Tool: "nuclei", Runtime: env.Binary, Env: env.SubprocessEnv(),
-		Image: dctx.Config.GateImage, Args: toolArgs,
+		Image: dctx.Config.DASTImage(), Args: toolArgs,
 		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
 		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
 		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
@@ -591,7 +591,7 @@ func pollInNetworkHealth(ctx context.Context, env *ContainerEnv, dctx DASTContex
 	for {
 		spec := gates.ContainerExecSpec{
 			Tool: "health-probe", Runtime: env.Binary, Env: env.SubprocessEnv(),
-			Image: dctx.Config.GateImage, Args: []string{"curl", "-fsS", "--max-time", "3", dctx.Config.DAST.HealthURL},
+			Image: dctx.Config.DASTImage(), Args: []string{"curl", "-fsS", "--max-time", "3", dctx.Config.DAST.HealthURL},
 			Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
 			Timeout: 15 * time.Second,
 		}

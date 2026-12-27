@@ -67,9 +67,9 @@ exit 0
 		t.Fatal(err)
 	}
 	cfg := &config.RepoConfig{
-		GateImage: "example/rtam-gates:1.2.3",
-		Contracts: config.ContractsConfig{OpenAPI: "openapi.yaml"},
-		DAST:      config.DASTConfig{HealthURL: "http://app:8787/health", ScannerMemory: "2g", ScannerTimeoutSeconds: 60},
+		GateImages: config.GateImagesConfig{DAST: "example/rtam-gates-dast:1.4.0"},
+		Contracts:  config.ContractsConfig{OpenAPI: "openapi.yaml"},
+		DAST:       config.DASTConfig{HealthURL: "http://app:8787/health", ScannerMemory: "2g", ScannerTimeoutSeconds: 60},
 	}
 	err := runSchemathesisScan(context.Background(), &ContainerEnv{Binary: fakeDocker}, DASTContext{
 		ServiceDir: svcDir, RunDir: t.TempDir(), RunID: "run1-abc", Tier: 2, Config: cfg,

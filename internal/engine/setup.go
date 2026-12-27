@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/gates"
 	gateRuntime "github.com/rtam-dev/rtam/internal/gates/runtime"
 	"github.com/rtam-dev/rtam/internal/state"
 	"github.com/rtam-dev/rtam/templates"
@@ -106,7 +108,7 @@ func ParseSetupStacks(input string) ([]string, error) {
 }
 
 // BuildSetupPlan inspects host tools + container runtime for the selected stacks and scanner mode.
-func BuildSetupPlan(ctx context.Context, stacks []string, mode, gateImage, platformRoot string) *SetupPlan {
+func BuildSetupPlan(ctx context.Context, stacks []string, mode string, imgs config.GateImagesConfig, platformRoot string) *SetupPlan {
 	if mode != "host" {
 		mode = "container"
 	}
@@ -118,15 +120,14 @@ func BuildSetupPlan(ctx context.Context, stacks []string, mode, gateImage, platf
 		plan.ContainerRuntime = env.Binary
 		if mode == "container" {
 			if platformRoot != "" {
-				plan.ContainerCmd = fmt.Sprintf("%s build -f containers/gate-runner/Containerfile -t rtam-gates:local containers/gate-runner", env.Binary)
-			} else if gateImage != "" {
-				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, gateImage)
+				plan.ContainerCmd = fmt.Sprintf(
+					"%s build -f containers/gate-runner/Containerfile.core -t rtam-gates-core:local containers/gate-runner && %s build -f containers/gate-runner/Containerfile.dast -t rtam-gates-dast:local containers/gate-runner",
+					env.Binary, env.Binary,
+				)
+			} else if strings.TrimSpace(imgs.Core) != "" {
+				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, imgs.Core)
 			} else {
-				tag := RTAMVersion
-				if tag == "" || tag == "dev" {
-					tag = "latest"
-				}
-				plan.ContainerCmd = fmt.Sprintf("%s pull ghcr.io/vrajeshshah/rtam-gates:%s", env.Binary, tag)
+				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, DefaultVersionedGateImage(gates.ImageRoleCore))
 			}
 		}
 	} else if mode == "container" {
@@ -199,7 +200,10 @@ func SkillTargetDirs(target string) ([]string, error) {
 	}
 	dirs := make([]string, 0, len(targets))
 	for _, t := range targets {
-		dir, _ := userSkillPaths(t, home)
+		dir, ok := userSkillPaths(t, home)
+		if !ok {
+			continue
+		}
 		dirs = append(dirs, dir)
 	}
 	return dirs, nil
@@ -313,65 +317,72 @@ func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
 	return nil
 }
 
-const defaultGateImageRepo = "ghcr.io/vrajeshshah/rtam-gates"
-
-// DefaultVersionedGateImage returns the gate image tag matching the running RTAM version
+// DefaultVersionedGateImage returns ghcr.io/vrajeshshah/rtam-gates-<role>:<rtam version>
 // (or :latest for unversioned dev builds).
-func DefaultVersionedGateImage() string {
-	tag := RTAMVersion
-	if tag == "" || tag == "dev" {
-		tag = "latest"
-	}
-	return defaultGateImageRepo + ":" + tag
+func DefaultVersionedGateImage(role string) string {
+	return gates.DefaultImageForRole(role, RTAMVersion)
 }
 
-// ResolveDefaultGateImage detects the exact @sha256: RepoDigest of a locally cached
-// rtam-gates image (preferring the running RTAMVersion tag, then :latest, then any cached tag).
-// If no pinned digest is cached locally, it returns DefaultVersionedGateImage().
-func ResolveDefaultGateImage(ctx context.Context) string {
-	fallback := DefaultVersionedGateImage()
-	tag := RTAMVersion
-	if tag == "" || tag == "dev" {
-		tag = "latest"
+// ResolveDefaultGateImages detects locally cached @sha256: RepoDigests for each role
+// (core, dast, ui), falling back to DefaultVersionedGateImage(role) when uncached.
+func ResolveDefaultGateImages(ctx context.Context) config.GateImagesConfig {
+	out := config.GateImagesConfig{
+		Core: DefaultVersionedGateImage(gates.ImageRoleCore),
+		DAST: DefaultVersionedGateImage(gates.ImageRoleDAST),
+		UI:   DefaultVersionedGateImage(gates.ImageRoleUI),
 	}
 	env, err := gateRuntime.DetectContainerEnv(ctx)
 	if err != nil {
-		return fallback
+		return out
 	}
-	candidates := []string{fallback}
-	if tag != "latest" {
-		candidates = append(candidates, defaultGateImageRepo+":latest")
+	if d := resolveRoleDigest(ctx, env, gates.ImageRoleCore); d != "" {
+		out.Core = d
+	}
+	if d := resolveRoleDigest(ctx, env, gates.ImageRoleDAST); d != "" {
+		out.DAST = d
+	}
+	if d := resolveRoleDigest(ctx, env, gates.ImageRoleUI); d != "" {
+		out.UI = d
+	}
+	return out
+}
+
+func resolveRoleDigest(ctx context.Context, env *gateRuntime.ContainerEnv, role string) string {
+	repo := gates.ImageRepoForRole(role)
+	candidates := []string{DefaultVersionedGateImage(role)}
+	if RTAMVersion != "" && RTAMVersion != "dev" && RTAMVersion != "latest" {
+		candidates = append(candidates, repo+":latest")
 	}
 	for _, ref := range candidates {
-		if digest := inspectImageRepoDigest(ctx, env, ref); digest != "" {
+		if digest := inspectImageRepoDigest(ctx, env, ref, repo); digest != "" {
 			return digest
 		}
 	}
-	if extra := findCachedGateImageRefs(ctx, env); len(extra) > 0 {
-		for _, ref := range extra {
-			if digest := inspectImageRepoDigest(ctx, env, ref); digest != "" {
-				return digest
-			}
+	for _, ref := range findCachedRoleImageRefs(ctx, env, repo) {
+		if digest := inspectImageRepoDigest(ctx, env, ref, repo); digest != "" {
+			return digest
 		}
 	}
-	return fallback
+	return ""
 }
 
-func inspectImageRepoDigest(ctx context.Context, env *gateRuntime.ContainerEnv, ref string) string {
+func inspectImageRepoDigest(ctx context.Context, env *gateRuntime.ContainerEnv, ref, repo string) string {
 	cmd := exec.CommandContext(ctx, env.Binary, "image", "inspect", "--format", "{{range .RepoDigests}}{{.}}\n{{end}}", ref)
 	cmd.Env = env.SubprocessEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	return selectRepoDigest(string(out))
+	return selectRepoDigest(string(out), repo)
 }
 
-func selectRepoDigest(raw string) string {
-	for _, line := range strings.Split(raw, "\n") {
-		d := strings.TrimSpace(line)
-		if strings.HasPrefix(d, defaultGateImageRepo+"@sha256:") {
-			return d
+func selectRepoDigest(raw, repo string) string {
+	if repo != "" {
+		for _, line := range strings.Split(raw, "\n") {
+			d := strings.TrimSpace(line)
+			if strings.HasPrefix(d, repo+"@sha256:") {
+				return d
+			}
 		}
 	}
 	for _, line := range strings.Split(raw, "\n") {
@@ -383,7 +394,7 @@ func selectRepoDigest(raw string) string {
 	return ""
 }
 
-func findCachedGateImageRefs(ctx context.Context, env *gateRuntime.ContainerEnv) []string {
+func findCachedRoleImageRefs(ctx context.Context, env *gateRuntime.ContainerEnv, repo string) []string {
 	cmd := exec.CommandContext(ctx, env.Binary, "images", "--format", "{{.Repository}}:{{.Tag}}")
 	cmd.Env = env.SubprocessEnv()
 	out, err := cmd.Output()
@@ -393,7 +404,7 @@ func findCachedGateImageRefs(ctx context.Context, env *gateRuntime.ContainerEnv)
 	var refs []string
 	for _, line := range strings.Split(string(out), "\n") {
 		ref := strings.TrimSpace(line)
-		if strings.HasPrefix(ref, defaultGateImageRepo+":") && !strings.HasSuffix(ref, ":<none>") {
+		if strings.HasPrefix(ref, repo+":") && !strings.HasSuffix(ref, ":<none>") {
 			refs = append(refs, ref)
 		}
 	}
@@ -402,13 +413,18 @@ func findCachedGateImageRefs(ctx context.Context, env *gateRuntime.ContainerEnv)
 
 func removeLocalGateImage(ctx context.Context, env *gateRuntime.ContainerEnv) bool {
 	removedAny := false
-	targets := []string{"rtam-gates:local"}
+	targets := []string{
+		"rtam-gates-core:local",
+		"rtam-gates-dast:local",
+		"rtam-gates-ui:local",
+		"rtam-gates:local",
+	}
 	listCmd := exec.CommandContext(ctx, env.Binary, "images", "--format", "{{.Repository}}:{{.Tag}}")
 	listCmd.Env = env.SubprocessEnv()
 	if out, err := listCmd.Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			ref := strings.TrimSpace(line)
-			if strings.HasPrefix(ref, "ghcr.io/vrajeshshah/rtam-gates:") {
+			if strings.HasPrefix(ref, gates.GateImageRepoPrefix) || strings.HasPrefix(ref, "ghcr.io/vrajeshshah/rtam-gates:") {
 				targets = append(targets, ref)
 			}
 		}

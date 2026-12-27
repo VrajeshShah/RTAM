@@ -469,8 +469,8 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if _, err := extractToolBinaryIfArchive("x.tar.gz", "bin", []byte("not-a-gzip")); err == nil {
 		t.Fatal("expected invalid gzip error")
 	}
-	_ = RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImage: "ghcr.io/vrajeshshah/rtam-gates@sha256:0123456789abcdef"})
-	_ = RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImage: "rtam-gates:dev"})
+	_ = RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImages: config.GateImagesConfig{Core: "ghcr.io/vrajeshshah/rtam-gates-core@sha256:0123456789abcdef"}})
+	_ = RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImages: config.GateImagesConfig{Core: "rtam-gates-core:dev"}})
 
 	// VerifyFull initial-round failure budget + VerifyCommit non-ancestor invalidation.
 	badBranchRepo, badEng := setupTestEngine(t, gates.GateHooks{
@@ -604,7 +604,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	_ = os.Chmod(filepath.Join(staleBin, "docker"), 0o755)
 	t.Setenv("PATH", staleBin+":"+os.Getenv("PATH"))
 	t.Setenv("RTAM_CONTAINER_RUNTIME", "docker")
-	_ = RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImage: "img:1"})
+	_ = RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImages: config.GateImagesConfig{Core: "img:1"}})
 	// VerifyFast / VerifyFull / CheckAudit on invalid state errors.
 	if _, err := fullEng.VerifyFull(ctx, "missing-run", nil); err == nil {
 		t.Fatal("expected VerifyFull missing run error")

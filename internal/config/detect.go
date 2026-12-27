@@ -97,18 +97,31 @@ func ApplyServiceProfileToTemplate(raw []byte, profile ServiceProfile) []byte {
 	return []byte(strings.Join(lines, "\n"))
 }
 
-// ApplyGateImageToTemplate replaces or comments out the top-level gate_image line in a starter template YAML.
-// Passing an empty gateImage leaves it commented out so RTAM automatically matches its installed version.
-func ApplyGateImageToTemplate(raw []byte, gateImage string) []byte {
-	gateImage = strings.TrimSpace(gateImage)
-	targetLine := `# gate_image: ""  # optional @sha256 pin for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates:<rtam version>`
-	if gateImage != "" {
-		targetLine = `gate_image: "` + gateImage + `"`
+// ApplyGateImagesToTemplate updates or leaves commented the top-level gate_images block in a starter template YAML.
+// Empty fields leave gate_images commented so RTAM automatically tracks ghcr.io/vrajeshshah/rtam-gates-<role>:<rtam version>.
+func ApplyGateImagesToTemplate(raw []byte, imgs GateImagesConfig) []byte {
+	core := strings.TrimSpace(imgs.Core)
+	dast := strings.TrimSpace(imgs.DAST)
+	ui := strings.TrimSpace(imgs.UI)
+	block := `# gate_images:  # optional @sha256 pins for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:<rtam version>`
+	if core != "" || dast != "" || ui != "" {
+		lines := []string{"gate_images:"}
+		if core != "" {
+			lines = append(lines, `  core: "`+core+`"`)
+		}
+		if dast != "" {
+			lines = append(lines, `  dast: "`+dast+`"`)
+		}
+		if ui != "" {
+			lines = append(lines, `  ui: "`+ui+`"`)
+		}
+		block = strings.Join(lines, "\n")
 	}
 	lines := strings.Split(string(raw), "\n")
 	for i, line := range lines {
-		if strings.HasPrefix(line, "gate_image:") || strings.HasPrefix(line, "# gate_image:") {
-			lines[i] = targetLine
+		if strings.HasPrefix(line, "gate_images:") || strings.HasPrefix(line, "# gate_images:") ||
+			strings.HasPrefix(line, "gate_image:") || strings.HasPrefix(line, "# gate_image:") {
+			lines[i] = block
 			return []byte(strings.Join(lines, "\n"))
 		}
 	}

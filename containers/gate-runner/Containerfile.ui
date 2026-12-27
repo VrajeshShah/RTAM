@@ -1,0 +1,20 @@
+# RTAM UI Runtime Audit Runner (Playwright + Chromium + axe-core — pulled only when has_ui=true)
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ARG VERSION=dev
+ARG PLAYWRIGHT_VERSION=1.52.0
+ARG AXE_PLAYWRIGHT_VERSION=4.10.2
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.title="rtam-gates-ui"
+
+WORKDIR /opt/rtam-ui
+ENV NODE_PATH=/opt/rtam-ui/node_modules \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+RUN npm init -y >/dev/null 2>&1 && \
+    npm install --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}" "@axe-core/playwright@${AXE_PLAYWRIGHT_VERSION}" && \
+    npx playwright install chromium --with-deps && \
+    rm -rf /var/lib/apt/lists/* /root/.npm && \
+    chmod -R a+rX /opt/rtam-ui /ms-playwright
+
+WORKDIR /workspace
+RUN node -e "require('playwright'); require('@axe-core/playwright'); console.log('ui runner ok')"

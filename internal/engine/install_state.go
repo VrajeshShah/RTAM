@@ -133,7 +133,10 @@ func DetectExistingUserSkillTargets() []string {
 	}
 	var found []string
 	for _, t := range canonicalSkillOrder {
-		skillDir, _ := userSkillPaths(t, home)
+		skillDir, ok := userSkillPaths(t, home)
+		if !ok {
+			continue
+		}
 		parentDir := userHarnessParentDir(t, home)
 		if isDir(skillDir) || isDir(parentDir) {
 			found = append(found, t)

@@ -153,7 +153,7 @@ Commands:
   rtam review     Review a PR or branch diff (includes anti-downgrade check)
   rtam verify     Run authoritative CI gate (rtam verify --ci)
   rtam upgrade    Upgrade binary (SHA-256 verified), sync skills, pull gate image
-  rtam uninstall  Remove ~/.rtam/, user skills, and cached rtam-gates images
+  rtam uninstall  Remove ~/.rtam/, user skills, and cached rtam-gates-{core,dast,ui} images
   rtam version    Print installed version
   rtam run <step> Run AI-agent workflow & diagnostic steps (see: rtam run help)`)
 }
@@ -162,7 +162,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
 	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
 	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
-	pinImage := fsFlags.Bool("pin-image", false, "pin gate_image to the locally cached @sha256 digest (for strict --ci reproducibility)")
+	pinImage := fsFlags.Bool("pin-image", false, "pin gate_images.{core,dast,ui} to locally cached @sha256 digests (for strict --ci reproducibility)")
 	force := fsFlags.Bool("force", false, "overwrite an existing rtam config when updating --type")
 	root := fsFlags.String("root", ".", "target service directory")
 	if err := fsFlags.Parse(args); err != nil {
@@ -186,13 +186,13 @@ func cmdInit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	gateImage := ""
+	var gateImages config.GateImagesConfig
 	if *pinImage {
-		gateImage = engine.ResolveDefaultGateImage(ctx)
+		gateImages = engine.ResolveDefaultGateImages(ctx)
 	}
 	spec := initConfigSpec{
 		CfgPath: cfgPath, ServiceDir: absRoot, Stack: stack, Profile: profile,
-		GateImage: gateImage, Perm: perm, Team: *team, Force: *force,
+		GateImages: gateImages, Perm: perm, Team: *team, Force: *force,
 	}
 	return writeInitConfig(spec)
 }
@@ -229,7 +229,7 @@ type initConfigSpec struct {
 	ServiceDir string
 	Stack      string
 	Profile    config.ServiceProfile
-	GateImage  string
+	GateImages config.GateImagesConfig
 	Perm       os.FileMode
 	Team       bool
 	Force      bool
@@ -248,7 +248,7 @@ func writeInitConfig(spec initConfigSpec) error {
 		return err
 	}
 	raw = config.ApplyServiceProfileToTemplate(raw, spec.Profile)
-	raw = config.ApplyGateImageToTemplate(raw, spec.GateImage)
+	raw = config.ApplyGateImagesToTemplate(raw, spec.GateImages)
 	if merged, _, merr := config.MergeExistingConfigYAML(raw, detectedExcluded); merr == nil {
 		raw = merged
 	}
@@ -259,11 +259,11 @@ func writeInitConfig(spec initConfigSpec) error {
 	if spec.Team {
 		modeLabel = "team"
 	}
-	gateLabel := spec.GateImage
+	gateLabel := spec.GateImages.Core
 	if gateLabel == "" {
-		gateLabel = engine.DefaultVersionedGateImage() + " (auto-tracks rtam version)"
+		gateLabel = "ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:" + engine.RTAMVersion + " (auto-tracks rtam version)"
 	}
-	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v, gate_image=%s; reason: %s)\n",
+	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v, gate_images=%s; reason: %s)\n",
 		modeLabel, spec.CfgPath, spec.Stack, spec.Profile.Type, spec.Profile.ExposedSurfaces, gateLabel, spec.Profile.Reason)
 	if spec.Profile.NeedsConfirmation {
 		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\nInspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
@@ -799,7 +799,7 @@ func executeVerifyGatePipeline(ctx context.Context, vctx *verifyExecCtx) (map[st
 	}
 	entries := vctx.Net.Entries
 	if len(entries) > 0 {
-		if err := gates.RunScopedGitleaks(ctx, vctx.Eng.Git.RepoRoot, filepath.Join(tmpVerifyDir, "tmp-gitleaks"), vctx.Config.GateImage, vctx.Opts.CIMode, entries); err != nil {
+		if err := gates.RunScopedGitleaks(ctx, vctx.Eng.Git.RepoRoot, filepath.Join(tmpVerifyDir, "tmp-gitleaks"), vctx.Config.CoreImage(), vctx.Opts.CIMode, entries); err != nil {
 			return nil, err
 		}
 		gateResults["gitleaks"] = "PASS"
@@ -851,7 +851,7 @@ func outputVerifyEvidence(vctx *verifyExecCtx, gateResults map[string]string) er
 	}
 	evDoc, err := engine.BuildEvidence(engine.EvidenceInput{
 		State: st, Authority: authority, CommitSHA: vctx.HeadSHA, RTAMVersion: version,
-		GateImageDigest: vctx.Config.GateImage, BreakGlass: vctx.BGInfo.Active,
+		GateImageDigest: vctx.Config.CoreImage(), BreakGlass: vctx.BGInfo.Active,
 		BGIncident: vctx.BGInfo.IncidentID, BGReason: vctx.BGInfo.Reason,
 	})
 	if err != nil {
@@ -1063,11 +1063,11 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	gateImage := ""
+	var gateImgs config.GateImagesConfig
 	if eng, lerr := loadEngine(ctx, "", false); lerr == nil {
-		gateImage = eng.Loaded.Config.GateImage
+		gateImgs = eng.Loaded.Config.GateImages
 	}
-	plan := engine.BuildSetupPlan(ctx, stacks, modeInput, gateImage, platformRoot)
+	plan := engine.BuildSetupPlan(ctx, stacks, modeInput, gateImgs, platformRoot)
 	if *jsonOut {
 		return printJSON(plan)
 	}
@@ -1238,7 +1238,7 @@ func runSetupCommands(ctx context.Context, pendingCmds []string, containerCmd, p
 func cmdUninstall(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	autoYes := fsFlags.Bool("yes", false, "skip confirmation prompt")
-	removeImage := fsFlags.Bool("remove-image", false, "also remove local rtam-gates:local and ghcr.io/vrajeshshah/rtam-gates:* images")
+	removeImage := fsFlags.Bool("remove-image", false, "also remove local rtam-gates-{core,dast,ui}:local and ghcr.io/vrajeshshah/rtam-gates-* images")
 	removeBinary := fsFlags.Bool("remove-binary", false, "also remove the rtam executable itself if writable")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON")
 	if err := fsFlags.Parse(args); err != nil {
@@ -1302,6 +1302,18 @@ func loadEngine(ctx context.Context, rootOverride string, ciMode bool) (*engine.
 	return loadEngineForRun(ctx, rootOverride, "", ciMode)
 }
 
+func applyDefaultGateImages(cfg *config.RepoConfig) {
+	if strings.TrimSpace(cfg.GateImages.Core) == "" || strings.Contains(cfg.GateImages.Core, "REPLACE_WITH_PINNED_DIGEST") {
+		cfg.GateImages.Core = engine.DefaultVersionedGateImage(gates.ImageRoleCore)
+	}
+	if strings.TrimSpace(cfg.GateImages.DAST) == "" || strings.Contains(cfg.GateImages.DAST, "REPLACE_WITH_PINNED_DIGEST") {
+		cfg.GateImages.DAST = engine.DefaultVersionedGateImage(gates.ImageRoleDAST)
+	}
+	if strings.TrimSpace(cfg.GateImages.UI) == "" && strings.TrimSpace(cfg.UI.RunnerImage) == "" {
+		cfg.GateImages.UI = engine.DefaultVersionedGateImage(gates.ImageRoleUI)
+	}
+}
+
 func loadEngineForRun(ctx context.Context, rootOverride, runID string, ciMode bool) (*engine.Engine, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -1319,8 +1331,8 @@ func loadEngineForRun(ctx context.Context, rootOverride, runID string, ciMode bo
 	if err != nil {
 		return nil, err
 	}
-	if !ciMode && (strings.TrimSpace(loaded.Config.GateImage) == "" || strings.Contains(loaded.Config.GateImage, "REPLACE_WITH_PINNED_DIGEST")) {
-		loaded.Config.GateImage = engine.DefaultVersionedGateImage()
+	if !ciMode {
+		applyDefaultGateImages(&loaded.Config)
 	}
 	eng := &engine.Engine{
 		Git:    gitClient,

@@ -99,10 +99,10 @@ func TestPerformUpgradeLifecycleAndSkillSync(t *testing.T) {
 	if _, err := ParseChecksumForAsset("short  "+asset+"\n", asset); err == nil {
 		t.Fatal("expected UPGRADE_CHECKSUM_INVALID")
 	}
-	if got := selectRepoDigest("docker.io/other@sha256:1111\nghcr.io/vrajeshshah/rtam-gates@sha256:2222\n"); got != "ghcr.io/vrajeshshah/rtam-gates@sha256:2222" {
+	if got := selectRepoDigest("docker.io/other@sha256:1111\nghcr.io/vrajeshshah/rtam-gates-core@sha256:2222\n", "ghcr.io/vrajeshshah/rtam-gates-core"); got != "ghcr.io/vrajeshshah/rtam-gates-core@sha256:2222" {
 		t.Fatalf("unexpected selectRepoDigest result: %q", got)
 	}
-	if got := selectRepoDigest("no-digest-here\n"); got != "" {
+	if got := selectRepoDigest("no-digest-here\n", "ghcr.io/vrajeshshah/rtam-gates-core"); got != "" {
 		t.Fatalf("expected empty selectRepoDigest, got %q", got)
 	}
 }

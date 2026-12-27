@@ -79,7 +79,7 @@ type RepoConfig struct {
 	SchemaVersion     int                `yaml:"schema_version" json:"schema_version"`
 	Stack             string             `yaml:"stack" json:"stack"`
 	Owners            []string           `yaml:"owners,omitempty" json:"owners,omitempty"`
-	GateImage         string             `yaml:"gate_image,omitempty" json:"gate_image,omitempty"`
+	GateImages        GateImagesConfig   `yaml:"gate_images,omitempty" json:"gate_images,omitempty"`
 	Service           ServiceConfig      `yaml:"service" json:"service"`
 	AllowedPaths      []string           `yaml:"allowed_paths,omitempty" json:"allowed_paths,omitempty"`
 	ProtectedPaths    []string           `yaml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
@@ -97,6 +97,41 @@ type RepoConfig struct {
 	UI                UIConfig           `yaml:"ui,omitempty" json:"ui,omitempty"`
 	Perf              PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
 }
+
+// GateImagesConfig holds optional per-role @sha256 image pins for strict --ci reproducibility.
+// When omitted, RTAM resolves ghcr.io/vrajeshshah/rtam-gates-<role>:<rtam version>.
+type GateImagesConfig struct {
+	Core string `yaml:"core,omitempty" json:"core,omitempty"`
+	DAST string `yaml:"dast,omitempty" json:"dast,omitempty"`
+	UI   string `yaml:"ui,omitempty" json:"ui,omitempty"`
+}
+
+// ImageForRole returns the configured image pin for role ("core", "dast", or "ui").
+func (c *RepoConfig) ImageForRole(role string) string {
+	if c == nil {
+		return ""
+	}
+	switch role {
+	case "dast":
+		return c.GateImages.DAST
+	case "ui":
+		if c.GateImages.UI != "" {
+			return c.GateImages.UI
+		}
+		return c.UI.RunnerImage
+	default:
+		return c.GateImages.Core
+	}
+}
+
+// CoreImage returns the configured core gate image reference (or empty if unpinned).
+func (c *RepoConfig) CoreImage() string { return c.ImageForRole("core") }
+
+// DASTImage returns the configured DAST gate image reference (or empty if unpinned).
+func (c *RepoConfig) DASTImage() string { return c.ImageForRole("dast") }
+
+// UIImage returns the configured UI gate image reference (or empty if unpinned).
+func (c *RepoConfig) UIImage() string { return c.ImageForRole("ui") }
 
 // UIConfig holds optional repository-level design governance pointers and runtime audit settings.
 type UIConfig struct {

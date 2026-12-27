@@ -31,7 +31,7 @@ jobs:
         run: ./bin/rtam run eval --cases evals/cases
 
   container-self-gates:
-    name: Container Build & Full-Repo Gate Scan
+    name: Build Core/DAST Images & Full-Repo Gate Scan
     needs: go-test-and-eval
     runs-on: ubuntu-latest
     steps:
@@ -41,33 +41,47 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build rtam-gates container image
+      - name: Build rtam-gates-core container image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: containers/gate-runner
-          file: containers/gate-runner/Containerfile
+          file: containers/gate-runner/Containerfile.core
           load: true
-          tags: rtam-gates:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: rtam-gates-core:ci
+          build-args: VERSION=ci
+          cache-from: type=gha,scope=rtam-core
+          cache-to: type=gha,scope=rtam-core,mode=max
 
-      - name: Verify Python gate tools inside container
-        run: docker run --rm rtam-gates:ci sh -c "lizard --version && schemathesis --version"
+      - name: Build rtam-gates-dast container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: containers/gate-runner
+          file: containers/gate-runner/Containerfile.dast
+          load: true
+          tags: rtam-gates-dast:ci
+          build-args: VERSION=ci
+          cache-from: type=gha,scope=rtam-dast
+          cache-to: type=gha,scope=rtam-dast,mode=max
+
+      - name: Verify tool versions inside role images
+        run: |
+          docker run --rm rtam-gates-core:ci sh -c "lizard --version && jscpd --version"
+          docker run --rm rtam-gates-dast:ci sh -c "schemathesis --version && nuclei -version"
 
       - name: Run OPA / Conftest policy unit tests
-        run: docker run --rm -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates:ci conftest verify -p /policies
+        run: docker run --rm -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates-core:ci conftest verify -p /policies
 
       - name: Run OpenGrep, Gitleaks, JSCPD & OSV across entire repo
         run: |
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci opengrep scan --config /opt/rtam/rules/opengrep --error --quiet /workspace/cmd /workspace/internal
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci gitleaks dir /workspace --no-banner
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci jscpd --min-lines 25 --reporters console --threshold 5 --ignore "**/*_test.go" /workspace/cmd /workspace/internal
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci osv-scanner scan -L /workspace/go.mod
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates:ci sh -c "osv-scanner scan --format cyclonedx-1-5 -L /workspace/go.mod | conftest test --parser json -p /policies/licenses.rego -"
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci opengrep scan --config /opt/rtam/rules/opengrep --error --quiet /workspace/cmd /workspace/internal
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci gitleaks dir /workspace --no-banner
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci jscpd --min-lines 25 --reporters console --threshold 5 --ignore "**/*_test.go" /workspace/cmd /workspace/internal
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci osv-scanner scan -L /workspace/go.mod
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates-core:ci sh -c "osv-scanner scan --format cyclonedx-1-5 -L /workspace/go.mod | conftest test --parser json -p /policies/licenses.rego -"
 
       - name: Enforce Lizard complexity ceilings across all Go functions
         run: |
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates:ci python3 -c '
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci python3 -c '
           import csv, subprocess, sys
           out = subprocess.check_output(["lizard", "-ENS", "--csv", "-x", "*_test.go", "/workspace/cmd", "/workspace/internal"], text=True)
           bad = []
@@ -88,8 +102,45 @@ jobs:
               sys.exit(1)
           '
 
+  ui-image-build:
+    name: Build UI Runner Image (on UI changes only)
+    needs: go-test-and-eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Check whether UI runner files changed
+        id: diff
+        run: |
+          CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo 'containers/gate-runner/Containerfile.ui')"
+          if printf '%s\n' "$CHANGED" | grep -qE '^(containers/gate-runner/Containerfile\.ui|internal/gates/runtime/ui_runtime\.go|templates/ui-audit\.mjs)$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No UI runner changes detected; skipping Chromium image build."
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.diff.outputs.run == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build rtam-gates-ui container image
+        if: steps.diff.outputs.run == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: containers/gate-runner
+          file: containers/gate-runner/Containerfile.ui
+          load: true
+          tags: rtam-gates-ui:ci
+          build-args: VERSION=ci
+          cache-from: type=gha,scope=rtam-ui
+          cache-to: type=gha,scope=rtam-ui,mode=max
+
   real-container-smoke:
-    name: Real Docker Smoke (TS/Vitest + OpenAPI DAST)
+    name: Real Docker Smoke (TS/Vitest on Core + OpenAPI DAST on DAST)
     needs: container-self-gates
     runs-on: ubuntu-latest
     env:
@@ -106,19 +157,30 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Load cached rtam-gates:ci image
+      - name: Load cached rtam-gates-core:ci image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: containers/gate-runner
-          file: containers/gate-runner/Containerfile
+          file: containers/gate-runner/Containerfile.core
           load: true
-          tags: rtam-gates:ci
-          cache-from: type=gha
+          tags: rtam-gates-core:ci
+          build-args: VERSION=ci
+          cache-from: type=gha,scope=rtam-core
+
+      - name: Load cached rtam-gates-dast:ci image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: containers/gate-runner
+          file: containers/gate-runner/Containerfile.dast
+          load: true
+          tags: rtam-gates-dast:ci
+          build-args: VERSION=ci
+          cache-from: type=gha,scope=rtam-dast
 
       - name: Build rtam CLI
         run: make build
 
-      - name: Smoke test parallel TS/Vitest + Docker jscpd/opengrep/gitleaks/lizard
+      - name: Smoke test parallel TS/Vitest + Core Docker jscpd/opengrep/gitleaks/lizard
         run: |
           set -euo pipefail
           RTAM_BIN="$PWD/bin/rtam"
@@ -138,7 +200,8 @@ jobs:
           cat > rtam.yaml <<'EOF'
           schema_version: 1
           stack: typescript
-          gate_image: "rtam-gates:ci"
+          gate_images:
+            core: "rtam-gates-core:ci"
           service:
             type: library
             exposed_surfaces: ["none"]
@@ -161,7 +224,7 @@ jobs:
           printf 'import { describe, expect, it } from "vitest";\nimport { add, mul } from "./add";\ndescribe("math", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); it("muls", () => { expect(mul(2, 3)).toBe(6); }); });\n' > src/add.test.ts
           "$RTAM_BIN" run fast --run-id "$RUN_ID" --root "$TS_DIR" --json
 
-      - name: Smoke test real Dockerfile.dast (network alias + /zap/wrk + ZAP/Nuclei/Schemathesis + cleanup)
+      - name: Smoke test real Dockerfile.dast on Core + DAST images (zero orphans)
         run: |
           set -euo pipefail
           RTAM_BIN="$PWD/bin/rtam"
@@ -233,7 +296,9 @@ jobs:
           cat > rtam.yaml <<'EOF'
           schema_version: 1
           stack: python
-          gate_image: "rtam-gates:ci"
+          gate_images:
+            core: "rtam-gates-core:ci"
+            dast: "rtam-gates-dast:ci"
           service:
             type: http-api
             exposed_surfaces: ["http"]

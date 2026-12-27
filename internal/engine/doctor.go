@@ -59,10 +59,10 @@ func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
 
 	// 2. Container runtime & stale rtam-run-id resources.
 	env, cerr := gateRuntime.DetectContainerEnv(ctx)
-	gateImage := ""
+	var gateImgs config.GateImagesConfig
 	stack := ""
 	if cfg != nil {
-		gateImage = cfg.GateImage
+		gateImgs = cfg.GateImages
 		stack = cfg.Stack
 	}
 	if cerr != nil {
@@ -91,23 +91,17 @@ func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
 		}
 	}
 
-	// 3. Pinned gate_image digest check.
-	if gateImage != "" {
-		if strings.Contains(gateImage, "@sha256:") && !strings.Contains(gateImage, "REPLACE_WITH_PINNED_DIGEST") {
-			rep.Checks = append(rep.Checks, DoctorCheck{Name: "gate_image", Status: "OK", TrustBoundary: "CONTAINER", Detail: gateImage})
-		} else {
-			rep.Checks = append(rep.Checks, DoctorCheck{
-				Name:          "gate_image",
-				Status:        "WARN",
-				TrustBoundary: "CONTAINER",
-				Detail:        fmt.Sprintf("gate_image %q lacks pinned @sha256: digest (required in --ci mode)", gateImage),
-			})
-		}
-	}
+	// 3. Pinned gate_images digest check (per role).
+	rep.Checks = append(rep.Checks, checkGateImagePins(gateImgs)...)
 
-	// 4. Per-tool resolution mode (Tier A vs Tier B vs FAIL).
+	// 4. Per-tool resolution mode using each tool's role-based image.
 	for _, tool := range scannerTools {
-		res, err := gates.ResolveTool(ctx, gates.ToolSpec{Name: tool}, gateImage, false)
+		role := gates.RoleForTool(tool)
+		img := gateImgs.Core
+		if role == gates.ImageRoleDAST {
+			img = gateImgs.DAST
+		}
+		res, err := gates.ResolveTool(ctx, gates.ToolSpec{Name: tool}, img, false)
 		if err != nil {
 			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "FAIL", TrustBoundary: "CONTAINER", Detail: err.Error()})
 			rep.OK = false
@@ -130,6 +124,28 @@ func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
 		rep.Checks = append(rep.Checks, checkCachedImageParity(ctx, env)...)
 	}
 	return rep
+}
+
+func checkGateImagePins(gateImgs config.GateImagesConfig) []DoctorCheck {
+	var checks []DoctorCheck
+	for _, pair := range []struct{ role, img string }{
+		{gates.ImageRoleCore, gateImgs.Core},
+		{gates.ImageRoleDAST, gateImgs.DAST},
+		{gates.ImageRoleUI, gateImgs.UI},
+	} {
+		if pair.img == "" {
+			continue
+		}
+		if strings.Contains(pair.img, "@sha256:") && !strings.Contains(pair.img, "REPLACE_WITH_PINNED_DIGEST") {
+			checks = append(checks, DoctorCheck{Name: "gate_image:" + pair.role, Status: "OK", TrustBoundary: "CONTAINER", Detail: pair.img})
+		} else {
+			checks = append(checks, DoctorCheck{
+				Name: "gate_image:" + pair.role, Status: "WARN", TrustBoundary: "CONTAINER",
+				Detail: fmt.Sprintf("gate_images.%s %q lacks pinned @sha256: digest (required in --ci mode)", pair.role, pair.img),
+			})
+		}
+	}
+	return checks
 }
 
 func checkInstallStateAndSkills() []DoctorCheck {
@@ -204,24 +220,28 @@ func checkUserSkillsDrift(st *InstallState) DoctorCheck {
 
 func checkCachedImageParity(ctx context.Context, env *gateRuntime.ContainerEnv) []DoctorCheck {
 	curVer := strings.TrimPrefix(RTAMVersion, "v")
-	wantRef := defaultGateImageRepo + ":" + curVer
-	cmd := exec.CommandContext(ctx, env.Binary, "image", "inspect", wantRef, "--format", "{{index .Config.Labels \"org.opencontainers.image.version\"}}")
-	cmd.Env = env.SubprocessEnv()
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
+	var checks []DoctorCheck
+	for _, role := range gates.AllImageRoles {
+		wantRef := gates.DefaultImageForRole(role, curVer)
+		cmd := exec.CommandContext(ctx, env.Binary, "image", "inspect", wantRef, "--format", "{{index .Config.Labels \"org.opencontainers.image.version\"}}")
+		cmd.Env = env.SubprocessEnv()
+		out, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		labelVer := strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
+		if labelVer != "" && labelVer != curVer {
+			checks = append(checks, DoctorCheck{
+				Name: "image_version:" + role, Status: "WARN", TrustBoundary: "CONTAINER",
+				Detail: fmt.Sprintf("%s has label version %q (expected %q); re-pull or remove stale local image", wantRef, labelVer, curVer),
+			})
+		} else {
+			checks = append(checks, DoctorCheck{
+				Name: "image_version:" + role, Status: "OK", TrustBoundary: "CONTAINER", Detail: wantRef,
+			})
+		}
 	}
-	labelVer := strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
-	if labelVer != "" && labelVer != curVer {
-		return []DoctorCheck{{
-			Name: "image_version", Status: "WARN", TrustBoundary: "CONTAINER",
-			Detail: fmt.Sprintf("%s has label version %q (expected %q); re-pull or remove stale local image", wantRef, labelVer, curVer),
-		}}
-	}
-	return []DoctorCheck{{
-		Name: "image_version", Status: "OK", TrustBoundary: "CONTAINER",
-		Detail: wantRef,
-	}}
+	return checks
 }
 
 func checkStackSDK(ctx context.Context, stack string) []DoctorCheck {

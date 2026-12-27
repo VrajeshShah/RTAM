@@ -28,7 +28,7 @@ func TestDoctorBootstrapAndCaptureRule(t *testing.T) {
 
 func assertDoctorAndSHA256Bootstrap(ctx context.Context, t *testing.T) {
 	t.Helper()
-	rep := RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImage: "localhost/rtam-gates:dev"})
+	rep := RunDoctor(ctx, &config.RepoConfig{Stack: "go", GateImages: config.GateImagesConfig{Core: "localhost/rtam-gates-core:dev"}})
 	if len(rep.Checks) == 0 {
 		t.Fatal("expected doctor checks")
 	}
@@ -111,7 +111,7 @@ func assertCaptureRuleAndSetup(ctx context.Context, t *testing.T, plat string) {
 	if allStacks, err := ParseSetupStacks("all"); err != nil || len(allStacks) != 5 {
 		t.Fatalf("expected 5 stacks for all, got %v (err=%v)", allStacks, err)
 	}
-	if plan := BuildSetupPlan(ctx, []string{"go", "python"}, "container", "", plat); plan.ScannerMode != "container" || len(plan.Prerequisites) == 0 {
+	if plan := BuildSetupPlan(ctx, []string{"go", "python"}, "container", config.GateImagesConfig{}, plat); plan.ScannerMode != "container" || len(plan.Prerequisites) == 0 {
 		t.Fatalf("unexpected setup plan: %+v", plan)
 	}
 }

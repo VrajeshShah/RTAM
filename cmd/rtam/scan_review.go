@@ -19,11 +19,7 @@ import (
 )
 
 func defaultGateImage() string {
-	tag := engine.RTAMVersion
-	if tag == "" || tag == "dev" {
-		tag = "latest"
-	}
-	return "ghcr.io/vrajeshshah/rtam-gates:" + tag
+	return gates.DefaultImageForRole(gates.ImageRoleCore, engine.RTAMVersion)
 }
 
 // ScanCheckResult holds the outcome of a single whole-repo read-only check.
@@ -120,10 +116,10 @@ func loadScanConfig(ctx context.Context, absRoot string, opts scanCLIOpts) (conf
 			cfg.Stack = opts.StackOverride
 		}
 		if opts.GateImage != "" {
-			cfg.GateImage = opts.GateImage
+			cfg.GateImages.Core = opts.GateImage
 		}
-		if cfg.GateImage == "" {
-			cfg.GateImage = defaultGateImage()
+		if cfg.GateImages.Core == "" {
+			cfg.GateImages.Core = defaultGateImage()
 		}
 		return cfg, loaded.ServiceRelDir
 	}
@@ -139,7 +135,7 @@ func loadScanConfig(ctx context.Context, absRoot string, opts scanCLIOpts) (conf
 	return config.RepoConfig{
 		SchemaVersion: 1,
 		Stack:         stack,
-		GateImage:     gateImg,
+		GateImages:    config.GateImagesConfig{Core: gateImg},
 		TestPaths:     defaultTestPathsForStack(stack),
 		Manifest:      config.ManifestConfig{ExcludedBuildDirs: config.DefaultExcludedBuildDirs[stack]},
 		Quality: config.QualityConfig{
@@ -210,16 +206,16 @@ type scanRunReq struct {
 
 func runWholeRepoChecks(ctx context.Context, req scanRunReq) ScanReport {
 	sc := gates.ScannerContext{
-		RepoRoot: req.Root, ServiceRelDir: req.ServiceRelDir, ReportsDir: req.ReportsDir, GateImage: req.Config.GateImage,
+		RepoRoot: req.Root, ServiceRelDir: req.ServiceRelDir, ReportsDir: req.ReportsDir, GateImage: req.Config.CoreImage(),
 	}
 	results := make([]ScanCheckResult, 5)
 	var stackResults []ScanCheckResult
 	var wg sync.WaitGroup
 	wg.Add(6)
-	go func() { defer wg.Done(); results[0] = runScanGitleaks(ctx, req.Root, req.Config.GateImage) }()
+	go func() { defer wg.Done(); results[0] = runScanGitleaks(ctx, req.Root, req.Config.CoreImage()) }()
 	go func() {
 		defer wg.Done()
-		results[1] = runScanOpenGrep(ctx, req.Root, filepath.Join(req.TmpDir, "og-rules"), req.Config.GateImage)
+		results[1] = runScanOpenGrep(ctx, req.Root, filepath.Join(req.TmpDir, "og-rules"), req.Config.CoreImage())
 	}()
 	go func() {
 		defer wg.Done()
@@ -665,8 +661,8 @@ func printUpgradeSummary(res *engine.UpgradeResult) {
 	for _, s := range res.UpdatedSkills {
 		fmt.Printf("  synced skill: %s\n", s)
 	}
-	if res.UpdatedImage != "" {
-		fmt.Printf("  updated image: %s\n", res.UpdatedImage)
+	for _, img := range res.UpdatedImages {
+		fmt.Printf("  updated image: %s\n", img)
 	}
 	for _, n := range res.Notes {
 		fmt.Printf("  note: %s\n", n)

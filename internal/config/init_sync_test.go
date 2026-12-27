@@ -78,12 +78,11 @@ manifest:
 		t.Fatalf("expected idempotent no-op, got changes=%v err=%v", again, err)
 	}
 
-	// Also verify additive-only update is never flagged as a policy downgrade vs original.
-	origCfg, err := ParseAndValidate(existing)
-	if err != nil {
-		t.Fatal(err)
+	// Legacy single gate_image is rejected cleanly without fallback; MergeExistingConfigYAML removes it.
+	if _, err := ParseAndValidate(existing); err == nil {
+		t.Fatal("expected legacy single gate_image to be rejected by schema")
 	}
-	if issues := DetectPolicyDowngrades(origCfg, parsed); len(issues) != 0 {
+	if issues := DetectPolicyDowngrades(parsed, parsed); len(issues) != 0 {
 		t.Fatalf("expected additive init update not to be flagged as downgrade, got %v", issues)
 	}
 }

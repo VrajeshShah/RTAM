@@ -82,7 +82,7 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 		if ciMode && !strings.Contains(gateImage, "@sha256:") {
 			return nil, &MissingToolError{
 				Tool: spec.Name,
-				Hint: fmt.Sprintf("gate_image %q must be pinned with @sha256: digest in --ci mode", gateImage),
+				Hint: fmt.Sprintf("gate_images.%s %q must be pinned with @sha256: digest in --ci mode", RoleForTool(spec.Name), gateImage),
 			}
 		}
 		if rt, err := DetectContainerRuntimeForImage(ctx, gateImage); err == nil {
@@ -98,7 +98,7 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 
 	return nil, &MissingToolError{
 		Tool: spec.Name,
-		Hint: fmt.Sprintf("install %s via `rtam bootstrap`, add pinned %s to PATH, or configure podman/docker with gate_image", spec.Name, spec.Name),
+		Hint: fmt.Sprintf("install %s via `rtam bootstrap`, add pinned %s to PATH, or configure podman/docker with gate_images.%s", spec.Name, spec.Name, RoleForTool(spec.Name)),
 	}
 }
 

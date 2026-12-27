@@ -159,7 +159,7 @@ func MergeExistingConfigYAML(existingRaw []byte, detectedExcluded []string) ([]b
 		changes = append(changes, "added manifest.excluded_build_dirs: "+strings.Join(added, ", "))
 	}
 	if cleaned := cleanLegacyPlaceholderGateImage(root); cleaned {
-		changes = append(changes, "removed legacy REPLACE_WITH_PINNED_DIGEST gate_image placeholder")
+		changes = append(changes, "removed deprecated single gate_image key (use gate_images.{core,dast,ui})")
 	}
 	if len(changes) == 0 {
 		return existingRaw, nil, nil
@@ -214,7 +214,7 @@ func mergeExcludedBuildDirsNode(root *yaml.Node, detected []string) []string {
 
 func cleanLegacyPlaceholderGateImage(root *yaml.Node) bool {
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == "gate_image" && strings.Contains(root.Content[i+1].Value, "REPLACE_WITH_PINNED_DIGEST") {
+		if root.Content[i].Value == "gate_image" {
 			root.Content = append(root.Content[:i], root.Content[i+2:]...)
 			return true
 		}

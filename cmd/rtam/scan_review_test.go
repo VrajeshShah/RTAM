@@ -303,7 +303,7 @@ func TestScanAndReviewHelpers(t *testing.T) {
 	printUpgradeSummary(&engine.UpgradeResult{
 		Status: "UPGRADED", PreviousVersion: "1.0.0", TargetVersion: "1.0.1",
 		BinaryPath: "/bin/rtam", UpdatedSkills: []string{"~/.claude/skills/rtam"},
-		UpdatedImage: "ghcr.io/vrajeshshah/rtam-gates:1.0.1", Notes: []string{"done"},
+		UpdatedImages: []string{"ghcr.io/vrajeshshah/rtam-gates-core:1.4.0"}, Notes: []string{"done"},
 	})
 	if err := dispatchSubcommand(context.Background(), "run", nil); err != nil {
 		t.Fatalf("dispatch run help failed: %v", err)

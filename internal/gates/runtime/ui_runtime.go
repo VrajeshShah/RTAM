@@ -78,9 +78,9 @@ func RunUIRuntimeAudit(ctx context.Context, req UIRuntimeReq) (UIRuntimeOutcome,
 	if req.Config == nil || !req.Config.UI.RuntimeEnabled {
 		return UIRuntimeOutcome{Status: "SKIPPED", Reason: "ui.runtime_enabled is false"}, nil
 	}
-	runnerImg := strings.TrimSpace(req.Config.UI.RunnerImage)
+	runnerImg := strings.TrimSpace(req.Config.UIImage())
 	if runnerImg == "" {
-		return UIRuntimeOutcome{Status: "SKIPPED", Reason: "ui.runner_image not configured"}, nil
+		return UIRuntimeOutcome{Status: "SKIPPED", Reason: "gate_images.ui / ui.runner_image not configured"}, nil
 	}
 	baseURL := resolveUIBaseURL(req)
 	if baseURL == "" {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rtam-dev/rtam/internal/gates"
 	gateRuntime "github.com/rtam-dev/rtam/internal/gates/runtime"
 )
 
@@ -45,7 +46,7 @@ type UpgradeResult struct {
 	BinaryPath      string   `json:"binary_path,omitempty"`
 	SHA256          string   `json:"sha256,omitempty"`
 	UpdatedSkills   []string `json:"updated_skills,omitempty"`
-	UpdatedImage    string   `json:"updated_image,omitempty"`
+	UpdatedImages   []string `json:"updated_images,omitempty"`
 	Notes           []string `json:"notes,omitempty"`
 }
 
@@ -205,11 +206,9 @@ func finalizePostUpgradeSteps(ctx context.Context, opts UpgradeOptions, exePath,
 		}
 	}
 	if !opts.SkipImage {
-		if img, note := pullImageIfCached(ctx, ver); img != "" {
-			res.UpdatedImage = img
-		} else if note != "" {
-			res.Notes = append(res.Notes, note)
-		}
+		imgs, notes := pullImagesIfCached(ctx, ver)
+		res.UpdatedImages = imgs
+		res.Notes = append(res.Notes, notes...)
 	}
 }
 
@@ -365,21 +364,27 @@ func runNewBinarySkillSync(ctx context.Context, exePath string) ([]string, strin
 	return nil, "warning: could not parse skill sync output (run `rtam upgrade --sync-skills-only`)"
 }
 
-func pullImageIfCached(ctx context.Context, ver string) (string, string) {
+func pullImagesIfCached(ctx context.Context, ver string) ([]string, []string) {
 	env, err := gateRuntime.DetectContainerEnv(ctx)
 	if err != nil {
-		return "", ""
+		return nil, nil
 	}
-	qCmd := exec.CommandContext(ctx, env.Binary, "images", "-q", "ghcr.io/vrajeshshah/rtam-gates")
-	qCmd.Env = env.SubprocessEnv()
-	if qOut, qerr := qCmd.Output(); qerr != nil || strings.TrimSpace(string(qOut)) == "" {
-		return "", ""
+	var updated, notes []string
+	for _, role := range gates.AllImageRoles {
+		repo := gates.ImageRepoForRole(role)
+		qCmd := exec.CommandContext(ctx, env.Binary, "images", "-q", repo)
+		qCmd.Env = env.SubprocessEnv()
+		if qOut, qerr := qCmd.Output(); qerr != nil || strings.TrimSpace(string(qOut)) == "" {
+			continue
+		}
+		target := repo + ":" + ver
+		pCmd := exec.CommandContext(ctx, env.Binary, "pull", target)
+		pCmd.Env = env.SubprocessEnv()
+		if pOut, perr := pCmd.CombinedOutput(); perr != nil {
+			notes = append(notes, fmt.Sprintf("warning: failed to pull %s: %v (%s)", target, perr, strings.TrimSpace(string(pOut))))
+			continue
+		}
+		updated = append(updated, target)
 	}
-	target := "ghcr.io/vrajeshshah/rtam-gates:" + ver
-	pCmd := exec.CommandContext(ctx, env.Binary, "pull", target)
-	pCmd.Env = env.SubprocessEnv()
-	if pOut, perr := pCmd.CombinedOutput(); perr != nil {
-		return "", fmt.Sprintf("warning: failed to pull %s: %v (%s)", target, perr, strings.TrimSpace(string(pOut)))
-	}
-	return target, ""
+	return updated, notes
 }

@@ -56,7 +56,7 @@ func buildLiveGateHooks(opts liveHooksOptions) gates.GateHooks {
 			if len(entries) == 0 {
 				return nil
 			}
-			return gates.RunScopedGitleaks(ctx, opts.Git.RepoRoot, dir, opts.Loaded.Config.GateImage, opts.CIMode, entries)
+			return gates.RunScopedGitleaks(ctx, opts.Git.RepoRoot, dir, opts.Loaded.Config.CoreImage(), opts.CIMode, entries)
 		},
 		RunDependencyScan: func(ctx context.Context, curEntries []state.ChangedEntry) (string, error) {
 			tmpPol, err := state.MkdirTemp("rtam-dep-pol-*")
@@ -67,7 +67,7 @@ func buildLiveGateHooks(opts liveHooksOptions) gates.GateHooks {
 			return gates.RunOSVAndLicenses(ctx, gates.ScannerContext{
 				RepoRoot:      opts.Git.RepoRoot,
 				ServiceRelDir: opts.Loaded.ServiceRelDir,
-				GateImage:     opts.Loaded.Config.GateImage,
+				GateImage:     opts.Loaded.Config.CoreImage(),
 				CIMode:        opts.CIMode,
 				Entries:       curEntries,
 			}, tmpPol, "", opts.Loaded.Config.RiskTriggers.Lockfiles, true)
@@ -119,7 +119,7 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 		go func() {
 			defer wg.Done()
 			start := time.Now()
-			e := gates.RunOpenGrep(ctx, opts.Git.RepoRoot, filepath.Join(runDir, "tmp-opengrep"), cfg.GateImage, opts.CIMode, entries)
+			e := gates.RunOpenGrep(ctx, opts.Git.RepoRoot, filepath.Join(runDir, "tmp-opengrep"), cfg.CoreImage(), opts.CIMode, entries)
 			gates.RecordTiming(ctx, "opengrep", start)
 			recordErr("opengrep", e)
 		}()
@@ -261,7 +261,7 @@ func launchCraftsmanshipLanes(req craftLaneReq) {
 		RepoRoot:      req.Opts.Git.RepoRoot,
 		ServiceRelDir: req.Opts.Loaded.ServiceRelDir,
 		ReportsDir:    req.ReportsDir,
-		GateImage:     req.Config.GateImage,
+		GateImage:     req.Config.CoreImage(),
 		CIMode:        req.Opts.CIMode,
 		Entries:       req.Entries,
 	}
@@ -372,7 +372,7 @@ func runFullWave1Parallel(ctx context.Context, r *runtimeGateRun, entries []stat
 
 	scCtx := gates.ScannerContext{
 		RepoRoot: r.Opts.Git.RepoRoot, ServiceRelDir: r.Opts.Loaded.ServiceRelDir,
-		ReportsDir: r.ReportsDir, GateImage: r.Config.GateImage, CIMode: r.Opts.CIMode, Entries: entries,
+		ReportsDir: r.ReportsDir, GateImage: r.Config.CoreImage(), CIMode: r.Opts.CIMode, Entries: entries,
 	}
 	p := &parallelLaneRunner{res: r.Results}
 	p.add("native_sca", ctx, func() (string, error) {

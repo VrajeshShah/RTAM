@@ -57,7 +57,7 @@ func setupTempCLIRepo(t *testing.T) (string, func()) {
 	writeCLIFile(t, filepath.Join(repo, "rtam.yaml"), strings.Join([]string{
 		"schema_version: 1",
 		"stack: go",
-		"gate_image: \"rtam-gates:local\"",
+		"gate_images:\n  core: \"rtam-gates-core:local\"\n  dast: \"rtam-gates-dast:local\"",
 		"service:",
 		"  type: cli",
 		"  exposed_surfaces: [\"none\"]",
@@ -293,7 +293,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	writeCLIFile(t, filepath.Join(repo, "rtam.yaml"), strings.Join([]string{
 		"schema_version: 1",
 		"stack: go",
-		"gate_image: \"rtam-gates:local@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
+		"gate_images:\n  core: \"rtam-gates-core:local@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
 		"service:",
 		"  type: cli",
 		"  exposed_surfaces: [\"none\"]",
@@ -529,7 +529,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	writeCLIFile(t, filepath.Join(repo, "rtam.yaml"), strings.Join([]string{
 		"schema_version: 1",
 		"stack: go",
-		"gate_image: \"rtam-gates:local@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
+		"gate_images:\n  core: \"rtam-gates-core:local@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
 		"service:",
 		"  type: cli",
 		"  exposed_surfaces: [\"none\"]",
@@ -564,7 +564,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	writeCLIFile(t, filepath.Join(repo, "rtam.yaml"), strings.Join([]string{
 		"schema_version: 1",
 		"stack: go",
-		"gate_image: \"rtam-gates:local\"",
+		"gate_images:\n  core: \"rtam-gates-core:local\"\n  dast: \"rtam-gates-dast:local\"",
 		"service:",
 		"  type: http-api",
 		"  exposed_surfaces: [\"http\"]",

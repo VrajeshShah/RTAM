@@ -62,13 +62,13 @@ func TestDetectServiceProfileAndDowngrades(t *testing.T) {
 	if !strings.Contains(string(raw), "type: cli") || !strings.Contains(string(raw), `exposed_surfaces: ["none"]`) {
 		t.Fatalf("unexpected rewritten template:\n%s", string(raw))
 	}
-	imgRaw := ApplyGateImageToTemplate([]byte("schema_version: 1\ngate_image: \"ghcr.io/org/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST\"\n"), "ghcr.io/vrajeshshah/rtam-gates@sha256:abcdef")
-	if !strings.Contains(string(imgRaw), `gate_image: "ghcr.io/vrajeshshah/rtam-gates@sha256:abcdef"`) {
-		t.Fatalf("unexpected gate_image rewrite:\n%s", string(imgRaw))
+	imgRaw := ApplyGateImagesToTemplate([]byte("schema_version: 1\n# gate_image: \"\"\n"), GateImagesConfig{Core: "ghcr.io/vrajeshshah/rtam-gates-core@sha256:abcdef"})
+	if !strings.Contains(string(imgRaw), `core: "ghcr.io/vrajeshshah/rtam-gates-core@sha256:abcdef"`) {
+		t.Fatalf("unexpected gate_images rewrite:\n%s", string(imgRaw))
 	}
-	omitRaw := ApplyGateImageToTemplate(imgRaw, "")
-	if !strings.Contains(string(omitRaw), "# gate_image:") {
-		t.Fatalf("expected commented gate_image when unpinned:\n%s", string(omitRaw))
+	omitRaw := ApplyGateImagesToTemplate([]byte("schema_version: 1\ngate_images:\n"), GateImagesConfig{})
+	if !strings.Contains(string(omitRaw), "# gate_images:") {
+		t.Fatalf("expected commented gate_images when unpinned:\n%s", string(omitRaw))
 	}
 
 	tOn, tOff := true, false
