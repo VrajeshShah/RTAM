@@ -60,6 +60,8 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		"doctor":           cmdDoctor,
 		"bootstrap":        cmdBootstrap,
 		"wiki":             cmdWiki,
+		"retro":            cmdRetro,
+		"scope-add":        cmdScopeAdd,
 		"start":            cmdStart,
 		"check-architect":  cmdCheckArchitect,
 		"save-answers":     cmdSaveAnswers,
@@ -117,6 +119,8 @@ func cmdRun(ctx context.Context, args []string) error {
 		"doctor":           cmdDoctor,
 		"bootstrap":        cmdBootstrap,
 		"wiki":             cmdWiki,
+		"retro":            cmdRetro,
+		"scope-add":        cmdScopeAdd,
 		"capture-rule":     func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":             cmdEval,
 	}

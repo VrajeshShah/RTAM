@@ -47,6 +47,7 @@ type Response struct {
 	Capabilities     map[string]bool              `json:"capabilities,omitempty"`
 	ActiveGates      []string                     `json:"active_gates,omitempty"`
 	SkippedGates     []string                     `json:"skipped_gates,omitempty"`
+	Warnings         []string                     `json:"warnings,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -516,7 +517,15 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 	if err != nil {
 		return nil, err
 	}
-	return e.finalizeVerifyFastPass(store, st, mEnd, newTier)
+	warnings, scopeErr := e.checkSurgicalDiff(store, st, mEnd.Entries, newTier)
+	if scopeErr != "" {
+		return e.handleVerifyFastFailure(store, st, newTier, mEnd.CanonicalHash, "SURGICAL_DIFF_SCOPE_VIOLATION", []string{scopeErr})
+	}
+	resp, err = e.finalizeVerifyFastPass(store, st, mEnd, newTier)
+	if resp != nil && len(warnings) > 0 {
+		resp.Warnings = append(resp.Warnings, warnings...)
+	}
+	return resp, err
 }
 
 func (e *Engine) checkInvariance(ctx context.Context, st *state.RunState, expectedManifest string) (*state.ManifestResult, error) {

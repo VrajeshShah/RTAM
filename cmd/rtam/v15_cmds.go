@@ -163,3 +163,59 @@ func cmdWikiLint(ctx context.Context, args []string) error {
 	}
 	return fmt.Errorf("wiki lint found %d issue(s)", len(issues))
 }
+
+func cmdScopeAdd(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("scope-add", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	filesFlag := fsFlags.String("files", "", "comma-separated file paths to add to target_files")
+	root := fsFlags.String("root", "", "service directory override")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" || strings.TrimSpace(*filesFlag) == "" {
+		return errors.New("--run-id and --files are required")
+	}
+	eng, err := loadEngineForRun(ctx, *root, *runID, false)
+	if err != nil {
+		return err
+	}
+	var files []string
+	for _, p := range strings.Split(*filesFlag, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			files = append(files, t)
+		}
+	}
+	resp, err := eng.ScopeAdd(ctx, *runID, files)
+	if err != nil {
+		return err
+	}
+	return printJSON(resp)
+}
+
+func cmdRetro(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("retro", flag.ContinueOnError)
+	root := fsFlags.String("root", ".", "repository root")
+	limit := fsFlags.Int("limit", 25, "max recent runs to aggregate")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	absRoot, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	rep, err := engine.BuildRetroReport(absRoot, *limit)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(rep)
+	}
+	fmt.Printf("RTAM Retro (%s): %d run(s) — %d completed, %d escalated, %d breaking waiver(s)\n",
+		rep.RepoID, rep.TotalRuns, rep.Completed, rep.Escalated, rep.BreakingWaiversApproved)
+	fmt.Printf("  attempts: fast=%d full=%d\n", rep.TotalFastAttempts, rep.TotalFullAttempts)
+	for _, r := range rep.TopReasons {
+		fmt.Printf("  top escalation: %s (%d)\n", r.Reason, r.Count)
+	}
+	return nil
+}
