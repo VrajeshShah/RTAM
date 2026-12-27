@@ -138,9 +138,12 @@ func TestDispatchBasicCommandsAndResolveBase(t *testing.T) {
 		t.Fatal("expected dotnet detectStack")
 	}
 
-	// cmdInit personal + team + with-skill + setup json + doctor json + uninstall.
-	if err := dispatchSubcommand(ctx, "init", []string{"--root", pyDir, "--with-skill", "--scope", "repo", "--target", "claude"}); err != nil {
+	// cmdInit personal + team + setup json + doctor json + uninstall.
+	if err := dispatchSubcommand(ctx, "init", []string{"--root", pyDir}); err != nil {
 		t.Fatalf("init personal failed: %v", err)
+	}
+	if err := dispatchSubcommand(ctx, "init", []string{"--root", pyDir, "--with-skill"}); err == nil {
+		t.Fatal("expected removed --with-skill flag to be rejected")
 	}
 	if err := dispatchSubcommand(ctx, "init", []string{"--team", "--root", csDir}); err != nil {
 		t.Fatalf("init team failed: %v", err)

@@ -124,7 +124,7 @@ func assertSkillsAndUninstallCleanup(ctx context.Context, t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(fakeHome, ".rtam", "cache", "tools"), 0o700)
 	_ = os.WriteFile(filepath.Join(fakeHome, ".rtam", "cache", "tools", "gitleaks"), []byte("bin"), 0o755)
 
-	userSkillDirs, err := SkillTargetDirs("user", "", "all")
+	userSkillDirs, err := SkillTargetDirs("all")
 	if err != nil || len(userSkillDirs) != 4 {
 		t.Fatalf("expected 4 user skill dirs, got %v (err=%v)", userSkillDirs, err)
 	}

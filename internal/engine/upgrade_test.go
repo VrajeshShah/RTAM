@@ -106,3 +106,52 @@ func TestPerformUpgradeLifecycleAndSkillSync(t *testing.T) {
 		t.Fatalf("expected empty selectRepoDigest, got %q", got)
 	}
 }
+
+func TestInstallStateSelfHealsMissingSkillsAndDoctorDetectsDrift(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("RTAM_HOME", filepath.Join(home, ".rtam"))
+
+	// 1. No targets recorded or detected emits explicit warning note instead of silent success.
+	updated, note, err := SyncInstalledSkills("")
+	if err != nil || len(updated) != 0 || !strings.Contains(note, "rtam setup") {
+		t.Fatalf("expected warning note when no skill targets exist, got updated=%v note=%q err=%v", updated, note, err)
+	}
+
+	// 2. Recorded target gets recreated even if its folder was deleted.
+	if err := SaveInstallState(&InstallState{
+		RTAMVersion:  RTAMVersion,
+		Stacks:       []string{"go"},
+		ScannerMode:  "container",
+		SkillTargets: []string{"claude", "antigravity"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claudeDir := filepath.Join(home, ".claude", "skills", "rtam")
+	_ = os.RemoveAll(claudeDir)
+	checks := checkInstallStateAndSkills()
+	if len(checks) != 2 || checks[1].Status != "WARN" || !strings.Contains(checks[1].Detail, "claude:missing") {
+		t.Fatalf("expected doctor skills WARN for missing claude dir, got %+v", checks)
+	}
+
+	updated, note, err = SyncInstalledSkills("")
+	if err != nil || note != "" || len(updated) != 2 {
+		t.Fatalf("expected both targets restored cleanly, got updated=%v note=%q err=%v", updated, note, err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "SKILL.md")); err != nil {
+		t.Fatalf("expected claude SKILL.md restored: %v", err)
+	}
+	checks = checkInstallStateAndSkills()
+	if checks[0].Status != "OK" || checks[1].Status != "OK" {
+		t.Fatalf("expected doctor install_state and skills OK after sync, got %+v", checks)
+	}
+
+	// 3. Stale SKILL.md is detected via content hash drift.
+	if err := os.WriteFile(filepath.Join(claudeDir, "SKILL.md"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks = checkInstallStateAndSkills()
+	if checks[1].Status != "WARN" || !strings.Contains(checks[1].Detail, "claude:outdated") {
+		t.Fatalf("expected doctor skills WARN for outdated SKILL.md, got %+v", checks)
+	}
+}

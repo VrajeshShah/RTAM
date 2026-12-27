@@ -123,7 +123,105 @@ func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
 
 	// 5. Host language SDK compatibility check.
 	rep.Checks = append(rep.Checks, checkStackSDK(ctx, stack)...)
+
+	// 6. Install manifest, user-level skill drift, and cached image version parity.
+	rep.Checks = append(rep.Checks, checkInstallStateAndSkills()...)
+	if cerr == nil {
+		rep.Checks = append(rep.Checks, checkCachedImageParity(ctx, env)...)
+	}
 	return rep
+}
+
+func checkInstallStateAndSkills() []DoctorCheck {
+	var checks []DoctorCheck
+	curVer := strings.TrimPrefix(RTAMVersion, "v")
+	st, err := LoadInstallState()
+	if err != nil {
+		checks = append(checks, DoctorCheck{
+			Name: "install_state", Status: "WARN", TrustBoundary: "HOST",
+			Detail: "missing ~/.rtam/install.json (run `rtam setup` once to record skill targets)",
+		})
+	} else if st.RTAMVersion != "" && strings.TrimPrefix(st.RTAMVersion, "v") != curVer {
+		checks = append(checks, DoctorCheck{
+			Name: "install_state", Status: "WARN", TrustBoundary: "HOST",
+			Detail: fmt.Sprintf("install.json records %s, running binary is %s (run `rtam upgrade --sync-skills-only`)", st.RTAMVersion, curVer),
+		})
+	} else {
+		checks = append(checks, DoctorCheck{
+			Name: "install_state", Status: "OK", TrustBoundary: "HOST",
+			Detail: fmt.Sprintf("rtam_version=%s targets=%s", st.RTAMVersion, strings.Join(st.SkillTargets, ",")),
+		})
+	}
+	checks = append(checks, checkUserSkillsDrift(st))
+	return checks
+}
+
+func checkUserSkillsDrift(st *InstallState) DoctorCheck {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return DoctorCheck{Name: "skills", Status: "WARN", TrustBoundary: "HOST", Detail: err.Error()}
+	}
+	var targets []string
+	if st != nil && len(st.SkillTargets) > 0 {
+		targets = st.SkillTargets
+	} else {
+		targets = DetectExistingUserSkillTargets()
+	}
+	if len(targets) == 0 {
+		return DoctorCheck{
+			Name: "skills", Status: "WARN", TrustBoundary: "HOST",
+			Detail: "no user-level RTAM skills installed (run `rtam setup` once)",
+		}
+	}
+	wantHash, herr := EmbeddedSkillHash()
+	if herr != nil {
+		return DoctorCheck{Name: "skills", Status: "WARN", TrustBoundary: "HOST", Detail: herr.Error()}
+	}
+	var drift []string
+	for _, t := range targets {
+		dir, ok := userSkillPaths(t, home)
+		if !ok {
+			continue
+		}
+		gotHash, derr := DirSkillHash(dir)
+		if derr != nil {
+			drift = append(drift, t+":missing")
+		} else if gotHash != wantHash {
+			drift = append(drift, t+":outdated")
+		}
+	}
+	if len(drift) > 0 {
+		return DoctorCheck{
+			Name: "skills", Status: "WARN", TrustBoundary: "HOST",
+			Detail: fmt.Sprintf("skill drift detected (%s) — run `rtam upgrade --sync-skills-only`", strings.Join(drift, ", ")),
+		}
+	}
+	return DoctorCheck{
+		Name: "skills", Status: "OK", TrustBoundary: "HOST",
+		Detail: fmt.Sprintf("all %d user-level skill target(s) match %s", len(targets), RTAMVersion),
+	}
+}
+
+func checkCachedImageParity(ctx context.Context, env *gateRuntime.ContainerEnv) []DoctorCheck {
+	curVer := strings.TrimPrefix(RTAMVersion, "v")
+	wantRef := defaultGateImageRepo + ":" + curVer
+	cmd := exec.CommandContext(ctx, env.Binary, "image", "inspect", wantRef, "--format", "{{index .Config.Labels \"org.opencontainers.image.version\"}}")
+	cmd.Env = env.SubprocessEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	labelVer := strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
+	if labelVer != "" && labelVer != curVer {
+		return []DoctorCheck{{
+			Name: "image_version", Status: "WARN", TrustBoundary: "CONTAINER",
+			Detail: fmt.Sprintf("%s has label version %q (expected %q); re-pull or remove stale local image", wantRef, labelVer, curVer),
+		}}
+	}
+	return []DoctorCheck{{
+		Name: "image_version", Status: "OK", TrustBoundary: "CONTAINER",
+		Detail: wantRef,
+	}}
 }
 
 func checkStackSDK(ctx context.Context, stack string) []DoctorCheck {

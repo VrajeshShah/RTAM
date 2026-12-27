@@ -164,9 +164,6 @@ func cmdInit(ctx context.Context, args []string) error {
 	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
 	pinImage := fsFlags.Bool("pin-image", false, "pin gate_image to the locally cached @sha256 digest (for strict --ci reproducibility)")
 	force := fsFlags.Bool("force", false, "overwrite an existing rtam config when updating --type")
-	withSkill := fsFlags.Bool("with-skill", false, "also install universal SKILL.md and steps/ (default already installed once via `rtam setup`)")
-	scope := fsFlags.String("scope", "user", "skill install scope: user|repo")
-	target := fsFlags.String("target", "all", "claude|antigravity|copilot|codex|all")
 	root := fsFlags.String("root", ".", "target service directory")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -197,22 +194,7 @@ func cmdInit(ctx context.Context, args []string) error {
 		CfgPath: cfgPath, ServiceDir: absRoot, Stack: stack, Profile: profile,
 		GateImage: gateImage, Perm: perm, Team: *team, Force: *force,
 	}
-	if err := writeInitConfig(spec); err != nil {
-		return err
-	}
-	if *withSkill {
-		dirs, err := engine.SkillTargetDirs(*scope, absRoot, *target)
-		if err != nil {
-			return err
-		}
-		for _, destDir := range dirs {
-			if err := engine.InstallEmbeddedSkill(destDir); err != nil {
-				return err
-			}
-			fmt.Fprintf(os.Stderr, "installed universal skill (%s scope) to %s\n", *scope, destDir)
-		}
-	}
-	return nil
+	return writeInitConfig(spec)
 }
 
 func resolveInitProfile(absRoot, stack, svcType string) (config.ServiceProfile, error) {
@@ -1091,10 +1073,16 @@ func cmdSetup(ctx context.Context, args []string) error {
 	}
 
 	printSetupSummary(plan)
+	var installedTargets []string
 	if !*skipSkill {
-		if err := installSetupSkills(*skillTarget, *autoYes); err != nil {
-			return err
+		targets, serr := installSetupSkills(*skillTarget, *autoYes)
+		if serr != nil {
+			return serr
 		}
+		installedTargets = targets
+	}
+	if err := persistSetupState(plan, installedTargets); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not save ~/.rtam/install.json: %v\n", err)
 	}
 	pendingCmds := printSetupPrereqs(plan)
 	if len(pendingCmds) > 0 {
@@ -1152,7 +1140,7 @@ func printSetupSummary(plan *engine.SetupPlan) {
 	}
 }
 
-func installSetupSkills(skillTarget string, autoYes bool) error {
+func installSetupSkills(skillTarget string, autoYes bool) ([]string, error) {
 	installSkill := autoYes
 	if !installSkill {
 		ans := engine.PromptChoice(os.Stdin, os.Stderr,
@@ -1160,19 +1148,40 @@ func installSetupSkills(skillTarget string, autoYes bool) error {
 		installSkill = strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes")
 	}
 	if !installSkill {
-		return nil
+		return nil, nil
 	}
-	dirs, err := engine.SkillTargetDirs("user", "", skillTarget)
+	targets, err := engine.ResolveSkillTargets(skillTarget)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	dirs, err := engine.SkillTargetDirs(skillTarget)
+	if err != nil {
+		return nil, err
 	}
 	for _, d := range dirs {
 		if err := engine.InstallEmbeddedSkill(d); err != nil {
-			return err
+			return nil, err
 		}
 		fmt.Printf("  installed universal skill to %s\n", d)
 	}
-	return nil
+	return targets, nil
+}
+
+func persistSetupState(plan *engine.SetupPlan, skillTargets []string) error {
+	st, err := engine.LoadInstallState()
+	if err != nil {
+		st = &engine.InstallState{SchemaVersion: 1}
+	}
+	st.RTAMVersion = strings.TrimPrefix(engine.RTAMVersion, "v")
+	st.Stacks = plan.Stacks
+	st.ScannerMode = plan.ScannerMode
+	if len(skillTargets) > 0 {
+		st.SkillTargets = skillTargets
+	}
+	if hash, herr := engine.EmbeddedSkillHash(); herr == nil {
+		st.SkillHash = hash
+	}
+	return engine.SaveInstallState(st)
 }
 
 func printSetupPrereqs(plan *engine.SetupPlan) []string {

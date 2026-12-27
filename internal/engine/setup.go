@@ -186,52 +186,23 @@ func PromptChoice(in io.Reader, out io.Writer, prompt, defVal string) string {
 	return trimmed
 }
 
-// SkillTargetDirs resolves user-level (default) or repo-local skill paths for supported AI harnesses.
-func SkillTargetDirs(scope, repoRoot, target string) ([]string, error) {
-	if scope != "repo" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		mapUser := map[string]string{
-			"claude":      filepath.Join(home, ".claude", "skills", "rtam"),
-			"antigravity": filepath.Join(home, ".gemini", "config", "skills", "rtam"),
-			"codex":       filepath.Join(home, ".agents", "skills", "rtam"),
-			"copilot":     filepath.Join(home, ".copilot", "skills", "rtam"),
-		}
-		if target == "" || target == "all" {
-			return []string{
-				mapUser["claude"],
-				mapUser["antigravity"],
-				mapUser["codex"],
-				mapUser["copilot"],
-			}, nil
-		}
-		dir, ok := mapUser[target]
-		if !ok {
-			return nil, fmt.Errorf("unknown --target %q (want claude|antigravity|copilot|codex|all)", target)
-		}
-		return []string{dir}, nil
+// SkillTargetDirs resolves user-level skill paths for supported AI harnesses.
+// Repo-level skills are intentionally unsupported; skills live once at user level.
+func SkillTargetDirs(target string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
 	}
-
-	mapRepo := map[string]string{
-		"claude":      filepath.Join(repoRoot, ".claude", "skills", "rtam"),
-		"antigravity": filepath.Join(repoRoot, ".agents", "skills", "rtam"),
-		"codex":       filepath.Join(repoRoot, ".agents", "skills", "rtam"),
-		"copilot":     filepath.Join(repoRoot, ".github", "skills", "rtam"),
+	targets, err := ResolveSkillTargets(target)
+	if err != nil {
+		return nil, err
 	}
-	if target == "" || target == "all" {
-		return []string{
-			filepath.Join(repoRoot, ".claude", "skills", "rtam"),
-			filepath.Join(repoRoot, ".agents", "skills", "rtam"),
-			filepath.Join(repoRoot, ".github", "skills", "rtam"),
-		}, nil
+	dirs := make([]string, 0, len(targets))
+	for _, t := range targets {
+		dir, _ := userSkillPaths(t, home)
+		dirs = append(dirs, dir)
 	}
-	dir, ok := mapRepo[target]
-	if !ok {
-		return nil, fmt.Errorf("unknown --target %q (want claude|antigravity|copilot|codex|all)", target)
-	}
-	return []string{dir}, nil
+	return dirs, nil
 }
 
 // InstallEmbeddedSkill writes the universal language-agnostic SKILL.md and steps/ into destDir.
@@ -453,7 +424,7 @@ func removeLocalGateImage(ctx context.Context, env *gateRuntime.ContainerEnv) bo
 }
 
 func removeUserSkillInstalls() ([]string, error) {
-	skillDirs, err := SkillTargetDirs("user", "", "all")
+	skillDirs, err := SkillTargetDirs("all")
 	if err != nil {
 		return nil, nil
 	}

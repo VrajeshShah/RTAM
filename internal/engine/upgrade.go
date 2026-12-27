@@ -49,27 +49,45 @@ type UpgradeResult struct {
 	Notes           []string `json:"notes,omitempty"`
 }
 
-// SyncInstalledSkills refreshes any already-installed user-level RTAM skill directories
-// with this binary's embedded templates/skills/rtam/ files and removes leftover .old binaries.
-func SyncInstalledSkills(exePath string) ([]string, error) {
+// SyncInstalledSkills refreshes (and recreates if missing) all recorded user-level RTAM skill directories.
+// When ~/.rtam/install.json does not exist yet, it auto-detects installed AI harness directories.
+func SyncInstalledSkills(exePath string) ([]string, string, error) {
 	if exePath != "" {
 		_ = os.Remove(exePath + ".old")
 	}
-	dirs, err := SkillTargetDirs("user", "", "all")
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	st, stErr := LoadInstallState()
+	if stErr != nil {
+		st = &InstallState{SchemaVersion: 1}
+	}
+	targets := st.SkillTargets
+	if len(targets) == 0 {
+		targets = DetectExistingUserSkillTargets()
+	}
+	if len(targets) == 0 {
+		return nil, "warning: no user-level AI skill targets recorded or detected; run `rtam setup` once to install skills", nil
 	}
 	var updated []string
-	for _, d := range dirs {
-		if info, serr := os.Stat(d); serr != nil || !info.IsDir() {
+	for _, t := range targets {
+		dir, ok := userSkillPaths(t, home)
+		if !ok {
 			continue
 		}
-		if ierr := InstallEmbeddedSkill(d); ierr != nil {
-			return updated, fmt.Errorf("sync skill %s: %w", d, ierr)
+		if ierr := InstallEmbeddedSkill(dir); ierr != nil {
+			return updated, "", fmt.Errorf("sync skill %s: %w", dir, ierr)
 		}
-		updated = append(updated, d)
+		updated = append(updated, dir)
 	}
-	return updated, nil
+	if hash, herr := EmbeddedSkillHash(); herr == nil {
+		st.SkillHash = hash
+	}
+	st.RTAMVersion = strings.TrimPrefix(RTAMVersion, "v")
+	st.SkillTargets = targets
+	_ = SaveInstallState(st)
+	return updated, "", nil
 }
 
 // PerformUpgrade downloads and verifies a release binary, atomically swaps the executable,
@@ -77,14 +95,18 @@ func SyncInstalledSkills(exePath string) ([]string, error) {
 func PerformUpgrade(ctx context.Context, opts UpgradeOptions) (*UpgradeResult, error) {
 	exePath, curVer := resolveUpgradeHost(opts)
 	if opts.SyncSkillsOnly {
-		updated, err := SyncInstalledSkills(exePath)
+		updated, note, err := SyncInstalledSkills(exePath)
 		if err != nil {
 			return nil, err
 		}
-		return &UpgradeResult{
+		res := &UpgradeResult{
 			OK: true, Status: "SKILLS_SYNCED", PreviousVersion: curVer,
 			TargetVersion: curVer, BinaryPath: exePath, UpdatedSkills: updated,
-		}, nil
+		}
+		if note != "" {
+			res.Notes = append(res.Notes, note)
+		}
+		return res, nil
 	}
 	baseURL := strings.TrimRight(opts.BaseURL, "/")
 	if baseURL == "" {
@@ -97,16 +119,21 @@ func PerformUpgrade(ctx context.Context, opts UpgradeOptions) (*UpgradeResult, e
 	ver := strings.TrimPrefix(tag, "v")
 	if !opts.Force && !opts.DryRun && ver == strings.TrimPrefix(curVer, "v") {
 		var synced []string
+		var note string
 		if !opts.SkipSkills {
-			synced, err = SyncInstalledSkills(exePath)
+			synced, note, err = SyncInstalledSkills(exePath)
 			if err != nil {
 				return nil, err
 			}
 		}
-		return &UpgradeResult{
+		res := &UpgradeResult{
 			OK: true, Status: "UP_TO_DATE", PreviousVersion: curVer,
 			TargetVersion: ver, BinaryPath: exePath, UpdatedSkills: synced,
-		}, nil
+		}
+		if note != "" {
+			res.Notes = append(res.Notes, note)
+		}
+		return res, nil
 	}
 	return executeBinaryUpgrade(ctx, opts, upgradeTarget{
 		BaseURL: baseURL, Tag: tag, Ver: ver, CurVer: curVer, ExePath: exePath,
@@ -329,9 +356,13 @@ func runNewBinarySkillSync(ctx context.Context, exePath string) ([]string, strin
 	}
 	var parsed UpgradeResult
 	if jerr := json.Unmarshal(out, &parsed); jerr == nil {
-		return parsed.UpdatedSkills, ""
+		note := ""
+		if len(parsed.Notes) > 0 {
+			note = strings.Join(parsed.Notes, "; ")
+		}
+		return parsed.UpdatedSkills, note
 	}
-	return nil, ""
+	return nil, "warning: could not parse skill sync output (run `rtam upgrade --sync-skills-only`)"
 }
 
 func pullImageIfCached(ctx context.Context, ver string) (string, string) {

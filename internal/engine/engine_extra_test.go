@@ -251,10 +251,10 @@ func assertSetupOwnershipAndStage5Helpers(ctx context.Context, t *testing.T) {
 	if _, err := ParseSetupStacks("cobol"); err == nil {
 		t.Fatal("expected unsupported stack error")
 	}
-	if dirs, err := SkillTargetDirs("user", "", "all"); err != nil || len(dirs) < 2 {
-		t.Fatalf("SkillTargetDirs user all failed: %v %v", dirs, err)
+	if dirs, err := SkillTargetDirs("all"); err != nil || len(dirs) < 2 {
+		t.Fatalf("SkillTargetDirs all failed: %v %v", dirs, err)
 	}
-	if _, err := SkillTargetDirs("user", "", "unknown"); err == nil {
+	if _, err := SkillTargetDirs("unknown"); err == nil {
 		t.Fatal("expected unknown target error")
 	}
 	if !hasHTTPSurface([]string{"grpc", "http"}) || hasHTTPSurface([]string{"none"}) {
@@ -323,13 +323,12 @@ func assertSetupOwnershipAndStage5Helpers(ctx context.Context, t *testing.T) {
 
 func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	t.Helper()
-	// SkillTargetDirs repo scope + ParseSetupStacks + checkStackSDK.
-	tmpRepo := t.TempDir()
-	if dirs, err := SkillTargetDirs("repo", tmpRepo, "all"); err != nil || len(dirs) < 2 {
-		t.Fatalf("SkillTargetDirs repo all failed: %v %v", dirs, err)
+	// ResolveSkillTargets + ParseSetupStacks + checkStackSDK.
+	if targets, err := ResolveSkillTargets("all"); err != nil || len(targets) != 4 {
+		t.Fatalf("ResolveSkillTargets all failed: %v %v", targets, err)
 	}
-	if _, err := SkillTargetDirs("repo", tmpRepo, "unknown"); err == nil {
-		t.Fatal("expected unknown repo target error")
+	if _, err := ResolveSkillTargets("unknown"); err == nil {
+		t.Fatal("expected unknown target error")
 	}
 	if got, err := ParseSetupStacks("go,csharp,go"); err != nil || len(got) != 2 || got[1] != "dotnet" {
 		t.Fatalf("ParseSetupStacks dedupe/alias failed: %v %v", got, err)
