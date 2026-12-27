@@ -25,6 +25,13 @@ func cleanSQLStatement(stmt string) string {
 	return strings.TrimSpace(s)
 }
 
+type rebuildTrack struct {
+	createIdx int
+	insertIdx int
+	dropIdx   int
+	origTable string
+}
+
 // DetectSQLiteTableRebuilds identifies tables undergoing SQLite's official ordered rebuild sequence:
 //  1. CREATE TABLE <tmp> (...)
 //  2. INSERT INTO <tmp> ... SELECT ... FROM <orig>
@@ -33,54 +40,50 @@ func cleanSQLStatement(stmt string) string {
 //
 // Any missing step, wrong source table, or out-of-order statement is rejected (not listed).
 func DetectSQLiteTableRebuilds(stmts []string) []string {
-	type rebuildTrack struct {
-		createIdx int
-		insertIdx int
-		dropIdx   int
-		origTable string
-	}
 	tracks := map[string]*rebuildTrack{}
 	rebuilt := map[string]bool{}
-
 	for i, raw := range stmts {
-		s := cleanSQLStatement(raw)
-		if s == "" {
-			continue
-		}
-		if m := reSQLCreateTable.FindStringSubmatch(s); m != nil {
-			tmp := normalizeSQLIdent(m[1])
-			tracks[tmp] = &rebuildTrack{createIdx: i, insertIdx: -1, dropIdx: -1}
-			continue
-		}
-		if m := reSQLInsertSelect.FindStringSubmatch(s); m != nil {
-			tmp, orig := normalizeSQLIdent(m[1]), normalizeSQLIdent(m[2])
-			if tr, ok := tracks[tmp]; ok && tr.createIdx < i && tmp != orig {
-				tr.insertIdx = i
-				tr.origTable = orig
-			}
-			continue
-		}
-		if m := reSQLDropTable.FindStringSubmatch(s); m != nil {
-			orig := normalizeSQLIdent(m[1])
-			for _, tr := range tracks {
-				if tr.origTable == orig && tr.insertIdx >= 0 && tr.insertIdx < i && tr.dropIdx < 0 {
-					tr.dropIdx = i
-				}
-			}
-			continue
-		}
-		if m := reSQLRenameTableTo.FindStringSubmatch(s); m != nil {
-			tmp, target := normalizeSQLIdent(m[1]), normalizeSQLIdent(m[2])
-			if tr, ok := tracks[tmp]; ok && tr.origTable == target && tr.dropIdx >= 0 && tr.dropIdx < i {
-				rebuilt[target] = true
-			}
+		if s := cleanSQLStatement(raw); s != "" {
+			applyRebuildStep(tracks, rebuilt, i, s)
 		}
 	}
-
 	var out []string
 	for name := range rebuilt {
 		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
+}
+
+func applyRebuildStep(tracks map[string]*rebuildTrack, rebuilt map[string]bool, idx int, s string) {
+	if m := reSQLCreateTable.FindStringSubmatch(s); m != nil {
+		tracks[normalizeSQLIdent(m[1])] = &rebuildTrack{createIdx: idx, insertIdx: -1, dropIdx: -1}
+		return
+	}
+	if m := reSQLInsertSelect.FindStringSubmatch(s); m != nil {
+		tmp, orig := normalizeSQLIdent(m[1]), normalizeSQLIdent(m[2])
+		if tr, ok := tracks[tmp]; ok && tr.createIdx < idx && tmp != orig {
+			tr.insertIdx = idx
+			tr.origTable = orig
+		}
+		return
+	}
+	if m := reSQLDropTable.FindStringSubmatch(s); m != nil {
+		recordRebuildDrop(tracks, normalizeSQLIdent(m[1]), idx)
+		return
+	}
+	if m := reSQLRenameTableTo.FindStringSubmatch(s); m != nil {
+		tmp, target := normalizeSQLIdent(m[1]), normalizeSQLIdent(m[2])
+		if tr, ok := tracks[tmp]; ok && tr.origTable == target && tr.dropIdx >= 0 && tr.dropIdx < idx {
+			rebuilt[target] = true
+		}
+	}
+}
+
+func recordRebuildDrop(tracks map[string]*rebuildTrack, orig string, idx int) {
+	for _, tr := range tracks {
+		if tr.origTable == orig && tr.insertIdx >= 0 && tr.insertIdx < idx && tr.dropIdx < 0 {
+			tr.dropIdx = idx
+		}
+	}
 }

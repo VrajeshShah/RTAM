@@ -52,17 +52,8 @@ func cmdApproveBreaking(ctx context.Context, args []string) error {
 	if len(st.PendingBreakingFindings) == 0 {
 		return errors.New("NO_PENDING_BREAKING_CHANGES: run `rtam run full` first")
 	}
-	fmt.Println("Pending breaking changes awaiting waiver:")
-	for _, f := range st.PendingBreakingFindings {
-		if *scope != "both" && f.Scope != *scope {
-			continue
-		}
-		fmt.Printf("  - [%s] %s (fp=%s)\n    %s\n", f.Scope, f.FilePath, f.Fingerprint, f.Summary)
-	}
-	fmt.Print("Type APPROVE to waive the listed finding(s) for this exact file digest: ")
-	line, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
-	if rerr != nil || strings.TrimSpace(line) != "APPROVE" {
-		return errors.New("breaking-change approval aborted")
+	if err := promptBreakingApproval(st.PendingBreakingFindings, *scope); err != nil {
+		return err
 	}
 	actor := os.Getenv("USER")
 	if actor == "" {
@@ -73,6 +64,22 @@ func cmdApproveBreaking(ctx context.Context, args []string) error {
 		return err
 	}
 	return printJSON(resp)
+}
+
+func promptBreakingApproval(findings []state.BreakingWaiver, scope string) error {
+	fmt.Println("Pending breaking changes awaiting waiver:")
+	for _, f := range findings {
+		if scope != "both" && f.Scope != scope {
+			continue
+		}
+		fmt.Printf("  - [%s] %s (fp=%s)\n    %s\n", f.Scope, f.FilePath, f.Fingerprint, f.Summary)
+	}
+	fmt.Print("Type APPROVE to waive the listed finding(s) for this exact file digest: ")
+	line, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
+	if rerr != nil || strings.TrimSpace(line) != "APPROVE" {
+		return errors.New("breaking-change approval aborted")
+	}
+	return nil
 }
 
 func cmdWiki(ctx context.Context, args []string) error {

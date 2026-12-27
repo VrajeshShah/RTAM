@@ -98,27 +98,7 @@ func (e *Engine) ScopeAdd(ctx context.Context, runID string, files []string) (*R
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
-	existing := map[string]bool{}
-	var targets []string
-	if arr, ok := doc["target_files"].([]any); ok {
-		for _, v := range arr {
-			if s, ok := v.(string); ok {
-				norm := filepath.ToSlash(filepath.Clean(s))
-				existing[norm] = true
-				targets = append(targets, norm)
-			}
-		}
-	}
-	var added []string
-	for _, f := range files {
-		norm := filepath.ToSlash(filepath.Clean(strings.TrimSpace(f)))
-		if norm == "" || norm == "." || existing[norm] {
-			continue
-		}
-		existing[norm] = true
-		targets = append(targets, norm)
-		added = append(added, norm)
-	}
+	targets, added := mergeUniqueTargetFiles(doc["target_files"], files)
 	if len(added) > 0 {
 		doc["target_files"] = targets
 		out, err := json.MarshalIndent(doc, "", "  ")
@@ -137,6 +117,29 @@ func (e *Engine) ScopeAdd(ctx context.Context, runID string, files []string) (*R
 		Status: "SCOPE_UPDATED", Tier: st.Tier,
 		NextStep: "rtam run fast --run-id " + st.RunID,
 	}, nil
+}
+
+func mergeUniqueTargetFiles(rawExisting any, newFiles []string) (targets, added []string) {
+	seen := map[string]bool{}
+	if arr, ok := rawExisting.([]any); ok {
+		for _, v := range arr {
+			if s, ok := v.(string); ok {
+				norm := filepath.ToSlash(filepath.Clean(s))
+				seen[norm] = true
+				targets = append(targets, norm)
+			}
+		}
+	}
+	for _, f := range newFiles {
+		norm := filepath.ToSlash(filepath.Clean(strings.TrimSpace(f)))
+		if norm == "" || norm == "." || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		targets = append(targets, norm)
+		added = append(added, norm)
+	}
+	return targets, added
 }
 
 func (e *Engine) checkSurgicalDiff(store *state.Store, st *state.RunState, entries []state.ChangedEntry, tier int) (warnings []string, errMsg string) {

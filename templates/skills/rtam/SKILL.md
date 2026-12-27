@@ -40,7 +40,8 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 
 7. **Stage 3.8 — Full Gate (`rtam run full`):**
    Run `rtam run full --run-id <id> --json`.
-   If `FAIL`, follow `next_step` (`steps/03-qa.md` or `steps/02-developer.md` followed by `rtam run fast`).
+   * If `NEEDS_BREAKING_APPROVAL` (when `contracts.breaking_policy: "approve"`): ask the user to run `rtam run approve-breaking --run-id <id> --scope <sql_migrations|contract_diffs|both> --reason "..."` in an interactive terminal, then re-run `rtam run full`. Agents can never self-approve breaking changes.
+   * If `FAIL`, follow `next_step` (`steps/03-qa.md` or `steps/02-developer.md` followed by `rtam run fast`).
 
 8. **Stage 4 — Parallel Blind Audits (`steps/04-spec-audit.md`, `steps/05-security-audit.md`):**
    Spawn fresh-context **read-only** subagents in parallel (skip `05-security-audit.md` on Tier 0) to write `<run_dir>/spec-verdict.json` and `<run_dir>/security-verdict.json`.

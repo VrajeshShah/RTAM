@@ -2,6 +2,27 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.5.0] - 2026-12-27
+
+### Added
+- **Audited breaking-change waiver gate (`rtam run approve-breaking`)** ([breaking.go](internal/engine/breaking.go), [evidence.go](internal/engine/evidence.go), [hooks.go](cmd/rtam/hooks.go)):
+  - Opt-in `contracts.breaking_policy: "deny" | "approve"` (default `"deny"`).
+  - Pauses `verify-full` at `NEEDS_BREAKING_APPROVAL` (without burning retry attempts) when `sql_migrations` or `contract_diffs` (`oasdiff`) fails on breaking changes.
+  - Interactive-TTY-only confirmation with mandatory `--reason`; binds waivers to exact `(scope, file_path, finding_fingerprint, diff_digest)` so any edit invalidates approval.
+  - Logs `BREAKING_CHANGE_APPROVED` in `events.jsonl` and surfaces **Approved Breaking Changes** in `pr-evidence.md`.
+  - `rtam verify --ci` stays strictly fail-closed unless matched by a committed `.rtam/breaking-waivers.json` digest.
+- **Go-based SQLite ordered table-rebuild recognizer** ([sqlite_rebuild.go](internal/gates/sqlite_rebuild.go), [sql_migrations.rego](policies/sql_migrations.rego)):
+  - Recognizes strictly ordered `CREATE TABLE <tmp>` → `INSERT INTO <tmp> ... SELECT ... FROM <orig>` → `DROP TABLE <orig>` → `ALTER TABLE <tmp> RENAME TO <orig>` sequences for `dialect == "sqlite"` and emits `warn` instead of `deny` (while keeping unbacked `DROP TABLE`, `DROP COLUMN`, and Postgres/MySQL drops hard-denied).
+- **Stable `ComputeWikiID` + capped repo wiki (`rtam run wiki show|add|lint`)** ([wiki_id.go](internal/config/wiki_id.go), [wiki.go](internal/engine/wiki.go), [doctor.go](internal/engine/doctor.go)):
+  - Uses normalized `remote.origin.url` → root commit SHA → symlink-resolved path (survives moves, renames, clones, worktrees).
+  - Hard caps (`index.md` ≤ 2 KB / 50 lines, entries ≤ 300 words) and stale file-citation checks inside `rtam doctor`.
+- **Surgical-Diff scope check & `rtam run scope-add`** ([surgical_diff.go](internal/engine/surgical_diff.go)):
+  - Auto-allows `test_paths`, lockfiles, and generated files; warns on Tier 0–1 and fails on Tier 2 with exact extra file list and one-shot `scope-add` (no Stage 1 reset loop).
+- **Zero-token `rtam run retro`** ([retro.go](internal/engine/retro.go)): aggregates recent runs' completion, escalations, retry burn, and breaking waivers locally.
+
+### Changed
+- **Tightened skill prompts** (`templates/skills/rtam/SKILL.md`, `steps/01-architect.md`, `02-developer.md`, `04-spec-audit.md`): wiki lookup, riskiest-unknown-first, Tier 2 forcing questions, Simplicity First, smart `/no-comments`, `/correct` systemic fix hierarchy, and untrusted-DOM prompt-injection guard.
+
 ## [1.4.0] - 2026-12-27
 
 ### Added

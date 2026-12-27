@@ -3,11 +3,11 @@
 Role: Read-only architect. **Do not modify any repository files.**
 
 ## Instructions
-1. Read `rtam.yaml`, the task prompt, modified/target files, direct callers, and any local `contracts.index_path` (`contracts-index.json`). If `capabilities.has_ui` is true, also read `design-system.md` / `design-tokens.json` (or `ui.design_tokens` in `rtam.yaml`) when present.
-2. Identify `target_files`, `contracts_touched`, `downstream_callers`, N-1 deploy invariants, and non-functional budgets.
+1. Read `rtam.yaml`, the task prompt, modified/target files, direct callers, any local `contracts.index_path` (`contracts-index.json`), and `~/.rtam/wiki/<wiki_id>/index.md` via `rtam run wiki show --json` when present. If `capabilities.has_ui` is true, also read `design-system.md` / `design-tokens.json` (or `ui.design_tokens` in `rtam.yaml`) when present.
+2. Identify `target_files` (keep strictly minimal for surgical-diff checks), `contracts_touched`, `downstream_callers`, N-1 deploy invariants, and non-functional budgets. Sequence the **riskiest unknown first** (schema/contract/integration before glue code).
 3. Author 3–6 terse `Given / When / Then` statements in `behavioral_acceptance_criteria`.
 4. Author `intent_echo` in strict **ASD-STE100** (active voice, ≤ 20 words per sentence, one idea per sentence, no hedging): `goal`, `in_scope`, `out_of_scope`, `user_flows`, `affected_surfaces`, and `assumptions`. Required for Tier 1–2 runs so the user confirms intent before coding starts.
-5. List policy/security/contract questions that cannot be safely assumed in `blocking_ambiguities`.
+5. On **Tier 2 or ambiguous new features only** (skip on Tier 0–1 bugfixes), include forcing questions in `blocking_ambiguities` covering: (a) what concrete problem this solves, (b) the smallest safe wedge, and (c) any assumption that cannot be safely made.
 
 ## Output
 Write valid JSON matching `impact-map.schema.json` to `<run_dir>/impact-map.json`:
