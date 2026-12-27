@@ -2,6 +2,17 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.5.1] - 2026-12-27
+
+### Added
+- **Compact run context digest (`rtam run context`)** ([context_digest.go](internal/engine/context_digest.go)): emits a single small JSON/text handoff (`goal`, `target_files`, `criteria_count`, `capabilities`, `wiki_index`, `slowest_gates`) so subagents avoid re-reading full files on every stage.
+- **Persisted per-gate timings & slowest-gate stats in `rtam run retro`** ([retro.go](internal/engine/retro.go), [state_machine.go](internal/engine/state_machine.go)): saves `gate_timings_ms` in `state.json` on `verify-fast`/`verify-full` and reports top 5 slowest gates (`p50_ms`, `max_ms`) across recent runs.
+- **Auto-surfaced `wiki_suggestion` on `rtam run commit`** ([context_digest.go](internal/engine/context_digest.go)): emits a ready-to-save `rtam run wiki add` command only when a run had caught `BLOCKER`s, breaking waivers, or retry convergence (silent on clean trivial runs).
+
+### Changed
+- **Expanded STRIDE + OWASP Top 10 security audit checklist** ([05-security-audit.md](templates/skills/rtam/steps/05-security-audit.md)): adds IDOR/BOLA, mass assignment, SSRF, XSS, unsafe deserialization, TOCTOU races, CSRF/CORS, ReDoS, and untrusted-content prompt-injection guards while keeping Proof-of-Defect strict.
+- **First-pass complexity reminder** ([02-developer.md](templates/skills/rtam/steps/02-developer.md)): instructs developers to split cohesive helpers immediately on the first pass instead of waiting for `lizard` failures.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

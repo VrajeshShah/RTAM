@@ -63,6 +63,7 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 * **Full zero-diff repo scan (`rtam scan`):**
   Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java|typescript] [--strict-complexity] [--include-tests] [--json]`. Works with no `rtam.yaml` and no git diff; skips `test_paths` in complexity checks unless `--include-tests` is passed.
 
+* **Compact run context (`rtam run context`):** Run `rtam run context --run-id <id> --json` at stage handoffs to pass `goal`, `target_files`, `capabilities`, `wiki_index`, and `slowest_gates` without re-reading many full files.
 * **Upgrading RTAM & syncing skills (`rtam upgrade`):**
   Run `rtam upgrade` to download and SHA-256-verify the latest release binary, automatically refresh installed user-level `SKILL.md`/`steps/` from the new binary (`--sync-skills-only` also refreshes skills directly), and pull the matching `rtam-gates` container image if cached.
 

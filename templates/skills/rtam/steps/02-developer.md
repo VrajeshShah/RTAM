@@ -9,7 +9,7 @@ Role: Implementation engineer.
 4. **Smart comments:** Ban narration comments (e.g., `// increment counter`, `// loop over items`). Write comments only for public API docs, non-obvious *why* decisions, or invariants.
 5. **Systemic fixes (when a mistake repeats):** Prefer fixing in order: Architecture → Types → Deterministic lint/gate (whose error names the exact fix) → Test → Wiki/Docs last.
 6. Add structured logging (never log secrets/tokens), unit tests, property/fuzz tests, and concurrent distinct-input isolation tests (parallel callers passing distinct user/tenant inputs and asserting non-bleed, plus `-race`/stress tests for stateful or Tier 2 paths). Never store per-request/mutable state in `static`, class, or package-level globals.
-7. Keep complexity low (`CCN <= 15`, `nesting <= 4`, `NLOC <= 80`, `params <= 6`), avoid duplicate blocks, and maintain `>= 80%` diff line coverage.
+7. Keep complexity low on the **first pass** (`CCN <= 15`, `nesting <= 4`, `NLOC <= 80`, `params <= 6` — split cohesive helpers immediately rather than fixing after `lizard` fails), avoid duplicate blocks, and maintain `>= 80%` diff line coverage.
 8. Follow design-safety rules enforced by OpenGrep: no `goto`, no `eval`/`exec`/`pickle.load*`/`BinaryFormatter`/`Runtime.getRuntime().exec`, explicit HTTP timeouts (`http.Client{Timeout: ...}`), and parameterized SQL (never string-interpolated).
 9. Respect active conditional gates from `rtam`:
    - When `ui_static` is `ACTIVE`: follow repo design tokens and shared UI primitives (`design-system.md` / `components/ui/`); avoid hardcoded hex colors, arbitrary Tailwind values, inline styles, missing `alt`, or clickable `<div>`/`<span>` without keyboard roles.

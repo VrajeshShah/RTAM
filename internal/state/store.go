@@ -106,6 +106,7 @@ type RunState struct {
 	LastEventHash              string                 `json:"last_event_hash,omitempty"`
 	EventCount                 int                    `json:"event_count"`
 	GateResults                map[string]string      `json:"gate_results,omitempty"`
+	GateTimingsMS              map[string]int64       `json:"gate_timings_ms,omitempty"`
 	QualityMetrics             map[string]any         `json:"quality_metrics,omitempty"`
 	MutationResult             map[string]any         `json:"mutation_result,omitempty"`
 	Capabilities               map[string]bool        `json:"capabilities,omitempty"`

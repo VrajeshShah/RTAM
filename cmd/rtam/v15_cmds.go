@@ -224,5 +224,44 @@ func cmdRetro(ctx context.Context, args []string) error {
 	for _, r := range rep.TopReasons {
 		fmt.Printf("  top escalation: %s (%d)\n", r.Reason, r.Count)
 	}
+	for _, g := range rep.SlowestGates {
+		fmt.Printf("  slowest gate: %s p50=%dms max=%dms (runs=%d)\n", g.Gate, g.P50MS, g.MaxMS, g.Runs)
+	}
+	return nil
+}
+
+func cmdContext(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("context", flag.ContinueOnError)
+	runID := fsFlags.String("run-id", "", "run ID")
+	root := fsFlags.String("root", ".", "repository root")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if *runID == "" {
+		return errors.New("--run-id is required")
+	}
+	absRoot, err := filepath.Abs(*root)
+	if err != nil {
+		return err
+	}
+	dig, err := engine.BuildRunContext(ctx, absRoot, *runID)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(dig)
+	}
+	fmt.Printf("run=%s slug=%s status=%s tier=%d criteria=%d targets=%s\n",
+		dig.RunID, dig.Slug, dig.Status, dig.Tier, dig.CriteriaCount, strings.Join(dig.TargetFiles, ","))
+	if dig.Goal != "" {
+		fmt.Printf("goal: %s\n", dig.Goal)
+	}
+	if dig.WikiIndex != "" {
+		fmt.Printf("wiki (%s):\n%s\n", dig.WikiID, dig.WikiIndex)
+	}
+	if len(dig.SlowestGates) > 0 {
+		fmt.Printf("slowest: %s\n", strings.Join(dig.SlowestGates, ", "))
+	}
 	return nil
 }

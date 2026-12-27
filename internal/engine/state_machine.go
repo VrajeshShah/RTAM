@@ -48,6 +48,7 @@ type Response struct {
 	ActiveGates      []string                     `json:"active_gates,omitempty"`
 	SkippedGates     []string                     `json:"skipped_gates,omitempty"`
 	Warnings         []string                     `json:"warnings,omitempty"`
+	WikiSuggestion   string                       `json:"wiki_suggestion,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -493,6 +494,7 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 		return nil, err
 	}
 	defer unlock()
+	defer func() { persistGateTimings(store, st, rec.Snapshot()) }()
 	if err := assertArchitectReady(st); err != nil {
 		return nil, err
 	}
@@ -777,6 +779,7 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		return nil, err
 	}
 	defer unlock()
+	defer func() { persistGateTimings(store, st, rec.Snapshot()) }()
 	if err := assertArchitectReady(st); err != nil {
 		return nil, err
 	}
@@ -1323,6 +1326,7 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		Status: "COMPLETED", Tier: st.Tier, TreeHash: net.CanonicalHash,
 		EvidenceFile:  filepath.Join(store.RunDir, "pr-evidence.md"),
 		VerifiedFiles: net.VerifiedFiles, NITs: st.LoggedNITs,
+		WikiSuggestion: buildWikiSuggestion(st),
 	}, nil
 }
 

@@ -69,6 +69,7 @@
     "accepted_findings": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
     "logged_nits": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
     "gate_results": { "type": "object", "additionalProperties": { "type": "string" } },
+    "gate_timings_ms": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
     "quality_metrics": { "type": "object", "additionalProperties": true },
     "mutation_result": { "type": "object", "additionalProperties": true },
     "capabilities": { "type": "object", "additionalProperties": { "type": "boolean" } },

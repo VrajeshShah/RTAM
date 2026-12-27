@@ -1,0 +1,128 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/rtam-dev/rtam/internal/state"
+)
+
+// RunContextDigest bundles the minimum high-signal context needed by any RTAM stage
+// so subagents avoid re-reading many full files on every turn.
+type RunContextDigest struct {
+	RunID           string          `json:"run_id"`
+	Slug            string          `json:"slug"`
+	Status          string          `json:"status"`
+	Tier            int             `json:"tier"`
+	Capabilities    map[string]bool `json:"capabilities,omitempty"`
+	Goal            string          `json:"goal,omitempty"`
+	TargetFiles     []string        `json:"target_files,omitempty"`
+	CriteriaCount   int             `json:"criteria_count,omitempty"`
+	VerifiedFiles   []string        `json:"verified_files,omitempty"`
+	BreakingWaivers int             `json:"breaking_waivers,omitempty"`
+	PendingBreaking int             `json:"pending_breaking,omitempty"`
+	WikiID          string          `json:"wiki_id,omitempty"`
+	WikiIndex       string          `json:"wiki_index,omitempty"`
+	SlowestGates    []string        `json:"slowest_gates,omitempty"`
+}
+
+// BuildRunContext builds a compact, deterministic digest for a run without calling any LLM or container.
+func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDigest, error) {
+	store, err := state.OpenExistingRunStore(repoRoot, runID)
+	if err != nil {
+		return nil, err
+	}
+	st, _, err := store.LoadOrRecover()
+	if err != nil {
+		return nil, err
+	}
+	dig := &RunContextDigest{
+		RunID:           st.RunID,
+		Slug:            st.Slug,
+		Status:          st.Status,
+		Tier:            st.Tier,
+		Capabilities:    st.Capabilities,
+		VerifiedFiles:   st.VerifiedFiles,
+		BreakingWaivers: len(st.ApprovedBreakingWaivers),
+		PendingBreaking: len(st.PendingBreakingFindings),
+	}
+	if imRaw, rerr := os.ReadFile(filepath.Join(store.RunDir, "impact-map.json")); rerr == nil {
+		var im struct {
+			TargetFiles []string `json:"target_files"`
+			Criteria    []any    `json:"behavioral_acceptance_criteria"`
+			IntentEcho  struct {
+				Goal string `json:"goal"`
+			} `json:"intent_echo"`
+		}
+		if json.Unmarshal(imRaw, &im) == nil {
+			dig.TargetFiles = im.TargetFiles
+			dig.CriteriaCount = len(im.Criteria)
+			dig.Goal = im.IntentEcho.Goal
+		}
+	}
+	if id, idx, werr := ReadWikiIndex(ctx, repoRoot); werr == nil {
+		dig.WikiID = id
+		dig.WikiIndex = strings.TrimSpace(idx)
+	}
+	if len(st.GateTimingsMS) > 0 {
+		stats := topSlowestGates(mapFromSingleRun(st.GateTimingsMS), 3)
+		for _, s := range stats {
+			dig.SlowestGates = append(dig.SlowestGates, fmt.Sprintf("%s=%dms", s.Gate, s.P50MS))
+		}
+	}
+	return dig, nil
+}
+
+func mapFromSingleRun(m map[string]int64) map[string][]int64 {
+	out := make(map[string][]int64, len(m))
+	for k, v := range m {
+		if v > 0 {
+			out[k] = []int64{v}
+		}
+	}
+	return out
+}
+
+// buildWikiSuggestion returns a ready-to-save `rtam run wiki add` hint only when a run
+// surfaced a notable lesson (caught blocker, breaking waiver, or retry convergence).
+// Returns "" on clean trivial green runs so wiki never collects noise.
+func buildWikiSuggestion(st *state.RunState) string {
+	var reasons []string
+	if len(st.AcceptedFindings) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d audit blocker(s)", len(st.AcceptedFindings)))
+	}
+	if len(st.ApprovedBreakingWaivers) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d breaking waiver(s)", len(st.ApprovedBreakingWaivers)))
+	}
+	if st.ConvergenceRound > 0 || st.FastGateAttempts > 1 || st.FullGateAttempts > 1 {
+		reasons = append(reasons, fmt.Sprintf("convergence=%d retries=%d/%d", st.ConvergenceRound, st.FastGateAttempts, st.FullGateAttempts))
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`rtam run wiki add --topic %q --title %q --body "Notable run (%s): <summarize root cause and fix>"`,
+		st.Slug, "Lesson from "+st.Slug, strings.Join(reasons, ", "))
+}
+
+func persistGateTimings(store *state.Store, st *state.RunState, snap map[string]int64) {
+	if store == nil || st == nil || len(snap) == 0 {
+		return
+	}
+	merged := make(map[string]int64, len(st.GateTimingsMS)+len(snap))
+	for k, v := range st.GateTimingsMS {
+		merged[k] = v
+	}
+	for k, v := range snap {
+		if v > 0 {
+			merged[k] = v
+		}
+	}
+	st.GateTimingsMS = merged
+	if _, err := store.AppendEvent("STATE_PATCH", map[string]any{"gate_timings_ms": merged}); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: persist gate timings: %v\n", err)
+	}
+}
