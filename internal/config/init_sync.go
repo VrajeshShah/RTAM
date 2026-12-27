@@ -222,6 +222,82 @@ func cleanLegacyPlaceholderGateImage(root *yaml.Node) bool {
 	return false
 }
 
+// UpdateServiceProfileInYAML updates only service.type and service.exposed_surfaces in place,
+// preserving all user-configured sections (dast, contracts, commands, ui, perf, quality, owners) and comments.
+func UpdateServiceProfileInYAML(existingRaw []byte, profile ServiceProfile) ([]byte, bool, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(existingRaw, &doc); err != nil {
+		return nil, false, fmt.Errorf("parse existing config: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, false, fmt.Errorf("existing config must be a YAML mapping")
+	}
+	svcNode := findOrCreateMappingChild(doc.Content[0], "service")
+	changed := setScalarMappingValue(svcNode, "type", profile.Type)
+	if setSequenceMappingValue(svcNode, "exposed_surfaces", profile.ExposedSurfaces) {
+		changed = true
+	}
+	if !changed {
+		return existingRaw, false, nil
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil, false, fmt.Errorf("marshal updated config: %w", err)
+	}
+	if _, err := ParseAndValidate(out); err != nil {
+		return nil, false, fmt.Errorf("updated config failed validation: %w", err)
+	}
+	return out, true, nil
+}
+
+func setScalarMappingValue(mapping *yaml.Node, key, val string) bool {
+	if existing := findMappingValue(mapping, key); existing != nil {
+		if existing.Kind == yaml.ScalarNode && existing.Value == val {
+			return false
+		}
+		existing.Kind = yaml.ScalarNode
+		existing.Tag = "!!str"
+		existing.Value = val
+		return true
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val},
+	)
+	return true
+}
+
+func setSequenceMappingValue(mapping *yaml.Node, key string, vals []string) bool {
+	seq := findMappingValue(mapping, key)
+	if seq != nil && seq.Kind == yaml.SequenceNode && len(seq.Content) == len(vals) {
+		same := true
+		for i, v := range vals {
+			if seq.Content[i].Value != v {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	newSeq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+	for _, v := range vals {
+		newSeq.Content = append(newSeq.Content, &yaml.Node{
+			Kind: yaml.ScalarNode, Tag: "!!str", Value: v, Style: yaml.DoubleQuotedStyle,
+		})
+	}
+	if seq != nil {
+		*seq = *newSeq
+		return true
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		newSeq,
+	)
+	return true
+}
+
 func findMappingValue(mapping *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {

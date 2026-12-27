@@ -1,6 +1,9 @@
 package config
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,15 +256,45 @@ func dirContainsGoHTTPServer(serviceDir string) bool {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		raw, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return nil
-		}
-		s := string(raw)
-		if strings.Contains(s, "http.ListenAndServe") || strings.Contains(s, "&http.Server{") {
+		if fileHasGoHTTPServer(path) {
 			found = true
 		}
 		return nil
+	})
+	return found
+}
+
+// fileHasGoHTTPServer parses Go AST so string literals and comments (e.g. detectors/docs)
+// never cause false-positive http-api classification.
+func fileHasGoHTTPServer(path string) bool {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return false
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if found || n == nil {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" &&
+					(sel.Sel.Name == "ListenAndServe" || sel.Sel.Name == "ListenAndServeTLS") {
+					found = true
+					return false
+				}
+			}
+		}
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			if sel, ok := lit.Type.(*ast.SelectorExpr); ok {
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" && sel.Sel.Name == "Server" {
+					found = true
+					return false
+				}
+			}
+		}
+		return true
 	})
 	return found
 }

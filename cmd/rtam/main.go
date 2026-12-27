@@ -173,7 +173,8 @@ func cmdInit(ctx context.Context, args []string) error {
 	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
 	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
 	pinImage := fsFlags.Bool("pin-image", false, "pin gate_images.{core,dast,ui} to locally cached @sha256 digests (for strict --ci reproducibility)")
-	force := fsFlags.Bool("force", false, "overwrite an existing rtam config when updating --type")
+	force := fsFlags.Bool("force", false, "update service.type/exposed_surfaces in place on an existing config while preserving custom fields")
+	reset := fsFlags.Bool("reset", false, "overwrite an existing rtam config completely from the blank starter template")
 	root := fsFlags.String("root", ".", "target service directory")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -202,7 +203,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	}
 	spec := initConfigSpec{
 		CfgPath: cfgPath, ServiceDir: absRoot, Stack: stack, Profile: profile,
-		GateImages: gateImages, Perm: perm, Team: *team, Force: *force,
+		GateImages: gateImages, Perm: perm, Team: *team, Force: *force, Reset: *reset,
 	}
 	return writeInitConfig(spec)
 }
@@ -243,12 +244,13 @@ type initConfigSpec struct {
 	Perm       os.FileMode
 	Team       bool
 	Force      bool
+	Reset      bool
 }
 
 func writeInitConfig(spec initConfigSpec) error {
 	detectedExcluded := config.DetectExcludedBuildDirs(spec.ServiceDir, spec.Stack)
-	if _, err := os.Stat(spec.CfgPath); !os.IsNotExist(err) && !spec.Force {
-		return syncExistingInitConfig(spec.CfgPath, detectedExcluded, spec.Perm, spec.Team)
+	if _, err := os.Stat(spec.CfgPath); !os.IsNotExist(err) && !spec.Reset {
+		return syncExistingInitConfig(spec, detectedExcluded)
 	}
 	if err := os.MkdirAll(filepath.Dir(spec.CfgPath), state.DirPerm); err != nil {
 		return err
@@ -281,8 +283,8 @@ func writeInitConfig(spec initConfigSpec) error {
 	return nil
 }
 
-func syncExistingInitConfig(cfgPath string, detectedExcluded []string, perm os.FileMode, team bool) error {
-	existingRaw, err := os.ReadFile(cfgPath)
+func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) error {
+	existingRaw, err := os.ReadFile(spec.CfgPath)
 	if err != nil {
 		return err
 	}
@@ -290,18 +292,28 @@ func syncExistingInitConfig(cfgPath string, detectedExcluded []string, perm os.F
 	if err != nil {
 		return err
 	}
+	if spec.Force {
+		var pChanged bool
+		updated, pChanged, err = config.UpdateServiceProfileInYAML(updated, spec.Profile)
+		if err != nil {
+			return err
+		}
+		if pChanged {
+			changes = append(changes, fmt.Sprintf("updated service.type=%s exposed_surfaces=%v (custom sections preserved)", spec.Profile.Type, spec.Profile.ExposedSurfaces))
+		}
+	}
 	modeLabel := "personal"
-	if team {
+	if spec.Team {
 		modeLabel = "team"
 	}
 	if len(changes) == 0 {
-		fmt.Fprintf(os.Stderr, "%s config %s is already up to date (pass --force to rewrite from template)\n", modeLabel, cfgPath)
+		fmt.Fprintf(os.Stderr, "%s config %s is already up to date (custom fields preserved; pass --reset to rewrite from blank template)\n", modeLabel, spec.CfgPath)
 		return nil
 	}
-	if err := os.WriteFile(cfgPath, updated, perm); err != nil {
+	if err := os.WriteFile(spec.CfgPath, updated, spec.Perm); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "updated %s config %s:\n", modeLabel, cfgPath)
+	fmt.Fprintf(os.Stderr, "updated %s config %s:\n", modeLabel, spec.CfgPath)
 	for _, ch := range changes {
 		fmt.Fprintf(os.Stderr, "  - %s\n", ch)
 	}

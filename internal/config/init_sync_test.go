@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -84,5 +86,46 @@ manifest:
 	}
 	if issues := DetectPolicyDowngrades(parsed, parsed); len(issues) != 0 {
 		t.Fatalf("expected additive init update not to be flagged as downgrade, got %v", issues)
+	}
+}
+
+func TestUpdateServiceProfilePreservesDASTFieldsAndASTIgnoresStrings(t *testing.T) {
+	raw := []byte(`schema_version: 1
+stack: typescript
+service:
+  type: cli
+  exposed_surfaces: ["none"]
+test_paths: ["**/*.test.ts"]
+dast:
+  startup_timeout_seconds: 60
+  zap_rules: "/opt/rtam/zap-rules.conf"
+  health_url: "http://app:8787/api/health"
+  dockerfile: "Dockerfile.dast"
+`)
+	updated, changed, err := UpdateServiceProfileInYAML(raw, ServiceProfile{Type: "http-api", ExposedSurfaces: []string{"http"}})
+	if err != nil || !changed {
+		t.Fatalf("UpdateServiceProfileInYAML failed: changed=%v err=%v", changed, err)
+	}
+	out := string(updated)
+	for _, mustKeep := range []string{`health_url: "http://app:8787/api/health"`, `dockerfile: "Dockerfile.dast"`, `type: http-api`} {
+		if !strings.Contains(out, mustKeep) {
+			t.Fatalf("expected %q preserved in:\n%s", mustKeep, out)
+		}
+	}
+
+	dir := t.TempDir()
+	fakeGo := filepath.Join(dir, "detect.go")
+	if err := os.WriteFile(fakeGo, []byte("package main\nvar _ = \"http.ListenAndServe\"\n// &http.Server{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if fileHasGoHTTPServer(fakeGo) {
+		t.Fatal("string literals and comments must not trigger http-api detection")
+	}
+	realGo := filepath.Join(dir, "srv.go")
+	if err := os.WriteFile(realGo, []byte("package main\nimport \"net/http\"\nfunc main() { _ = http.ListenAndServe(\":8080\", nil) }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !fileHasGoHTTPServer(realGo) {
+		t.Fatal("real http.ListenAndServe call must trigger http-api detection")
 	}
 }
