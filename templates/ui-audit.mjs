@@ -2,6 +2,9 @@
 // Runs inside an optional user-configured Playwright runner image sharing the DAST network.
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
 
 const baseURL = process.env.UI_BASE_URL;
 const outDir = process.env.UI_EVIDENCE_DIR || "/ui-evidence";
@@ -14,6 +17,7 @@ const report = {
   failed_requests: [],
   overflows: [],
   axe_violations: [],
+  journey_errors: [],
   screenshots: [],
 };
 
@@ -21,10 +25,10 @@ async function run() {
   if (!baseURL) {
     throw new Error("UI_BASE_URL is required");
   }
-  const { chromium } = await import("playwright");
+  const { chromium } = require("playwright");
   let AxeBuilder = null;
   try {
-    ({ default: AxeBuilder } = await import("@axe-core/playwright"));
+    ({ default: AxeBuilder } = require("@axe-core/playwright"));
   } catch {
     // Optional dependency; accessibility check runs when installed in the runner image.
   }
@@ -65,6 +69,24 @@ async function run() {
       await page.screenshot({ path: shot, fullPage: true });
       report.screenshots.push(shot);
       await context.close();
+    }
+    const journeysDir = process.env.UI_JOURNEYS_DIR;
+    if (journeysDir && fs.existsSync(journeysDir)) {
+      const files = fs.readdirSync(journeysDir).filter((f) => f.endsWith(".mjs")).sort();
+      for (const f of files) {
+        const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page = await ctx.newPage();
+        try {
+          const mod = await import("file://" + path.join(journeysDir, f));
+          if (typeof mod.default === "function") {
+            await mod.default(page, baseURL);
+          }
+        } catch (err) {
+          report.journey_errors.push(`[journey:${f}] ${err.message || err}`);
+        } finally {
+          await ctx.close();
+        }
+      }
     }
   } finally {
     await browser.close();

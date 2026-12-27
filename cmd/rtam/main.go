@@ -266,6 +266,11 @@ func writeInitConfig(spec initConfigSpec) error {
 	if merged, _, merr := config.MergeExistingConfigYAML(raw, detectedExcluded); merr == nil {
 		raw = merged
 	}
+	if uiCfg, hasUI := config.DetectUIGovernance(spec.ServiceDir); hasUI {
+		if withUI, _, uerr := mergeUIGovernanceYAML(raw, uiCfg); uerr == nil {
+			raw = withUI
+		}
+	}
 	if err := os.WriteFile(spec.CfgPath, raw, spec.Perm); err != nil {
 		return err
 	}
@@ -294,6 +299,12 @@ func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) erro
 	if err != nil {
 		return err
 	}
+	if uiCfg, hasUI := config.DetectUIGovernance(spec.ServiceDir); hasUI {
+		if withUI, uChanged, uerr := mergeUIGovernanceYAML(updated, uiCfg); uerr == nil && uChanged {
+			updated = withUI
+			changes = append(changes, "added ui consistency defaults (tokens/primitives/viewports)")
+		}
+	}
 	if spec.Force {
 		var pChanged bool
 		updated, pChanged, err = config.UpdateServiceProfileInYAML(updated, spec.Profile)
@@ -320,6 +331,10 @@ func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) erro
 		fmt.Fprintf(os.Stderr, "  - %s\n", ch)
 	}
 	return nil
+}
+
+func mergeUIGovernanceYAML(raw []byte, ui config.UIConfig) ([]byte, bool, error) {
+	return config.MergeUIGovernanceYAML(raw, ui)
 }
 
 func cmdStart(ctx context.Context, args []string) error {

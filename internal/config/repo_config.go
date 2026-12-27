@@ -135,12 +135,15 @@ func (c *RepoConfig) UIImage() string { return c.ImageForRole("ui") }
 
 // UIConfig holds optional repository-level design governance pointers and runtime audit settings.
 type UIConfig struct {
-	DesignTokens   string   `yaml:"design_tokens,omitempty" json:"design_tokens,omitempty"`
-	PrimitivesDir  string   `yaml:"primitives_dir,omitempty" json:"primitives_dir,omitempty"`
-	RuntimeEnabled bool     `yaml:"runtime_enabled,omitempty" json:"runtime_enabled,omitempty"`
-	RunnerImage    string   `yaml:"runner_image,omitempty" json:"runner_image,omitempty"`
-	BaseURL        string   `yaml:"base_url,omitempty" json:"base_url,omitempty"`
-	Viewports      []string `yaml:"viewports,omitempty" json:"viewports,omitempty"`
+	DesignTokens       string   `yaml:"design_tokens,omitempty" json:"design_tokens,omitempty"`
+	PrimitivesDir      string   `yaml:"primitives_dir,omitempty" json:"primitives_dir,omitempty"`
+	EnforceConsistency bool     `yaml:"enforce_consistency,omitempty" json:"enforce_consistency,omitempty"`
+	RuntimeEnabled     bool     `yaml:"runtime_enabled,omitempty" json:"runtime_enabled,omitempty"`
+	JourneysEnabled    bool     `yaml:"journeys_enabled,omitempty" json:"journeys_enabled,omitempty"`
+	JourneysDir        string   `yaml:"journeys_dir,omitempty" json:"journeys_dir,omitempty"`
+	RunnerImage        string   `yaml:"runner_image,omitempty" json:"runner_image,omitempty"`
+	BaseURL            string   `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Viewports          []string `yaml:"viewports,omitempty" json:"viewports,omitempty"`
 }
 
 // PerfConfig holds optional deterministic performance budgets and smoke load settings.

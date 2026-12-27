@@ -33,6 +33,7 @@ type UIRuntimeReport struct {
 	FailedRequests []string `json:"failed_requests"`
 	Overflows      []string `json:"overflows"`
 	AxeViolations  []string `json:"axe_violations"`
+	JourneyErrors  []string `json:"journey_errors"`
 	Screenshots    []string `json:"screenshots"`
 }
 
@@ -56,6 +57,7 @@ func ParseUIRuntimeReport(raw []byte) (UIRuntimeOutcome, error) {
 	findings = append(findings, rep.FailedRequests...)
 	findings = append(findings, rep.Overflows...)
 	findings = append(findings, rep.AxeViolations...)
+	findings = append(findings, rep.JourneyErrors...)
 	if len(findings) > 0 {
 		return UIRuntimeOutcome{
 			Status:      "FAIL",
@@ -121,19 +123,31 @@ func execUIRuntimeContainer(ctx context.Context, req UIRuntimeReq, runnerImg, ba
 	if viewports == "" {
 		viewports = "375x812,768x1024,1440x900"
 	}
+	envVars := []string{
+		"UI_BASE_URL=" + baseURL,
+		"UI_EVIDENCE_DIR=/ui-evidence",
+		"UI_VIEWPORTS=" + viewports,
+	}
+	mounts := []gates.ContainerMount{
+		{HostPath: scriptPath, ContainerPath: "/ui-audit.mjs", ReadOnly: true},
+		{HostPath: evidenceDir, ContainerPath: "/ui-evidence", EnsureDir: true},
+	}
+	if req.Config.UI.JourneysEnabled && strings.TrimSpace(req.Config.UI.JourneysDir) != "" {
+		jDir := req.Config.UI.JourneysDir
+		if !filepath.IsAbs(jDir) {
+			jDir = filepath.Join(filepath.Dir(req.RunDir), filepath.FromSlash(jDir))
+		}
+		if info, serr := os.Stat(jDir); serr == nil && info.IsDir() {
+			envVars = append(envVars, "UI_JOURNEYS_DIR=/ui-journeys")
+			mounts = append(mounts, gates.ContainerMount{HostPath: jDir, ContainerPath: "/ui-journeys", ReadOnly: true})
+		}
+	}
 	spec := gates.ContainerExecSpec{
 		Tool: "ui-audit", Runtime: req.Env.Binary, Env: req.Env.SubprocessEnv(),
 		Image: runnerImg, Args: []string{"node", "/ui-audit.mjs"},
 		Network: req.NetName, Labels: []string{"rtam-run-id=" + req.RunID},
-		EnvVars: []string{
-			"UI_BASE_URL=" + baseURL,
-			"UI_EVIDENCE_DIR=/ui-evidence",
-			"UI_VIEWPORTS=" + viewports,
-		},
-		Mounts: []gates.ContainerMount{
-			{HostPath: scriptPath, ContainerPath: "/ui-audit.mjs", ReadOnly: true},
-			{HostPath: evidenceDir, ContainerPath: "/ui-evidence", EnsureDir: true},
-		},
+		EnvVars:       envVars,
+		Mounts:        mounts,
 		SELinuxSuffix: req.Env.SELinuxSuffix,
 		Timeout:       scannerTimeout(req.Config),
 		Memory:        scannerMemory(req.Config),

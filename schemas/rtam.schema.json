@@ -176,7 +176,10 @@
       "properties": {
         "design_tokens": { "type": "string" },
         "primitives_dir": { "type": "string" },
+        "enforce_consistency": { "type": "boolean" },
         "runtime_enabled": { "type": "boolean" },
+        "journeys_enabled": { "type": "boolean" },
+        "journeys_dir": { "type": "string" },
         "runner_image": { "type": "string" },
         "base_url": { "type": "string" },
         "viewports": { "type": "array", "items": { "type": "string" } }
