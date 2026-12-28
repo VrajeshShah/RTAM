@@ -177,8 +177,15 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 		return nil, err
 	}
 	defer unlock()
+	policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+	if policy != "approve" {
+		if policy == "" {
+			policy = "deny"
+		}
+		return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (default \"deny\"). Set contracts.breaking_policy: \"approve\" in rtam.yaml (or ~/.rtam/configs/<repo_id>/rtam.yaml) to allow interactive breaking-change waivers, then re-run `rtam run full --run-id %s`", policy, runID)
+	}
 	if len(st.PendingBreakingFindings) == 0 {
-		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval")
+		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval (run `rtam run full` first)")
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	merged := append([]state.BreakingWaiver(nil), st.ApprovedBreakingWaivers...)
@@ -208,6 +215,7 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"approved_breaking_waivers": merged,
 		"pending_breaking_findings": []state.BreakingWaiver{},
+		"pending_approvals":         dropPendingByScope(st.PendingApprovals, "breaking"),
 		"status":                    "RUNNING",
 	})
 	if err != nil {
@@ -220,6 +228,24 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 	}, nil
 }
 
+func (e *Engine) breakingPolicyDenyHint(ferr error) string {
+	if e.CIMode || ferr == nil {
+		return ""
+	}
+	policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+	if policy == "approve" {
+		return ""
+	}
+	findings := ParseBreakingFindings(e.Git.RepoRoot, e.Loaded.Config.Contracts.OpenAPI, ferr)
+	if len(findings) == 0 {
+		return ""
+	}
+	if policy == "" {
+		policy = "deny"
+	}
+	return fmt.Sprintf("Hint: contracts.breaking_policy is %q (default). To allow interactive human waivers via `rtam run approve` / `rtam run approve-breaking`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/configs/<repo_id>/rtam.yaml) and re-run `rtam run full`.", policy)
+}
+
 func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int, ferr error) (*Response, error) {
 	if e.CIMode {
 		return nil, nil
@@ -229,6 +255,11 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 		return nil, nil
 	}
 	findings := ParseBreakingFindings(e.Git.RepoRoot, e.Loaded.Config.Contracts.OpenAPI, ferr)
+	for i := range findings {
+		if findings[i].DiffDigest == "" && e.Loaded.ServiceDir != "" && e.Loaded.ServiceDir != e.Git.RepoRoot {
+			findings[i].DiffDigest = ComputeFileContentDigest(e.Loaded.ServiceDir, findings[i].FilePath)
+		}
+	}
 	if len(findings) == 0 {
 		return nil, nil
 	}
@@ -272,6 +303,16 @@ func uniqueFindingFiles(findings []state.BreakingWaiver) []string {
 		if f.FilePath != "" && !seen[f.FilePath] {
 			seen[f.FilePath] = true
 			out = append(out, f.FilePath)
+		}
+	}
+	return out
+}
+
+func dropPendingByScope(items []state.ApprovalRequest, scope string) []state.ApprovalRequest {
+	var out []state.ApprovalRequest
+	for _, it := range items {
+		if it.Scope != scope {
+			out = append(out, it)
 		}
 	}
 	return out

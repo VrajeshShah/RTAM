@@ -107,3 +107,69 @@ func TestApproveBreakingWaiverLifecycleAndDigestInvalidation(t *testing.T) {
 func repoPathFromEngine(eng *Engine) string {
 	return eng.Git.RepoRoot
 }
+
+func TestBreakingPolicyDenyHintAndOpenAPIApproveFlow(t *testing.T) {
+	ctx := context.Background()
+	var eng *Engine
+	var repo string
+	repo, eng = setupTestEngine(t, gates.GateHooks{
+		RunSecretScan:     func(_ context.Context, _ string) error { return nil },
+		RunFastStackGates: func(_ context.Context, _, _ string, _ *config.RepoConfig) (int, error) { return 2, nil },
+		RunFullStackGates: func(fgCtx context.Context, _, _ string, _ int, cfg *config.RepoConfig) (map[string]string, error) {
+			err := errors.New("OPENAPI_BREAKING_CHANGE: 6 changes: 4 error, 2 warning, 0 info")
+			findings := ParseBreakingFindings(repoPathFromEngine(eng), cfg.Contracts.OpenAPI, err)
+			if WaiverCoversFindings(ApprovedBreakingWaiversFromContext(fgCtx), findings) {
+				return map[string]string{"contract_diffs": "PASS", "dast": "NOT_APPLICABLE"}, nil
+			}
+			return nil, err
+		},
+	})
+	eng.Loaded.Config.Contracts.OpenAPI = "api/openapi.yaml"
+	eng.Loaded.Config.Contracts.BreakingPolicy = "" // default deny
+	if err := os.MkdirAll(filepath.Join(repo, "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "api", "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := eng.Start(ctx, StartOptions{Slug: "api-break", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidImpactMap(t, s.RunDir, []map[string]any{})
+	if r, err := eng.CheckArchitect(ctx, s.RunID); err != nil || r.Status != "READY" {
+		t.Fatalf("CheckArchitect failed: resp=%+v err=%v", r, err)
+	}
+	if _, err := eng.VerifyFast(ctx, s.RunID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default deny fails closed with an explicit contracts.breaking_policy hint.
+	rDeny, err := eng.VerifyFull(ctx, s.RunID, nil)
+	if err != nil || rDeny.Status != "FAIL" || rDeny.Reason != "FULL_GATE_FAILED" {
+		t.Fatalf("expected fail-closed FULL_GATE_FAILED, got resp=%+v err=%v", rDeny, err)
+	}
+	if !strings.Contains(strings.Join(rDeny.DistilledErrors, "\n"), "contracts.breaking_policy") {
+		t.Fatalf("expected breaking_policy hint in distilled errors, got %v", rDeny.DistilledErrors)
+	}
+	if _, err := eng.ApproveBreaking(ctx, s.RunID, "contract_diffs", "intentional", "dev"); err == nil || !strings.Contains(err.Error(), "BREAKING_POLICY_DENY") {
+		t.Fatalf("expected BREAKING_POLICY_DENY, got %v", err)
+	}
+
+	// Switching policy to approve captures pending OpenAPI findings and lets approve-breaking succeed.
+	eng.Loaded.Config.Contracts.BreakingPolicy = "approve"
+	if _, err := eng.VerifyFast(ctx, s.RunID); err != nil {
+		t.Fatal(err)
+	}
+	rNeed, err := eng.VerifyFull(ctx, s.RunID, nil)
+	if err != nil || rNeed.Status != "NEEDS_BREAKING_APPROVAL" || len(rNeed.PendingApprovals) != 1 {
+		t.Fatalf("expected NEEDS_BREAKING_APPROVAL with approval card, got resp=%+v err=%v", rNeed, err)
+	}
+	if _, err := eng.ApproveBreaking(ctx, s.RunID, "contract_diffs", "intentional property removal", "dev"); err != nil {
+		t.Fatalf("ApproveBreaking failed: %v", err)
+	}
+	rPass, err := eng.VerifyFull(ctx, s.RunID, nil)
+	if err != nil || !rPass.OK {
+		t.Fatalf("expected VerifyFull PASS after OpenAPI waiver, got resp=%+v err=%v", rPass, err)
+	}
+}

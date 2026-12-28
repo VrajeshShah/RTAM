@@ -11,6 +11,12 @@ All notable changes to RTAM are documented in this file.
   - Added `warnings` reporting note on Stage 3 (wired `CheckUIConsistency`), `blast_radius` on `rtam run context`, and factual `rtam run retro` metrics (`approvals`, `net_loc`, `lockfiles_changed`).
   - Fixed duplicate step numbering (`Stage 1` / `Stage 1.5` both numbered `3.`).
 
+### Fixed
+- **Actionable `contracts.breaking_policy` diagnostics on `OPENAPI_BREAKING_CHANGE` / `approve-breaking`** ([breaking.go](internal/engine/breaking.go), [state_machine.go](internal/engine/state_machine.go)):
+  - When `contracts.breaking_policy` is unset/`"deny"` (fail-closed default), `verify-full` now appends a clear hint naming `contracts.breaking_policy: "approve"`, and `rtam run approve-breaking` returns `BREAKING_POLICY_DENY` instead of the misleading `NO_PENDING_BREAKING_CHANGES`.
+  - Fixed OpenAPI content-digest fallback for monorepo subdirectories where `contracts.openapi` is relative to `ServiceDir`.
+  - `ApproveBreaking` now also clears the matching `"breaking"` card from `pending_approvals`.
+
 ## [1.7.0] - 2026-12-28
 
 ### Added

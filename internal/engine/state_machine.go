@@ -987,9 +987,13 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 					TreeHash: mQA.CanonicalHash, DistilledErrors: DistillLogs(ferr.Error(), nil),
 				}, nil
 			}
+			errs := DistillLogs(ferr.Error(), nil)
+			if hint := e.breakingPolicyDenyHint(ferr); hint != "" {
+				errs = append(errs, hint)
+			}
 			resp, rerr := e.handleVerifyFullFailure(store, st, fullFailInfo{
 				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "runtime_assertion", Kind: "FULL_GATE_FAILED",
-				Errs: DistillLogs(ferr.Error(), nil),
+				Errs: errs,
 			})
 			return nil, resp, rerr
 		}
