@@ -23,37 +23,38 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
    Spawn a **read-only** subagent with `steps/01-architect.md` to inspect the codebase and write `<run_dir>/impact-map.json` (including `intent_echo` in ASD-STE100 for Tier 1–2 runs).
    Run `rtam run architect --run-id <id> --json`.
 
-3. **Stage 1.5 — Clarification & Intent Echo Confirmation (ASD-STE100):**
+4. **Stage 1.5 — Clarification & Intent Echo Confirmation (ASD-STE100):**
    * If `status == "NEEDS_CLARIFICATION"`, ask **one question at a time** (`Question X/Y`), using active voice, $\le 20$ words per sentence, 2–3 short options, max 8 lines.
      Write `<run_dir>/answers.json` and run `rtam run answers --run-id <id> --file <run_dir>/answers.json --json`.
    * If `status == "NEEDS_INTENT_CONFIRMATION"` (Tier 1–2 interactive runs), display `intent_echo` (`goal`, `in_scope`, `out_of_scope`, `user_flows`, `affected_surfaces`, `assumptions`) in short active-voice ASD-STE100 sentences and ask: *"Does this match what you want? Reply `yes` or tell me what to change."*
      Only after explicit confirmation, run `rtam run confirm --run-id <id> --json`. If the user corrects intent, update `impact-map.json` and re-run `rtam run architect`.
 
-4. **Stage 2 — Implementation (`steps/02-developer.md`):**
+5. **Stage 2 — Implementation (`steps/02-developer.md`):**
    Delegate implementation + unit/property/concurrent tests to a subagent using `steps/02-developer.md` and `impact-map.json`.
 
-5. **Stage 3 — Fast Gate (`rtam run fast`):**
+6. **Stage 3 — Fast Gate (`rtam run fast`):**
    Run `rtam run fast --run-id <id> --json`.
    * If `NEEDS_APPROVAL` (scopes: `deps`, `breaking`, `pipeline`, `config`): display the returned approval card (`problem`, `description`, `proposed_solution`, `risk`, `digest`) and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run the current gate. (`approve-deps` / `approve-breaking` remain quiet legacy aliases.)
+   * If `warnings` is non-empty (e.g., UI design-token or primitive consistency warnings), surface them in your summary.
    * If `FAIL`: pass `distilled_errors` to `steps/02-developer.md` (max 3 attempts).
    * If `ESCALATED`: stop and report `run_dir/ledger.md` to the user.
 
-6. **Stage 3.5 — QA Integration (`steps/03-qa.md`):**
+7. **Stage 3.5 — QA Integration (`steps/03-qa.md`):**
    If `next_step == "steps/03-qa.md"`, spawn a subagent with `steps/03-qa.md` scoped strictly to `test_paths`.
 
-7. **Stage 3.8 — Full Gate (`rtam run full`):**
+8. **Stage 3.8 — Full Gate (`rtam run full`):**
    Run `rtam run full --run-id <id> --json`.
-   * If `NEEDS_BREAKING_APPROVAL` (when `contracts.breaking_policy: "approve"`): ask the user to run `rtam run approve-breaking --run-id <id> --scope <sql_migrations|contract_diffs|both> --reason "..."` in an interactive terminal, then re-run `rtam run full`. Agents can never self-approve breaking changes.
+   * If `NEEDS_APPROVAL` (including `scope: "breaking"` when `contracts.breaking_policy: "approve"`): display the returned approval card and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run `rtam run full`. (`approve-breaking` remains a quiet legacy alias; agents can never self-approve.)
    * If `FAIL`, follow `next_step` (`steps/03-qa.md` or `steps/02-developer.md` followed by `rtam run fast`).
 
-8. **Stage 4 — Parallel Blind Audits (`steps/04-spec-audit.md`, `steps/05-security-audit.md`):**
+9. **Stage 4 — Parallel Blind Audits (`steps/04-spec-audit.md`, `steps/05-security-audit.md`):**
    Spawn fresh-context **read-only** subagents in parallel (skip `05-security-audit.md` on Tier 0) to write `<run_dir>/spec-verdict.json` and `<run_dir>/security-verdict.json`.
    Run `rtam run audit --run-id <id> --json`.
 
-9. **Stage 5 — Convergence Loop:**
-   On `BLOCKER`s, `REGRESSION_ROLLED_BACK`, or `STAGE5_GATE_EXHAUSTED`, pass `<run_dir>/ledger.md` (and any `<run_dir>/snapshots/round-<N>/` reference path) to `steps/02-developer.md`, then re-run Stages 3 → (conditional 3.5) → 3.8 → 4. Halt cleanly if `ESCALATED`.
+10. **Stage 5 — Convergence Loop:**
+    On `BLOCKER`s, `REGRESSION_ROLLED_BACK`, or `STAGE5_GATE_EXHAUSTED`, pass `<run_dir>/ledger.md` (and any `<run_dir>/snapshots/round-<N>/` reference path) to `steps/02-developer.md`, then re-run Stages 3 → (conditional 3.5) → 3.8 → 4. Halt cleanly if `ESCALATED`.
 
-10. **Stage 6 — Commit & Verify (`rtam run commit`):**
+11. **Stage 6 — Commit & Verify (`rtam run commit`):**
     Stage and commit **only** `verified_files` from `rtam run audit`:
     `git add -- <verified_files> && git commit -m "<conventional-commit>"`
     Then run `rtam run commit --run-id <id> --json` and report `evidence_file` and logged `nits`.
@@ -66,9 +67,15 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 * **Full zero-diff repo scan (`rtam scan`):**
   Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java|typescript] [--strict-complexity] [--include-tests] [--debt] [--json]`. Works with no `rtam.yaml` and no git diff; `--debt` runs a fast read-only `TODO`/`FIXME`/`HACK` scan with no Docker needed.
 * **Cross-repo / multi-milestone epics (`rtam epic`):**
-  For work spanning multiple repos or ordered milestones, use `rtam epic start|plan|next|check|status|complete|evidence` (`~/.rtam/epics/<epic_id>/epic.json`). Single-repo `rtam run` never reads or writes epics (0 ms overhead).
+  Single-repo `rtam run` never reads or writes `~/.rtam/epics/` (0 ms overhead). For changes spanning multiple repos or ordered milestones:
+  1. `rtam epic start --slug <slug> --title "<title>" --repos <r1,r2,...> --json`
+  2. `rtam epic plan --epic-id <eid> --id M1 --title "<step>" --repo <repo> [--depends-on M0] [--contracts api/openapi.yaml]`
+  3. `rtam epic check --epic-id <eid>` (validates DAG cycles, missing deps, local repo paths, and contract files)
+  4. Loop `rtam epic next --epic-id <eid> --json` → run the normal single-repo `rtam run` workflow in that repo → `rtam epic complete --epic-id <eid> --id <mid> --run-id <rid> --commit <sha> --evidence <path>`
+  5. Export combined rollout report: `rtam epic evidence --epic-id <eid> --output <path>`
 
-* **Compact run context (`rtam run context`):** Run `rtam run context --run-id <id> --json` at stage handoffs to pass `goal`, `target_files`, `capabilities`, `wiki_index`, and `slowest_gates` without re-reading many full files.
+* **Compact run context (`rtam run context`):** Run `rtam run context --run-id <id> --json` at stage handoffs to pass `goal`, `target_files`, `capabilities`, `wiki_index`, `blast_radius`, and `slowest_gates` without re-reading many full files.
+* **Run retrospective (`rtam run retro`):** Aggregates completed/escalated counts, retries, `approvals`, `net_loc`, `lockfiles_changed`, and slowest gates (`p50_ms`/`max_ms`) with zero LLM/Docker calls.
 * **Upgrading RTAM & syncing skills (`rtam upgrade`):**
   Run `rtam upgrade` to download and SHA-256-verify the latest release binary, automatically refresh installed user-level `SKILL.md`/`steps/` from the new binary (`--sync-skills-only` also refreshes skills directly), and pull the matching `rtam-gates` container image if cached.
 

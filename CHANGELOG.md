@@ -2,6 +2,15 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.7.1] - 2026-12-28
+
+### Changed
+- **Updated embedded `SKILL.md` to match `v1.7.0`** ([SKILL.md](templates/skills/rtam/SKILL.md)):
+  - Updated Stage 3.8 (`rtam run full`) to document the unified `NEEDS_APPROVAL` + `rtam run approve` card flow (`approve-breaking` remains a quiet legacy alias).
+  - Added the concise step-by-step `rtam epic` workflow (`start` → `plan` → `check` → loop `next` → normal `rtam run` → `complete` → `evidence`).
+  - Added `warnings` reporting note on Stage 3 (wired `CheckUIConsistency`), `blast_radius` on `rtam run context`, and factual `rtam run retro` metrics (`approvals`, `net_loc`, `lockfiles_changed`).
+  - Fixed duplicate step numbering (`Stage 1` / `Stage 1.5` both numbered `3.`).
+
 ## [1.7.0] - 2026-12-28
 
 ### Added
