@@ -34,34 +34,39 @@ func CheckUIConsistency(repoRoot, serviceRelDir string, entries []state.ChangedE
 	tokensRel := filepath.ToSlash(filepath.Clean(cfg.UI.DesignTokens))
 	primRel := filepath.ToSlash(filepath.Clean(cfg.UI.PrimitivesDir))
 	for _, e := range entries {
-		if e.Status == "D" {
-			continue
-		}
-		norm := filepath.ToSlash(filepath.Clean(e.Path))
-		ext := strings.ToLower(filepath.Ext(norm))
-		if !uiExts[ext] {
-			continue
-		}
-		rel := norm
-		if serviceRelDir != "" && serviceRelDir != "." {
-			rel = strings.TrimPrefix(norm, filepath.ToSlash(serviceRelDir)+"/")
-		}
-		if rel == tokensRel || isThemeFile(rel) {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(norm)))
-		if err != nil {
-			continue
-		}
-		content := string(raw)
-		if reRawColorLiteral.MatchString(content) {
-			warnings = append(warnings, fmt.Sprintf("UI_TOKEN_DRIFT: %s contains raw color literal(s); prefer tokens from %s", norm, defaultLabel(cfg.UI.DesignTokens, "design_tokens")))
-		}
-		if cfg.UI.PrimitivesDir != "" && !strings.HasPrefix(rel, primRel+"/") && reBespokeControl.MatchString(content) {
-			warnings = append(warnings, fmt.Sprintf("UI_PRIMITIVE_REUSE: %s renders raw <button>/<input>/<dialog>; prefer shared primitive from %s", norm, cfg.UI.PrimitivesDir))
-		}
+		warnings = append(warnings, checkSingleUIFile(repoRoot, serviceRelDir, tokensRel, primRel, e, cfg.UI)...)
 	}
 	return warnings, nil
+}
+
+func checkSingleUIFile(repoRoot, serviceRelDir, tokensRel, primRel string, e state.ChangedEntry, ui config.UIConfig) []string {
+	if e.Status == "D" {
+		return nil
+	}
+	norm := filepath.ToSlash(filepath.Clean(e.Path))
+	if !uiExts[strings.ToLower(filepath.Ext(norm))] {
+		return nil
+	}
+	rel := norm
+	if serviceRelDir != "" && serviceRelDir != "." {
+		rel = strings.TrimPrefix(norm, filepath.ToSlash(serviceRelDir)+"/")
+	}
+	if rel == tokensRel || isThemeFile(rel) {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(norm)))
+	if err != nil {
+		return nil
+	}
+	content := string(raw)
+	var out []string
+	if reRawColorLiteral.MatchString(content) {
+		out = append(out, fmt.Sprintf("UI_TOKEN_DRIFT: %s contains raw color literal(s); prefer tokens from %s", norm, defaultLabel(ui.DesignTokens, "design_tokens")))
+	}
+	if ui.PrimitivesDir != "" && !strings.HasPrefix(rel, primRel+"/") && reBespokeControl.MatchString(content) {
+		out = append(out, fmt.Sprintf("UI_PRIMITIVE_REUSE: %s renders raw <button>/<input>/<dialog>; prefer shared primitive from %s", norm, ui.PrimitivesDir))
+	}
+	return out
 }
 
 func verifyUIConfigPaths(svcDir string, ui config.UIConfig) error {
