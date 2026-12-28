@@ -76,6 +76,7 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		"verify-commit":    cmdVerifyCommit,
 		"evidence":         cmdEvidence,
 		"clean":            cmdClean,
+		"resume":           cmdResume,
 		"capture-rule":     func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":             cmdEval,
 	}
@@ -120,6 +121,7 @@ func cmdRun(ctx context.Context, args []string) error {
 		"verify-commit":    cmdVerifyCommit,
 		"evidence":         cmdEvidence,
 		"clean":            cmdClean,
+		"resume":           cmdResume,
 		"doctor":           cmdDoctor,
 		"bootstrap":        cmdBootstrap,
 		"wiki":             cmdWiki,
@@ -145,6 +147,7 @@ func printRunUsage() {
   approve           Approve pending deps/breaking/pipeline/config card (interactive TTY)
   approve-deps      Legacy alias for lockfile approval (interactive TTY)
   approve-breaking  Legacy alias for breaking SQL/OpenAPI approval (interactive TTY)
+  resume            Resume a non-cheating ESCALATED run (auto once if config/waiver changed, or TTY)
   scope-add         Add extra files to impact-map target_files (Stage 3 surgical diff)
   context           Print compact run context digest (goal, wiki, blast radius, timings)
   fast              Run fast verification gates (Stage 3)
@@ -571,6 +574,7 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 	if *skipPerf {
 		ctx = gates.WithSkipPerf(ctx)
 	}
+	ctx = gates.WithProgressWriter(ctx, os.Stderr)
 	var tierPtr *int
 	if *tier >= 0 {
 		tierPtr = tier
@@ -999,10 +1003,12 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		return err
 	}
 	var cfg *config.RepoConfig
+	var repoRoot string
 	if eng, err := loadEngine(ctx, *root, false); err == nil {
 		cfg = &eng.Loaded.Config
+		repoRoot = eng.Git.RepoRoot
 	}
-	rep := engine.RunDoctor(ctx, cfg)
+	rep := engine.RunDoctorForRepo(ctx, cfg, repoRoot)
 	if *jsonOut {
 		if err := printJSON(rep); err != nil {
 			return err

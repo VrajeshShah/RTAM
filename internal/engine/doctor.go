@@ -47,6 +47,11 @@ var scannerTools = []string{
 
 // RunDoctor executes pre-flight diagnostics across Git, container runtime, pinned image, scanners, stale resources, and SDKs.
 func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
+	return RunDoctorForRepo(ctx, cfg, "")
+}
+
+// RunDoctorForRepo executes pre-flight diagnostics including config resolution and shadow warnings for repoRoot.
+func RunDoctorForRepo(ctx context.Context, cfg *config.RepoConfig, repoRoot string) *DoctorReport {
 	rep := &DoctorReport{OK: true}
 
 	// 1. Git check.
@@ -93,6 +98,9 @@ func RunDoctor(ctx context.Context, cfg *config.RepoConfig) *DoctorReport {
 
 	// 3. Pinned gate_images digest check (per role).
 	rep.Checks = append(rep.Checks, checkGateImagePins(gateImgs)...)
+	if repoRoot != "" {
+		rep.Checks = append(rep.Checks, checkConfigResolution(repoRoot)...)
+	}
 
 	// 4. Per-tool resolution mode using each tool's role-based image.
 	for _, tool := range scannerTools {

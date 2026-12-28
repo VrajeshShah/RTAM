@@ -347,10 +347,19 @@ func (p *parallelLaneRunner) set(name, status string) {
 }
 
 func (p *parallelLaneRunner) add(name string, ctx context.Context, fn func() (string, error)) {
+	cache := gates.FullGateCacheFromContext(ctx)
+	if cached, ok := cache.Get(name); ok {
+		p.mu.Lock()
+		p.res[name] = cached
+		p.mu.Unlock()
+		gates.EmitProgress(ctx, fmt.Sprintf("%s cached (%s)", name, cached))
+		return
+	}
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
 		start := time.Now()
+		gates.ProgressStart(ctx, name)
 		status, err := fn()
 		gates.RecordTiming(ctx, name, start)
 		p.mu.Lock()
@@ -358,6 +367,7 @@ func (p *parallelLaneRunner) add(name string, ctx context.Context, fn func() (st
 			p.errs = append(p.errs, fmt.Errorf("%s: %w", name, err))
 		} else if status != "" {
 			p.res[name] = status
+			cache.Set(name, status)
 		}
 		p.mu.Unlock()
 	}()

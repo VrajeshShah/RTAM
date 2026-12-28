@@ -2,6 +2,23 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.7.3] - 2026-12-28
+
+### Added
+- **Per-gate `verify-full` caching by `(tree_hash, config_digest, tier)`** ([full_cache.go](internal/gates/full_cache.go), [hooks.go](cmd/rtam/hooks.go), [state_machine.go](internal/engine/state_machine.go)):
+  - Passing wave-1 lanes (including `dast`, `integration`, `native_sca`, `sca_licenses`, `arch_fitness`, `sql_explain`, `perf_deterministic`, and `contracts`) are persisted in `state.json` and reused in **0 ms** on non-CI re-runs over the exact same code tree, config digest, and tier (disabled in `--ci` mode).
+- **Live timestamped progress on `stderr`** ([timings.go](internal/gates/timings.go), [dast.go](internal/gates/runtime/dast.go), [main.go](cmd/rtam/main.go)):
+  - Streams `[HH:MM:SS] [rtam] <gate> running...` / `done (Xs)` / `cached (PASS)` to `stderr` during `rtam run full` while keeping `--json` stdout pure.
+- **Guarded `rtam run resume` recovery** ([resume.go](internal/engine/resume.go), [resume_cmd.go](cmd/rtam/resume_cmd.go)):
+  - Resumes non-cheating `ESCALATED` runs without losing `impact-map.json`, `answers.json`, confirmed intent, or cached passing gates. Allows at most 1 autonomous (non-TTY) resume after a config change or granted human waiver (or interactive TTY with `--reason`); permanently refuses `ANTI_CHEAT`, `TAMPER`, `SECRET_DETECTED`, and `OWNERSHIP_VIOLATION`.
+- **`rtam doctor` config resolution & stale shadow warning** ([doctor_config.go](internal/engine/doctor_config.go), [doctor.go](internal/engine/doctor.go)):
+  - Reports the exact active config (`team` vs `personal`) and emits `WARN` when both repo `rtam.yaml` and `~/.rtam/configs/<repo_id>/rtam.yaml` exist (flagging mismatched `stack:` / `service.type:`).
+- **CLI / `--help` / `SKILL.md` parity test** ([parity_test.go](cmd/rtam/parity_test.go)): enforces that every canonical `cmdRun` step appears in `printRunUsage()` and every `rtam run <step>` referenced in `SKILL.md` exists.
+- **Redacted container command in `DAST_INFRA_ERROR`** ([container_exec.go](internal/gates/container_exec.go), [dast.go](internal/gates/runtime/dast.go)): prints the failing `docker run` command (without env values) on infrastructure failures.
+
+### Changed
+- **Preserve `verify_fast: GREEN` on unchanged tree after `verify-full` failure** ([state_machine.go](internal/engine/state_machine.go)): avoids redundant `verify-fast` reruns when zero files changed (e.g., policy/waiver retries); editing any code file after a `verify-full` failure returns `FAST_GATE_STALE`.
+
 ## [1.7.2] - 2026-12-28
 
 ### Fixed

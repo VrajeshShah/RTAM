@@ -76,6 +76,7 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 
 * **Compact run context (`rtam run context`):** Run `rtam run context --run-id <id> --json` at stage handoffs to pass `goal`, `target_files`, `capabilities`, `wiki_index`, `blast_radius`, and `slowest_gates` without re-reading many full files.
 * **Run retrospective (`rtam run retro`):** Aggregates completed/escalated counts, retries, `approvals`, `net_loc`, `lockfiles_changed`, and slowest gates (`p50_ms`/`max_ms`) with zero LLM/Docker calls.
+* **Resuming a non-cheating `ESCALATED` run (`rtam run resume`):** If a run escalates due to config/policy (never `ANTI_CHEAT`/`TAMPER`/`SECRET_DETECTED`/`OWNERSHIP_VIOLATION`), after the config or human approval changes you may run `rtam run resume --run-id <id> --json` once automatically (humans may pass `--reason "..."` interactively in a TTY) to preserve `impact-map.json`, `answers.json`, confirmed intent, and cached passing `verify-full` gates.
 * **Upgrading RTAM & syncing skills (`rtam upgrade`):**
   Run `rtam upgrade` to download and SHA-256-verify the latest release binary, automatically refresh installed user-level `SKILL.md`/`steps/` from the new binary (`--sync-skills-only` also refreshes skills directly), and pull the matching `rtam-gates` container image if cached.
 

@@ -147,12 +147,36 @@ func FormatContainerInfraError(spec ContainerExecSpec, res ContainerExecResult, 
 		memLabel = "default"
 	}
 	tool := sanitizeContainerLabel(spec.Tool)
+	cmdLine := formatRedactedContainerCmd(spec)
 	base := fmt.Errorf("DAST_INFRA_ERROR (%s): exit=%d oom_killed=%t timed_out=%t elapsed=%s timeout=%s memory=%s — increase Docker/Colima RAM or configure dast.scanner_memory / dast.scanner_timeout_seconds in rtam.yaml",
 		tool, res.ExitCode, res.OOMKilled, res.TimedOut, res.Elapsed.Round(time.Millisecond), timeout, memLabel)
+	if cmdLine != "" {
+		base = fmt.Errorf("%w\ncmd: %s", base, cmdLine)
+	}
 	if strings.TrimSpace(detail) != "" {
 		return fmt.Errorf("%w\n%s", base, strings.TrimSpace(detail))
 	}
 	return base
+}
+
+func formatRedactedContainerCmd(spec ContainerExecSpec) string {
+	if spec.Runtime == "" && spec.Image == "" {
+		return ""
+	}
+	parts := []string{spec.Runtime, "run"}
+	if spec.Network != "" {
+		parts = append(parts, "--network", spec.Network)
+	}
+	if mem := strings.TrimSpace(spec.Memory); mem != "" {
+		parts = append(parts, "--memory", mem)
+	}
+	if spec.Image != "" {
+		parts = append(parts, spec.Image)
+	}
+	if len(spec.Args) > 0 {
+		parts = append(parts, spec.Args[0])
+	}
+	return strings.Join(parts, " ")
 }
 
 func ensureMountDirs(mounts []ContainerMount) error {

@@ -123,12 +123,25 @@ type RunState struct {
 	EventCount                 int                    `json:"event_count"`
 	GateResults                map[string]string      `json:"gate_results,omitempty"`
 	GateTimingsMS              map[string]int64       `json:"gate_timings_ms,omitempty"`
+	FullGateCache              *FullGateCache         `json:"full_gate_cache,omitempty"`
+	AutoResumeCount            int                    `json:"auto_resume_count,omitempty"`
+	EscalationConfigDigest     string                 `json:"escalation_config_digest,omitempty"`
+	EscalationWaiverCount      int                    `json:"escalation_waiver_count,omitempty"`
 	QualityMetrics             map[string]any         `json:"quality_metrics,omitempty"`
 	MutationResult             map[string]any         `json:"mutation_result,omitempty"`
 	Capabilities               map[string]bool        `json:"capabilities,omitempty"`
 	IntentConfirmed            bool                   `json:"intent_confirmed,omitempty"`
 	IntentConfirmedBy          string                 `json:"intent_confirmed_by,omitempty"`
 	CommitSHA                  string                 `json:"commit_sha,omitempty"`
+}
+
+// FullGateCache stores passing verify-full lane statuses keyed by (tree_hash, config_digest, tier)
+// so non-CI re-runs skip already-green expensive lanes (like DAST) after waivers or unrelated failures.
+type FullGateCache struct {
+	TreeHash     string            `json:"tree_hash"`
+	ConfigDigest string            `json:"config_digest"`
+	Tier         int               `json:"tier"`
+	Passed       map[string]string `json:"passed,omitempty"`
 }
 
 // Store manages isolated ~/.rtam/ storage for a repository run.

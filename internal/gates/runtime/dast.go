@@ -185,6 +185,7 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	}()
 
 	bootStart := time.Now()
+	gates.ProgressStart(ctx, "dast_boot")
 	netName, resolved, err := launchDASTTarget(ctx, env, attemptCtx, &resolvedComposePtr)
 	resolvedCompose = resolved
 	if err != nil {
@@ -198,6 +199,7 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	gates.RecordTiming(ctx, "dast_boot", bootStart)
 
 	authStart := time.Now()
+	gates.ProgressStart(ctx, "dast_auth")
 	authSeed, err := ExecuteAuthSeed(ctx, env, attemptCtx.ServiceDir, attemptCtx.RunID, netName, attemptCtx.Config)
 	gates.RecordTiming(ctx, "dast_auth", authStart)
 	if err != nil {
@@ -206,6 +208,7 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	outcome := &DASTOutcome{Status: "PASS", SecretValues: authSeed.ExtractSecretValues()}
 	if attemptCtx.Tier < 2 {
 		zapStart := time.Now()
+		gates.ProgressStart(ctx, "dast_zap")
 		err := runZAPScan(ctx, env, attemptCtx, netName, authSeed, outcome)
 		gates.RecordTiming(ctx, "dast_zap", zapStart)
 		return outcome, err
@@ -214,6 +217,7 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 		return outcome, err
 	}
 	schStart := time.Now()
+	gates.ProgressStart(ctx, "dast_schemathesis")
 	err = runSchemathesisScan(ctx, env, attemptCtx, netName, authSeed)
 	gates.RecordTiming(ctx, "dast_schemathesis", schStart)
 	if err != nil {
@@ -262,12 +266,14 @@ func runZAPAndNucleiParallel(ctx context.Context, env *ContainerEnv, dctx DASTCo
 	go func() {
 		defer wg.Done()
 		start := time.Now()
+		gates.ProgressStart(ctx, "dast_zap")
 		zapErr = runZAPScan(ctx, env, dctx, netName, authSeed, outcome)
 		gates.RecordTiming(ctx, "dast_zap", start)
 	}()
 	go func() {
 		defer wg.Done()
 		start := time.Now()
+		gates.ProgressStart(ctx, "dast_nuclei")
 		nucErr = runNucleiScan(ctx, env, dctx, netName, authSeed)
 		gates.RecordTiming(ctx, "dast_nuclei", start)
 	}()
@@ -382,7 +388,9 @@ func runDASTContainerWithRetry(ctx context.Context, env *ContainerEnv, dctx DAST
 			continue
 		}
 		if isDockerInfraFailure(rerr, string(out)) {
-			return fmt.Errorf("DAST_INFRA_ERROR: dast dockerfile run failed: %w\n%s", rerr, string(out))
+			cmdDesc := fmt.Sprintf("%s run -d --rm --name %s --network %s --network-alias app --label rtam-run-id=%s %s",
+				env.Binary, ctrName, netName, dctx.RunID, appTag)
+			return fmt.Errorf("DAST_INFRA_ERROR: dast dockerfile run failed: %w\ncmd: %s\n%s", rerr, cmdDesc, string(out))
 		}
 		return fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
 	}

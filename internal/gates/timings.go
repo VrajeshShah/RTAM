@@ -2,6 +2,8 @@ package gates
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sort"
 	"sync"
 	"time"
@@ -10,6 +12,40 @@ import (
 type timingCtxKey struct{}
 type postQATestOnlyCtxKey struct{}
 type skipPerfCtxKey struct{}
+type progressWriterCtxKey struct{}
+
+type progressSink struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+// WithProgressWriter attaches a synchronized stderr-safe writer for live gate progress lines.
+func WithProgressWriter(ctx context.Context, w io.Writer) context.Context {
+	if w == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressWriterCtxKey{}, &progressSink{w: w})
+}
+
+// EmitProgress writes one timestamped progress line if a progress writer is attached to ctx.
+func EmitProgress(ctx context.Context, msg string) {
+	if ctx == nil || msg == "" {
+		return
+	}
+	sink, _ := ctx.Value(progressWriterCtxKey{}).(*progressSink)
+	if sink == nil || sink.w == nil {
+		return
+	}
+	line := fmt.Sprintf("[%s] [rtam] %s\n", time.Now().Format("15:04:05"), msg)
+	sink.mu.Lock()
+	_, _ = io.WriteString(sink.w, line)
+	sink.mu.Unlock()
+}
+
+// ProgressStart emits "<name> running..." when a progress writer is attached.
+func ProgressStart(ctx context.Context, name string) {
+	EmitProgress(ctx, name+" running...")
+}
 
 // TimingRecorder collects wall-clock durations (ms) for gates across concurrent lanes.
 type TimingRecorder struct {
@@ -70,11 +106,14 @@ func (r *TimingRecorder) Snapshot() map[string]int64 {
 	return out
 }
 
-// RecordTiming records elapsed milliseconds on the TimingRecorder attached to ctx.
+// RecordTiming records elapsed milliseconds on the TimingRecorder attached to ctx
+// and emits a live completion line when a progress writer is attached.
 func RecordTiming(ctx context.Context, name string, start time.Time) {
+	d := time.Since(start)
 	if rec := TimingRecorderFromContext(ctx); rec != nil {
-		rec.Record(name, time.Since(start))
+		rec.Record(name, d)
 	}
+	EmitProgress(ctx, fmt.Sprintf("%s done (%s)", name, d.Round(100*time.Millisecond)))
 }
 
 // SortedTimingKeys returns gate names sorted descending by duration (ties broken alphabetically).

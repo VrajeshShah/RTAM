@@ -857,6 +857,9 @@ func effectiveVerifyFullTier(st *state.RunState, minTierOverride *int) int {
 func (e *Engine) verifyPostQAChanges(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
 	if !st.QAEditsAllowed {
 		if mQA.CanonicalHash != st.PreQAManifest {
+			if st.VerifyFull == "FAILED" {
+				return nil, errors.New("FAST_GATE_STALE: code changed after verify-full failure; run `rtam run fast` first")
+			}
 			return e.handleVerifyFullFailure(store, st, fullFailInfo{
 				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "ownership", Kind: "UNAUTHORIZED_EDIT",
 				Errs: []string{fmt.Sprintf("UNAUTHORIZED_EDIT: repository changed after verify-fast while qa_edits_allowed=false (want %s, got %s)", st.PreQAManifest, mQA.CanonicalHash)},
@@ -963,37 +966,16 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 	gateResults := copyMap(st.GateResults)
 	if e.Hooks.RunFullStackGates != nil {
 		fgCtx := WithApprovedBreakingWaivers(ctx, st.ApprovedBreakingWaivers)
+		cacheRec := e.newFullGateCacheRecorder(st, mQA.CanonicalHash, tier)
+		if cacheRec != nil {
+			fgCtx = gates.WithFullGateCache(fgCtx, cacheRec)
+		}
 		fgStart := time.Now()
 		fullRes, ferr := e.Hooks.RunFullStackGates(fgCtx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
 		gates.RecordTiming(ctx, "full_gates", fgStart)
 		if ferr != nil {
-			if _, invErr := e.checkInvariance(ctx, st, mQA.CanonicalHash); invErr != nil {
-				return nil, nil, invErr
-			}
-			if bResp, bErr := e.handleBreakingPolicyCheck(store, st, mQA, tier, ferr); bErr != nil || bResp != nil {
-				return nil, bResp, bErr
-			}
-			if IsInfraError(ferr) {
-				// Preserve verify_fast GREEN and do NOT burn retry budgets on Docker/OOM/network failures.
-				updated, uerr := store.AppendEvent("STATE_PATCH", map[string]any{"verify_full": "FAILED"})
-				if uerr != nil {
-					return nil, nil, uerr
-				}
-				return nil, &Response{
-					OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
-					Status: "FAIL", Reason: "INFRA_ERROR", Tier: tier,
-					Attempt: updated.FullGateAttempts, MaxAttempts: 3,
-					NextStep: "rtam run full --run-id " + updated.RunID,
-					TreeHash: mQA.CanonicalHash, DistilledErrors: DistillLogs(ferr.Error(), nil),
-				}, nil
-			}
-			errs := DistillLogs(ferr.Error(), nil)
-			if hint := e.breakingPolicyDenyHint(ferr); hint != "" {
-				errs = append(errs, hint)
-			}
-			resp, rerr := e.handleVerifyFullFailure(store, st, fullFailInfo{
-				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "runtime_assertion", Kind: "FULL_GATE_FAILED",
-				Errs: errs,
+			resp, rerr := e.handleFullGateError(ctx, fullGateErrReq{
+				Store: store, State: st, Manifest: mQA, Tier: tier, Err: ferr, Cache: fullCacheSnapshot(cacheRec),
 			})
 			return nil, resp, rerr
 		}
@@ -1011,6 +993,50 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 		gateResults["dast"] = "SKIPPED"
 	}
 	return gateResults, nil, nil
+}
+
+type fullGateErrReq struct {
+	Store    *state.Store
+	State    *state.RunState
+	Manifest *state.ManifestResult
+	Tier     int
+	Err      error
+	Cache    *state.FullGateCache
+}
+
+func (e *Engine) handleFullGateError(ctx context.Context, req fullGateErrReq) (*Response, error) {
+	if _, invErr := e.checkInvariance(ctx, req.State, req.Manifest.CanonicalHash); invErr != nil {
+		return nil, invErr
+	}
+	if bResp, bErr := e.handleBreakingPolicyCheck(req.Store, req.State, req.Manifest, req.Tier, req.Err, req.Cache); bErr != nil || bResp != nil {
+		return bResp, bErr
+	}
+	if IsInfraError(req.Err) {
+		// Preserve verify_fast GREEN and do NOT burn retry budgets on Docker/OOM/network failures.
+		patch := map[string]any{"verify_full": "FAILED"}
+		if req.Cache != nil {
+			patch["full_gate_cache"] = req.Cache
+		}
+		updated, uerr := req.Store.AppendEvent("STATE_PATCH", patch)
+		if uerr != nil {
+			return nil, uerr
+		}
+		return &Response{
+			OK: false, RunID: updated.RunID, RunDir: req.Store.RunDir, Stage: "verify-full",
+			Status: "FAIL", Reason: "INFRA_ERROR", Tier: req.Tier,
+			Attempt: updated.FullGateAttempts, MaxAttempts: 3,
+			NextStep: "rtam run full --run-id " + updated.RunID,
+			TreeHash: req.Manifest.CanonicalHash, DistilledErrors: DistillLogs(req.Err.Error(), nil),
+		}, nil
+	}
+	errs := DistillLogs(req.Err.Error(), nil)
+	if hint := e.breakingPolicyDenyHint(req.Err); hint != "" {
+		errs = append(errs, hint)
+	}
+	return e.handleVerifyFullFailure(req.Store, req.State, fullFailInfo{
+		Tier: req.Tier, TreeHash: req.Manifest.CanonicalHash, Step: "runtime_assertion", Kind: "FULL_GATE_FAILED",
+		Errs: errs, FullCache: req.Cache,
+	})
 }
 
 func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
@@ -1059,6 +1085,32 @@ type fullFailInfo struct {
 	Kind      string
 	Offending []string
 	Errs      []string
+	FullCache *state.FullGateCache
+}
+
+func (e *Engine) newFullGateCacheRecorder(st *state.RunState, treeHash string, tier int) *gates.FullGateCacheRecorder {
+	if e.CIMode || treeHash == "" {
+		return nil
+	}
+	cfgDigest := ConfigDigest(&e.Loaded.Config)
+	var seed map[string]string
+	if c := st.FullGateCache; c != nil && c.TreeHash == treeHash && c.ConfigDigest == cfgDigest && c.Tier == tier {
+		seed = c.Passed
+	}
+	return gates.NewFullGateCacheRecorder(treeHash, cfgDigest, tier, seed)
+}
+
+func fullCacheSnapshot(rec *gates.FullGateCacheRecorder) *state.FullGateCache {
+	if rec == nil {
+		return nil
+	}
+	passed := rec.Snapshot()
+	if len(passed) == 0 {
+		return nil
+	}
+	return &state.FullGateCache{
+		TreeHash: rec.TreeHash, ConfigDigest: rec.ConfigDigest, Tier: rec.Tier, Passed: passed,
+	}
 }
 
 func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState, info fullFailInfo) (*Response, error) {
@@ -1068,9 +1120,15 @@ func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState,
 		ServiceRelDir: st.ServiceRelDir, TestPaths: e.Loaded.Config.TestPaths,
 	})
 	if decision.Abort {
-		updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		patch := map[string]any{
 			"verify_full": "FAILED", "status": "ESCALATED", "escalation_reason": decision.Reason,
-		})
+			"escalation_config_digest": ConfigDigest(&e.Loaded.Config),
+			"escalation_waiver_count":  len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals),
+		}
+		if info.FullCache != nil {
+			patch["full_gate_cache"] = info.FullCache
+		}
+		updated, err := store.AppendEvent("STATE_PATCH", patch)
 		if err != nil {
 			return nil, err
 		}
@@ -1088,10 +1146,16 @@ func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState,
 func (e *Engine) recordRound0FullFailure(store *state.Store, st *state.RunState, decision RouteDecision, info fullFailInfo) (*Response, error) {
 	attempts := st.FullGateAttempts + 1
 	if attempts >= 3 {
-		updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+		patch := map[string]any{
 			"full_gate_attempts": attempts, "verify_full": "FAILED",
 			"status": "ESCALATED", "escalation_reason": "MAX_FULL_GATE_RETRIES_EXCEEDED",
-		})
+			"escalation_config_digest": ConfigDigest(&e.Loaded.Config),
+			"escalation_waiver_count":  len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals),
+		}
+		if info.FullCache != nil {
+			patch["full_gate_cache"] = info.FullCache
+		}
+		updated, err := store.AppendEvent("STATE_PATCH", patch)
 		if err != nil {
 			return nil, err
 		}
@@ -1101,7 +1165,11 @@ func (e *Engine) recordRound0FullFailure(store *state.Store, st *state.RunState,
 			Attempt: attempts, MaxAttempts: 3, TreeHash: info.TreeHash, DistilledErrors: info.Errs,
 		}, nil
 	}
-	patch := buildFullFailPatch(st, decision, map[string]any{"full_gate_attempts": attempts, "verify_full": "FAILED"})
+	base := map[string]any{"full_gate_attempts": attempts, "verify_full": "FAILED"}
+	if info.FullCache != nil {
+		base["full_gate_cache"] = info.FullCache
+	}
+	patch := buildFullFailPatch(st, decision, info.TreeHash, base)
 	updated, err := store.AppendEvent("STATE_PATCH", patch)
 	if err != nil {
 		return nil, err
@@ -1117,7 +1185,11 @@ func (e *Engine) recordStage5FullFailure(store *state.Store, st *state.RunState,
 	if st.Stage5FullRepairs >= 1 {
 		return e.triggerStage5Exhaustion(store, st, info.Tier, info.TreeHash, "stage-5 verify-full repair exhausted: "+decision.Reason, info.Errs)
 	}
-	patch := buildFullFailPatch(st, decision, map[string]any{"stage5_full_repairs": st.Stage5FullRepairs + 1, "verify_full": "FAILED"})
+	base := map[string]any{"stage5_full_repairs": st.Stage5FullRepairs + 1, "verify_full": "FAILED"}
+	if info.FullCache != nil {
+		base["full_gate_cache"] = info.FullCache
+	}
+	patch := buildFullFailPatch(st, decision, info.TreeHash, base)
 	updated, err := store.AppendEvent("STATE_PATCH", patch)
 	if err != nil {
 		return nil, err
@@ -1129,12 +1201,16 @@ func (e *Engine) recordStage5FullFailure(store *state.Store, st *state.RunState,
 	}, nil
 }
 
-func buildFullFailPatch(st *state.RunState, decision RouteDecision, base map[string]any) map[string]any {
+func buildFullFailPatch(st *state.RunState, decision RouteDecision, treeHash string, base map[string]any) map[string]any {
 	if decision.Target == RouteQA {
 		base["qa_edits_allowed"] = true
 		base["qa_retries"] = st.QARetries + 1
 	} else {
-		base["verify_fast"] = "STALE"
+		// Preserve verify_fast GREEN while the tree hash is unchanged; verifyPostQAChanges
+		// still forces FAST_GATE_STALE if any code file changes before the next verify-full.
+		if st.VerifyFast != "GREEN" || treeHash == "" || treeHash != st.PreQAManifest {
+			base["verify_fast"] = "STALE"
+		}
 		base["qa_edits_allowed"] = false
 		base["fast_gate_attempts"] = 0
 	}

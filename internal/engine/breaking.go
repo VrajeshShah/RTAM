@@ -299,7 +299,7 @@ func (e *Engine) breakingPolicyDenyHint(ferr error) string {
 	return fmt.Sprintf("Hint: contracts.breaking_policy is %q (default). To allow interactive human waivers via `rtam run approve` / `rtam run approve-breaking`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/configs/<repo_id>/rtam.yaml) and re-run `rtam run full`.", policy)
 }
 
-func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int, ferr error) (*Response, error) {
+func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int, ferr error, fullCache *state.FullGateCache) (*Response, error) {
 	if e.CIMode {
 		return nil, nil
 	}
@@ -325,11 +325,15 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 		Digest:           digest,
 	}
 	pending := upsertPendingApproval(st.PendingApprovals, card)
-	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
+	patch := map[string]any{
 		"status":                    "NEEDS_BREAKING_APPROVAL",
 		"pending_breaking_findings": findings,
 		"pending_approvals":         pending,
-	})
+	}
+	if fullCache != nil {
+		patch["full_gate_cache"] = fullCache
+	}
+	updated, err := store.AppendEvent("STATE_PATCH", patch)
 	if err != nil {
 		return nil, err
 	}
