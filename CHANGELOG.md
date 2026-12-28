@@ -20,6 +20,7 @@ All notable changes to RTAM are documented in this file.
   - Fixed post-QA `CheckPolicyTamper` so approved `config`/`pipeline` digests survive QA edits into `verify-full`.
 - **Wired previously uncalled checks**: connected `gates.CheckUIConsistency` into `VerifyFast` (0 ms when disabled/non-UI) and `gates.FindBlastRadiusCallers` into `BuildRunContext` (`rtam run context`).
 - **CI Lizard fix on `CheckUIConsistency`** ([ui_consistency.go](internal/gates/ui_consistency.go)): extracted `checkSingleUIFile` to bring complexity back to 0 violations across all functions.
+- **DAST Dockerfile network lifecycle race (`exit 125`, `network ... not found`)** ([dast.go](internal/gates/runtime/dast.go), [network.go](internal/gates/runtime/network.go)): build the DAST image **before** creating the ephemeral `rtam-net-<run_id>-<suffix>` network (eliminating the ~173s idle window during `docker build`), verify the network via `EnsureIsolatedNetwork` (`docker network inspect` + recreate), and clean up the half-created container and retry `docker run` once on `network ... not found`.
 - **Updated `rtam run help`** ([main.go](cmd/rtam/main.go)) to list every live command cleanly.
 
 ## [1.6.0] - 2026-12-27

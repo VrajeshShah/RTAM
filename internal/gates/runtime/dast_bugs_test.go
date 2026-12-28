@@ -120,3 +120,70 @@ exit 0
 		}
 	}
 }
+
+func TestStartDASTDockerfileBuildsBeforeNetworkAndRetriesMissingNetwork(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls.log")
+	statePath := filepath.Join(dir, "run-count")
+	netState := filepath.Join(dir, "net-exists")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := `#!/bin/sh
+echo "$*" >> "` + logPath + `"
+case "$1 $2" in
+  "build -f") exit 0 ;;
+  "network create") echo "1" > "` + netState + `"; exit 0 ;;
+  "network inspect")
+    if [ -f "` + netState + `" ]; then exit 0; fi
+    exit 1
+    ;;
+  "rm -f") exit 0 ;;
+  "run -d")
+    if [ ! -f "` + statePath + `" ]; then
+      echo "1" > "` + statePath + `"
+      rm -f "` + netState + `"
+      echo "343b19582297454660f1b9efd1c95b1dd7512e96f747a903d99406f3e919523b"
+      echo "docker: Error response from daemon: failed to set up container networking: network rtam-net-r7-ab668e not found" >&2
+      exit 125
+    fi
+    echo "ok-container-id"
+    exit 0
+    ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.RepoConfig{
+		DAST: config.DASTConfig{Dockerfile: "Dockerfile.dast"},
+	}
+	netName, err := startDASTDockerfile(context.Background(), &ContainerEnv{Binary: fakeDocker}, DASTContext{
+		ServiceDir: dir, RunID: "r7-ab668e", Config: cfg,
+	})
+	if err != nil {
+		t.Fatalf("expected retry to recover missing network, got error: %v", err)
+	}
+	if netName != "rtam-net-r7-ab668e" {
+		t.Fatalf("unexpected network name: %q", netName)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(raw)
+	buildIdx := strings.Index(log, "build -f")
+	createIdx := strings.Index(log, "network create")
+	rmIdx := strings.Index(log, "rm -f rtam-dast-app-r7-ab668e")
+	if buildIdx < 0 || createIdx < 0 || buildIdx > createIdx {
+		t.Fatalf("expected docker build before network create, got:\n%s", log)
+	}
+	if rmIdx < 0 {
+		t.Fatalf("expected failed container cleanup before retry, got:\n%s", log)
+	}
+	if strings.Count(log, "network create") != 2 {
+		t.Fatalf("expected network recreation on retry, got:\n%s", log)
+	}
+	if strings.Count(log, "run -d") != 2 {
+		t.Fatalf("expected single retry of docker run, got:\n%s", log)
+	}
+}

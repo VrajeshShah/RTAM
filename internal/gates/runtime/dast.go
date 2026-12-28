@@ -176,10 +176,6 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	// Scope every verify-full attempt to a unique network/container/label ID so retries never collide.
 	attemptCtx := dctx
 	attemptCtx.RunID = NewAttemptID(dctx.RunID)
-	netName, err := CreateIsolatedNetwork(ctx, env, attemptCtx.RunID)
-	if err != nil {
-		return &DASTOutcome{Status: "FAIL"}, err
-	}
 	var resolvedCompose string
 	var resolvedComposePtr atomic.Pointer[string]
 	stopTrap := RegisterSignalCleanup(env, attemptCtx.RunID, &resolvedComposePtr)
@@ -189,7 +185,9 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	}()
 
 	bootStart := time.Now()
-	if resolvedCompose, err = launchDASTTarget(ctx, env, attemptCtx, netName, &resolvedComposePtr); err != nil {
+	netName, resolved, err := launchDASTTarget(ctx, env, attemptCtx, &resolvedComposePtr)
+	resolvedCompose = resolved
+	if err != nil {
 		gates.RecordTiming(ctx, "dast_boot", bootStart)
 		return &DASTOutcome{Status: "FAIL"}, err
 	}
@@ -280,17 +278,24 @@ func runZAPAndNucleiParallel(ctx context.Context, env *ContainerEnv, dctx DASTCo
 	return nil
 }
 
-func launchDASTTarget(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, resolvedPtr *atomic.Pointer[string]) (string, error) {
+func launchDASTTarget(ctx context.Context, env *ContainerEnv, dctx DASTContext, resolvedPtr *atomic.Pointer[string]) (string, string, error) {
 	if dctx.Config.DAST.ComposeFile != "" {
-		return startDASTCompose(ctx, env, dctx, resolvedPtr)
+		netName, err := CreateIsolatedNetwork(ctx, env, dctx.RunID)
+		if err != nil {
+			return "", "", err
+		}
+		resolved, err := startDASTCompose(ctx, env, dctx, netName, resolvedPtr)
+		return netName, resolved, err
 	}
 	if dctx.Config.DAST.Dockerfile != "" {
-		return "", startDASTDockerfile(ctx, env, dctx, netName)
+		netName, err := startDASTDockerfile(ctx, env, dctx)
+		return netName, "", err
 	}
-	return "", nil
+	netName, err := CreateIsolatedNetwork(ctx, env, dctx.RunID)
+	return netName, "", err
 }
 
-func startDASTCompose(ctx context.Context, env *ContainerEnv, dctx DASTContext, resolvedPtr *atomic.Pointer[string]) (string, error) {
+func startDASTCompose(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, resolvedPtr *atomic.Pointer[string]) (string, error) {
 	composePath := dctx.Config.DAST.ComposeFile
 	if !filepath.IsAbs(composePath) {
 		composePath = filepath.Join(dctx.ServiceDir, composePath)
@@ -311,6 +316,9 @@ func startDASTCompose(ctx context.Context, env *ContainerEnv, dctx DASTContext, 
 		return "", err
 	}
 	resolvedPtr.Store(&resolvedCompose)
+	if _, err := EnsureIsolatedNetwork(ctx, env, dctx.RunID, netName); err != nil {
+		return resolvedCompose, err
+	}
 	upCmd := exec.CommandContext(ctx, env.Binary, "compose", "-f", resolvedCompose, "-p", "rtam-"+dctx.RunID, "up", "-d")
 	upCmd.Env = env.SubprocessEnv()
 	if out, uerr := upCmd.CombinedOutput(); uerr != nil {
@@ -319,7 +327,24 @@ func startDASTCompose(ctx context.Context, env *ContainerEnv, dctx DASTContext, 
 	return resolvedCompose, nil
 }
 
-func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string) error {
+func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContext) (string, error) {
+	// Build the image BEFORE creating the ephemeral network so long builds never leave an
+	// unattached network vulnerable to Docker/Colima pruning or daemon glitches.
+	appTag, err := buildDASTDockerfileImage(ctx, env, dctx)
+	if err != nil {
+		return "", err
+	}
+	netName, err := CreateIsolatedNetwork(ctx, env, dctx.RunID)
+	if err != nil {
+		return "", err
+	}
+	if err := runDASTContainerWithRetry(ctx, env, dctx, netName, appTag); err != nil {
+		return "", err
+	}
+	return netName, nil
+}
+
+func buildDASTDockerfileImage(ctx context.Context, env *ContainerEnv, dctx DASTContext) (string, error) {
 	dfPath := dctx.Config.DAST.Dockerfile
 	if !filepath.IsAbs(dfPath) {
 		dfPath = filepath.Join(dctx.ServiceDir, filepath.FromSlash(dfPath))
@@ -336,18 +361,45 @@ func startDASTDockerfile(ctx context.Context, env *ContainerEnv, dctx DASTContex
 	bCmd := exec.CommandContext(ctx, env.Binary, "build", "-f", dfPath, "-t", appTag, ctxDir)
 	bCmd.Env = env.SubprocessEnv()
 	if out, berr := bCmd.CombinedOutput(); berr != nil {
-		return fmt.Errorf("dast dockerfile build failed: %w\n%s", berr, string(out))
+		return "", fmt.Errorf("dast dockerfile build failed: %w\n%s", berr, string(out))
 	}
-	rCmd := exec.CommandContext(ctx, env.Binary, "run", "-d", "--rm", "--name", "rtam-dast-app-"+dctx.RunID,
-		"--network", netName, "--network-alias", "app", "--label", "rtam-run-id="+dctx.RunID, appTag)
-	rCmd.Env = env.SubprocessEnv()
-	if out, rerr := rCmd.CombinedOutput(); rerr != nil {
+	return appTag, nil
+}
+
+func runDASTContainerWithRetry(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName, appTag string) error {
+	ctrName := "rtam-dast-app-" + dctx.RunID
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := EnsureIsolatedNetwork(ctx, env, dctx.RunID, netName); err != nil {
+			return err
+		}
+		out, rerr := execDASTContainerRun(ctx, env, ctrName, netName, dctx.RunID, appTag)
+		if rerr == nil {
+			return nil
+		}
+		if attempt == 0 && isNetworkNotFoundOutput(string(out)) {
+			// Docker prints the container ID before failing to attach; remove it before retrying.
+			removeDASTContainer(ctx, env, ctrName)
+			continue
+		}
 		if isDockerInfraFailure(rerr, string(out)) {
 			return fmt.Errorf("DAST_INFRA_ERROR: dast dockerfile run failed: %w\n%s", rerr, string(out))
 		}
 		return fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
 	}
 	return nil
+}
+
+func execDASTContainerRun(ctx context.Context, env *ContainerEnv, ctrName, netName, runID, appTag string) ([]byte, error) {
+	rCmd := exec.CommandContext(ctx, env.Binary, "run", "-d", "--rm", "--name", ctrName,
+		"--network", netName, "--network-alias", "app", "--label", "rtam-run-id="+runID, appTag)
+	rCmd.Env = env.SubprocessEnv()
+	return rCmd.CombinedOutput()
+}
+
+func removeDASTContainer(ctx context.Context, env *ContainerEnv, ctrName string) {
+	rmCmd := exec.CommandContext(ctx, env.Binary, "rm", "-f", ctrName)
+	rmCmd.Env = env.SubprocessEnv()
+	_ = rmCmd.Run()
 }
 
 func scannerTimeout(cfg *config.RepoConfig) time.Duration {

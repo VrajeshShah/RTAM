@@ -290,6 +290,33 @@ func CreateIsolatedNetwork(ctx context.Context, env *ContainerEnv, runID string)
 	return netName, nil
 }
 
+// EnsureIsolatedNetwork checks whether netName currently exists in the container runtime and
+// recreates it with label rtam-run-id=<runID> if it disappeared (e.g. Colima/Docker idle network loss).
+func EnsureIsolatedNetwork(ctx context.Context, env *ContainerEnv, runID, netName string) (string, error) {
+	if strings.TrimSpace(netName) == "" {
+		netName = "rtam-net-" + runID
+	}
+	if networkExists(ctx, env, netName) {
+		return netName, nil
+	}
+	created, err := CreateIsolatedNetwork(ctx, env, runID)
+	if err != nil && networkExists(ctx, env, netName) {
+		return netName, nil
+	}
+	return created, err
+}
+
+func networkExists(ctx context.Context, env *ContainerEnv, netName string) bool {
+	cmd := exec.CommandContext(ctx, env.Binary, "network", "inspect", netName)
+	cmd.Env = env.SubprocessEnv()
+	return cmd.Run() == nil
+}
+
+func isNetworkNotFoundOutput(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "network ") && strings.Contains(low, " not found")
+}
+
 // CleanupRunResources removes only containers, networks, and RTAM-labeled volumes matching rtam-run-id=<runID>.
 func CleanupRunResources(ctx context.Context, env *ContainerEnv, runID, resolvedComposePath string) {
 	if env == nil {
