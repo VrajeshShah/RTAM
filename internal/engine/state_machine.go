@@ -507,33 +507,46 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 	if err != nil {
 		return nil, err
 	}
-	if resp, err := e.runFastSecurityChecks(ctx, store, st, mStart, newTier); err != nil || resp != nil {
-		return resp, err
-	}
-	if resp, err := e.checkLockfileGate(ctx, store, st, mStart, newTier); err != nil || resp != nil {
-		return resp, err
-	}
-	if resp, err := e.runFastStackAndFloor(ctx, store, st, mStart, newTier); err != nil || resp != nil {
+	if resp, err := e.runFastPhases(ctx, store, st, mStart, newTier); err != nil || resp != nil {
 		return resp, err
 	}
 	mEnd, err := e.checkInvariance(ctx, st, mStart.CanonicalHash)
 	if err != nil {
 		return nil, err
 	}
-	warnings, scopeErr := e.checkSurgicalDiff(store, st, mEnd.Entries, newTier)
-	if scopeErr != "" {
-		return e.handleVerifyFastFailure(store, st, newTier, mEnd.CanonicalHash, "SURGICAL_DIFF_SCOPE_VIOLATION", []string{scopeErr})
-	}
-	if uiWarns, uiErr := gates.CheckUIConsistency(e.Git.RepoRoot, st.ServiceRelDir, mEnd.Entries, &e.Loaded.Config); uiErr != nil {
-		return e.handleVerifyFastFailure(store, st, newTier, mEnd.CanonicalHash, "UI_CONFIG_INVALID", []string{uiErr.Error()})
-	} else {
-		warnings = append(warnings, uiWarns...)
+	warnings, failResp, ferr := e.checkFastScopeAndUI(store, st, mEnd, newTier)
+	if failResp != nil || ferr != nil {
+		return failResp, ferr
 	}
 	resp, err = e.finalizeVerifyFastPass(store, st, mEnd, newTier)
 	if resp != nil && len(warnings) > 0 {
 		resp.Warnings = append(resp.Warnings, warnings...)
 	}
 	return resp, err
+}
+
+func (e *Engine) runFastPhases(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
+	if resp, err := e.runFastSecurityChecks(ctx, store, st, mStart, tier); err != nil || resp != nil {
+		return resp, err
+	}
+	if resp, err := e.checkLockfileGate(ctx, store, st, mStart, tier); err != nil || resp != nil {
+		return resp, err
+	}
+	return e.runFastStackAndFloor(ctx, store, st, mStart, tier)
+}
+
+func (e *Engine) checkFastScopeAndUI(store *state.Store, st *state.RunState, mEnd *state.ManifestResult, tier int) ([]string, *Response, error) {
+	warnings, scopeErr := e.checkSurgicalDiff(store, st, mEnd.Entries, tier)
+	if scopeErr != "" {
+		resp, err := e.handleVerifyFastFailure(store, st, tier, mEnd.CanonicalHash, "SURGICAL_DIFF_SCOPE_VIOLATION", []string{scopeErr})
+		return nil, resp, err
+	}
+	uiWarns, uiErr := gates.CheckUIConsistency(e.Git.RepoRoot, st.ServiceRelDir, mEnd.Entries, &e.Loaded.Config)
+	if uiErr != nil {
+		resp, err := e.handleVerifyFastFailure(store, st, tier, mEnd.CanonicalHash, "UI_CONFIG_INVALID", []string{uiErr.Error()})
+		return nil, resp, err
+	}
+	return append(warnings, uiWarns...), nil, nil
 }
 
 func (e *Engine) checkInvariance(ctx context.Context, st *state.RunState, expectedManifest string) (*state.ManifestResult, error) {
@@ -1343,7 +1356,8 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 	if err := e.persistCommitEvidence(store, st, commitSHA); err != nil {
 		return nil, err
 	}
-	st, err = store.AppendEvent("STATE_PATCH", map[string]any{"status": "COMPLETED", "commit_sha": commitSHA})
+	metrics := e.buildCommitMetrics(ctx, st, commitSHA, net.VerifiedFiles)
+	st, err = store.AppendEvent("STATE_PATCH", map[string]any{"status": "COMPLETED", "commit_sha": commitSHA, "quality_metrics": metrics})
 	if err != nil {
 		return nil, err
 	}
@@ -1360,6 +1374,15 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		VerifiedFiles: net.VerifiedFiles, NITs: st.LoggedNITs,
 		WikiSuggestion: buildWikiSuggestion(st),
 	}, nil
+}
+
+func (e *Engine) buildCommitMetrics(ctx context.Context, st *state.RunState, commitSHA string, verifiedFiles []string) map[string]any {
+	metrics := copyQualityMetrics(st.QualityMetrics)
+	if added, deleted, derr := e.Git.DiffNumStat(ctx, st.BaseSHA, commitSHA); derr == nil {
+		metrics["net_loc"] = added - deleted
+	}
+	metrics["lockfiles_changed"] = countMatchingLockfiles(verifiedFiles, e.Loaded.Config.RiskTriggers.Lockfiles)
+	return metrics
 }
 
 func (e *Engine) persistCommitEvidence(store *state.Store, st *state.RunState, commitSHA string) error {

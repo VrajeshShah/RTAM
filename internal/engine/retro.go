@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
@@ -32,6 +33,9 @@ type RetroReport struct {
 	BreakingWaiversApproved int              `json:"breaking_waivers_approved"`
 	TotalFastAttempts       int              `json:"total_fast_attempts"`
 	TotalFullAttempts       int              `json:"total_full_attempts"`
+	TotalApprovalsGranted   int              `json:"total_approvals_granted"`
+	TotalNetLOC             int              `json:"total_net_loc,omitempty"`
+	TotalLockfilesChanged   int              `json:"total_lockfiles_changed,omitempty"`
 	TopReasons              []ReasonCount    `json:"top_reasons,omitempty"`
 	SlowestGates            []GateTimingStat `json:"slowest_gates,omitempty"`
 }
@@ -90,6 +94,9 @@ func accumulateRetroRun(rep *RetroReport, st *state.RunState, reasons map[string
 	rep.TotalFastAttempts += st.FastGateAttempts
 	rep.TotalFullAttempts += st.FullGateAttempts
 	rep.BreakingWaiversApproved += len(st.ApprovedBreakingWaivers)
+	rep.TotalApprovalsGranted += len(st.ApprovedApprovals)
+	rep.TotalNetLOC += metricInt(st.QualityMetrics, "net_loc")
+	rep.TotalLockfilesChanged += metricInt(st.QualityMetrics, "lockfiles_changed")
 	if st.Status == "COMPLETED" {
 		rep.Completed++
 	}
@@ -141,4 +148,39 @@ func topSlowestGates(timings map[string][]int64, limit int) []GateTimingStat {
 		out = out[:limit]
 	}
 	return out
+}
+
+func metricInt(m map[string]any, key string) int {
+	if len(m) == 0 {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
+func copyQualityMetrics(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src)+2)
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func countMatchingLockfiles(files, globs []string) int {
+	n := 0
+	for _, f := range files {
+		for _, g := range globs {
+			if config.GlobMatch(g, f) {
+				n++
+				break
+			}
+		}
+	}
+	return n
 }

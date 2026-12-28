@@ -34,8 +34,7 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 
 5. **Stage 3 — Fast Gate (`rtam run fast`):**
    Run `rtam run fast --run-id <id> --json`.
-   * If `NEEDS_APPROVAL` (scopes: `deps`, `breaking`, `pipeline`, `config`): display the returned approval card (`problem`, `description`, `proposed_solution`, `risk`, `digest`) and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run `rtam run fast`.
-   * If `NEEDS_DEPENDENCY_APPROVAL`: ask the developer to run `rtam run approve-deps --run-id <id>` in their terminal, then re-run `rtam run fast`.
+   * If `NEEDS_APPROVAL` (scopes: `deps`, `breaking`, `pipeline`, `config`): display the returned approval card (`problem`, `description`, `proposed_solution`, `risk`, `digest`) and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run the current gate. (`approve-deps` / `approve-breaking` remain quiet legacy aliases.)
    * If `FAIL`: pass `distilled_errors` to `steps/02-developer.md` (max 3 attempts).
    * If `ESCALATED`: stop and report `run_dir/ledger.md` to the user.
 
@@ -65,7 +64,9 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
   1. Run `rtam review --base <base-sha> [--head <ref>] [--full] [--output <path>] [--json]`.
   2. If `status == "AWAITING_AUDITS"`, run read-only `steps/04-spec-audit.md` (plus `steps/05-security-audit.md` when `tier > 0`), write `spec-verdict.json` (and `security-verdict.json`) to a temp dir, then re-run with `--verdicts-dir <dir>` to get the final `APPROVE` / `CHANGES_REQUESTED` verdict.
 * **Full zero-diff repo scan (`rtam scan`):**
-  Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java|typescript] [--strict-complexity] [--include-tests] [--json]`. Works with no `rtam.yaml` and no git diff; skips `test_paths` in complexity checks unless `--include-tests` is passed.
+  Run `rtam scan [--root <dir>] [--stack go|python|dotnet|java|typescript] [--strict-complexity] [--include-tests] [--debt] [--json]`. Works with no `rtam.yaml` and no git diff; `--debt` runs a fast read-only `TODO`/`FIXME`/`HACK` scan with no Docker needed.
+* **Cross-repo / multi-milestone epics (`rtam epic`):**
+  For work spanning multiple repos or ordered milestones, use `rtam epic start|plan|next|check|status|complete|evidence` (`~/.rtam/epics/<epic_id>/epic.json`). Single-repo `rtam run` never reads or writes epics (0 ms overhead).
 
 * **Compact run context (`rtam run context`):** Run `rtam run context --run-id <id> --json` at stage handoffs to pass `goal`, `target_files`, `capabilities`, `wiki_index`, and `slowest_gates` without re-reading many full files.
 * **Upgrading RTAM & syncing skills (`rtam upgrade`):**

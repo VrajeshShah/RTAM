@@ -220,7 +220,10 @@ func cmdRetro(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("RTAM Retro (%s): %d run(s) — %d completed, %d escalated, %d breaking waiver(s)\n",
 		rep.RepoID, rep.TotalRuns, rep.Completed, rep.Escalated, rep.BreakingWaiversApproved)
-	fmt.Printf("  attempts: fast=%d full=%d\n", rep.TotalFastAttempts, rep.TotalFullAttempts)
+	fmt.Printf("  attempts: fast=%d full=%d approvals=%d\n", rep.TotalFastAttempts, rep.TotalFullAttempts, rep.TotalApprovalsGranted)
+	if rep.TotalNetLOC != 0 || rep.TotalLockfilesChanged != 0 {
+		fmt.Printf("  diff: net_loc=%+d lockfiles_changed=%d\n", rep.TotalNetLOC, rep.TotalLockfilesChanged)
+	}
 	for _, r := range rep.TopReasons {
 		fmt.Printf("  top escalation: %s (%d)\n", r.Reason, r.Count)
 	}

@@ -121,6 +121,32 @@ func (g *GitClient) DiffRaw(ctx context.Context, baseSHA, targetSHA string) ([]D
 	return parseDiffRawZ(out), nil
 }
 
+// DiffNumStat returns added and deleted line counts between baseSHA and targetSHA.
+// Binary entries ("-") are ignored.
+func (g *GitClient) DiffNumStat(ctx context.Context, baseSHA, targetSHA string) (int, int, error) {
+	args := []string{"diff", "--numstat", baseSHA}
+	if targetSHA != "" {
+		args = append(args, targetSHA)
+	}
+	out, err := runGit(ctx, g.RepoRoot, args...)
+	if err != nil {
+		return 0, 0, fmt.Errorf("git diff --numstat: %w", err)
+	}
+	var added, deleted int
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) < 2 || fields[0] == "-" || fields[1] == "-" {
+			continue
+		}
+		var a, d int
+		_, _ = fmt.Sscanf(fields[0], "%d", &a)
+		_, _ = fmt.Sscanf(fields[1], "%d", &d)
+		added += a
+		deleted += d
+	}
+	return added, deleted, nil
+}
+
 // DiffUnifiedZero returns `git diff -U0 <baseSHA> [-- <paths...>]`.
 func (g *GitClient) DiffUnifiedZero(ctx context.Context, baseSHA string, paths ...string) (string, error) {
 	args := []string{"diff", "-U0", baseSHA}

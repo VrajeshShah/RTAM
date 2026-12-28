@@ -44,6 +44,7 @@ type scanCLIOpts struct {
 	GateImage        string
 	StrictComplexity bool
 	IncludeTests     bool
+	DebtOnly         bool
 	JSONOut          bool
 }
 
@@ -55,6 +56,9 @@ func cmdScan(ctx context.Context, args []string) error {
 	absRoot, err := filepath.Abs(opts.Root)
 	if err != nil {
 		return err
+	}
+	if opts.DebtOnly {
+		return runScanDebt(absRoot, opts.JSONOut)
 	}
 	cfg, serviceRelDir := loadScanConfig(ctx, absRoot, opts)
 	if opts.StrictComplexity {
@@ -94,6 +98,7 @@ func parseScanArgs(args []string) (scanCLIOpts, error) {
 	gateImage := fsFlags.String("gate-image", "", "override gate-runner container image")
 	strictComp := fsFlags.Bool("strict-complexity", false, "enforce NASA-inspired 60 NLOC function ceiling")
 	includeTests := fsFlags.Bool("include-tests", false, "include test_paths in whole-repo complexity checks")
+	debtOnly := fsFlags.Bool("debt", false, "read-only scan for TODO/FIXME/HACK markers (no Docker required)")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON report")
 	if err := fsFlags.Parse(args); err != nil {
 		return scanCLIOpts{}, err
@@ -101,8 +106,24 @@ func parseScanArgs(args []string) (scanCLIOpts, error) {
 	return scanCLIOpts{
 		Root: *root, StackOverride: strings.TrimSpace(*stackFlag),
 		GateImage: strings.TrimSpace(*gateImage), StrictComplexity: *strictComp,
-		IncludeTests: *includeTests, JSONOut: *jsonOut,
+		IncludeTests: *includeTests, DebtOnly: *debtOnly, JSONOut: *jsonOut,
 	}, nil
+}
+
+func runScanDebt(absRoot string, jsonOut bool) error {
+	items := gates.ScanDebt(absRoot)
+	if jsonOut {
+		return printJSON(map[string]any{"root": absRoot, "count": len(items), "items": items})
+	}
+	if len(items) == 0 {
+		fmt.Printf("No TODO/FIXME/HACK markers found in %s\n", absRoot)
+		return nil
+	}
+	fmt.Printf("Debt markers in %s (%d):\n", absRoot, len(items))
+	for _, it := range items {
+		fmt.Printf("  %s:%d [%s] %s\n", it.Path, it.Line, it.Marker, it.Text)
+	}
+	return nil
 }
 
 func loadScanConfig(ctx context.Context, absRoot string, opts scanCLIOpts) (config.RepoConfig, string) {

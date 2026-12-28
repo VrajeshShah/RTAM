@@ -2,6 +2,26 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.7.0] - 2026-12-28
+
+### Added
+- **Standalone cross-repo milestone queue (`rtam epic`)** ([store.go](internal/epic/store.go), [epic_cmd.go](cmd/rtam/epic_cmd.go)):
+  - Durable `~/.rtam/epics/<epic_id>/epic.json` queue with `start | plan | next | check | status | complete | evidence`.
+  - Validates missing dependencies, dependency cycles, absolute local repo paths, and shared contract files.
+  - Zero overhead on single-repo workflows (`rtam run` never reads or writes `~/.rtam/epics/`).
+- **Read-only debt marker scan (`rtam scan --debt`)** ([debt.go](internal/gates/debt.go), [scan_review.go](cmd/rtam/scan_review.go)):
+  - Fast, zero-Docker scan reporting `TODO`, `FIXME`, and `HACK` markers with no deferral/bypass escape hatch.
+- **Opt-in SQLite fixture replay helper** ([sqlite_replay.go](internal/gates/sqlite_replay.go)):
+  - Replays ordered SQLite table-rebuild migrations against a configured fixture DB copy and checks row-count parity plus empty `PRAGMA foreign_key_check`; skips cleanly with 0 ms overhead when unconfigured.
+
+### Fixed
+- **Unified approval lifecycle & post-QA tamper check** ([state_machine.go](internal/engine/state_machine.go), [approvals.go](internal/engine/approvals.go), [breaking.go](internal/engine/breaking.go)):
+  - Unified all 4 approval scopes (`deps`, `breaking`, `pipeline`, `config`) onto `NEEDS_APPROVAL` + `rtam run approve` (keeping `approve-deps` / `approve-breaking` as quiet aliases).
+  - Fixed post-QA `CheckPolicyTamper` so approved `config`/`pipeline` digests survive QA edits into `verify-full`.
+- **Wired previously uncalled checks**: connected `gates.CheckUIConsistency` into `VerifyFast` (0 ms when disabled/non-UI) and `gates.FindBlastRadiusCallers` into `BuildRunContext` (`rtam run context`).
+- **CI Lizard fix on `CheckUIConsistency`** ([ui_consistency.go](internal/gates/ui_consistency.go)): extracted `checkSingleUIFile` to bring complexity back to 0 violations across all functions.
+- **Updated `rtam run help`** ([main.go](cmd/rtam/main.go)) to list every live command cleanly.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added

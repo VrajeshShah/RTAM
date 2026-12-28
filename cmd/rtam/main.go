@@ -53,6 +53,7 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		"scan":      cmdScan,
 		"review":    cmdReview,
 		"verify":    cmdVerify,
+		"epic":      cmdEpic,
 		"upgrade":   cmdUpgrade,
 		"uninstall": cmdUninstall,
 		"run":       cmdRun,
@@ -170,6 +171,7 @@ Commands:
   rtam scan       Scan an entire repository (no config, no diff)
   rtam review     Review a PR or branch diff (includes anti-downgrade check)
   rtam verify     Run authoritative CI gate (rtam verify --ci)
+  rtam epic       Manage cross-repo milestone queue (start|plan|next|check|status|complete|evidence)
   rtam upgrade    Upgrade binary (SHA-256 verified), sync skills, pull gate image
   rtam uninstall  Remove ~/.rtam/, user skills, and cached rtam-gates-{core,dast,ui} images
   rtam version    Print installed version
