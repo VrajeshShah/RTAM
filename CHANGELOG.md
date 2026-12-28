@@ -12,7 +12,7 @@ All notable changes to RTAM are documented in this file.
   - Scaffolds `ui:` (`design_tokens`, `primitives_dir`, `enforce_consistency`, `viewports`) additively during `rtam init` / `rtam init --team`.
   - Fast static warnings for raw color literals outside `design_tokens` and bespoke `<button>`/`<input>`/`<dialog>` controls outside `primitives_dir`; fails fast on missing configured paths.
   - Adds opt-in multi-step Playwright journeys (`ui.journeys_enabled` + `ui.journeys_dir`) and verifies `rtam-gates-ui:local` live.
-- **Opt-in Product Discovery (`steps/00-discover.md`), `/arena` debate guidance, wiki duplicate/conflict heading lint, signature-change blast-radius helper (`blast_radius.go`), and `rtam run eval --compare` regression delta check (`compare.go`).**
+- **Opt-in Product Discovery (`steps/00-discover.md`), `/arena` debate guidance, 5-Rung Decision Ladder (`YAGNI → reuse → stdlib → native → minimal code`) & anti-bloat `NIT` review, wiki duplicate/conflict heading lint, signature-change blast-radius helper (`blast_radius.go`), and `rtam run eval --compare` regression delta check (`compare.go`).**
 
 ### Fixed
 - **Go CLI false-positive `http-api` detection** ([detect.go](internal/config/detect.go)): replaced raw substring search with `go/ast` parsing so string literals and comments (including RTAM's own `detect.go`) never trigger `http-api`.
