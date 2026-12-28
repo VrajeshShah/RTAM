@@ -88,3 +88,40 @@ func TestUnifiedApprovalPipelineLifecycleAndInvalidation(t *testing.T) {
 		t.Fatalf("expected Human Approvals table in pr-evidence.md:\n%s", md)
 	}
 }
+
+func TestEndToEndConfigApprovalSurvivesPostQA(t *testing.T) {
+	ctx := context.Background()
+	repo, eng := setupTestEngine(t, gates.GateHooks{
+		RunSecretScan:     func(_ context.Context, _ string) error { return nil },
+		RunFastStackGates: func(_ context.Context, _, _ string, _ *config.RepoConfig) (int, error) { return 2, nil },
+		RunFullStackGates: func(_ context.Context, _, _ string, _ int, _ *config.RepoConfig) (map[string]string, error) {
+			return map[string]string{"integration": "PASS", "dast": "NOT_APPLICABLE"}, nil
+		},
+	})
+	s, err := eng.Start(ctx, StartOptions{Slug: "cfg-qa", PreApproved: true, BaselineUnitTests: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidImpactMap(t, s.RunDir, []map[string]any{})
+	if r, err := eng.CheckArchitect(ctx, s.RunID); err != nil || r.Status != "READY" {
+		t.Fatalf("CheckArchitect failed: %+v %v", r, err)
+	}
+	// Modify rtam.yaml -> VerifyFast pauses with NEEDS_APPROVAL (config).
+	writeTestFile(t, filepath.Join(repo, "rtam.yaml"), "schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [\"none\"]\ntest_paths: [\"**/*_test.go\"]\n")
+	vf1, err := eng.VerifyFast(ctx, s.RunID)
+	if err != nil || vf1.Status != "NEEDS_APPROVAL" || len(vf1.PendingApprovals) != 1 {
+		t.Fatalf("expected NEEDS_APPROVAL on rtam.yaml change, got %+v %v", vf1, err)
+	}
+	// Approve exact digest -> VerifyFast passes.
+	if _, err := eng.ApproveUnified(ctx, s.RunID, vf1.PendingApprovals[0].ApprovalID, "update service type", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if vf2, err := eng.VerifyFast(ctx, s.RunID); err != nil || !vf2.OK {
+		t.Fatalf("expected VerifyFast PASS after approval, got %+v %v", vf2, err)
+	}
+	// QA adds test file -> VerifyFull post-QA check MUST still honor the approved config digest.
+	writeTestFile(t, filepath.Join(repo, "qa_test.go"), "package app\nimport \"testing\"\nfunc TestQA(t *testing.T) {}\n")
+	if vfFull, err := eng.VerifyFull(ctx, s.RunID, nil); err != nil || !vfFull.OK {
+		t.Fatalf("expected VerifyFull PASS after post-QA with approved config digest, got %+v %v", vfFull, err)
+	}
+}

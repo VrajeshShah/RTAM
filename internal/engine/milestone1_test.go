@@ -226,8 +226,8 @@ func verifyLockfileAndQAOwnership(ctx context.Context, t *testing.T, eng *Engine
 	writeTestFile(t, filepath.Join(repo, "app.go"), "package app\nfunc Add(a, b int) int { return a + b + 3 }\n")
 	writeTestFile(t, filepath.Join(repo, "go.mod"), "module example.com/app\ngo 1.27.5\n")
 	depResp, err := eng.VerifyFast(ctx, start.RunID)
-	if err != nil || depResp.Status != "NEEDS_DEPENDENCY_APPROVAL" {
-		t.Fatalf("expected NEEDS_DEPENDENCY_APPROVAL, got resp=%+v err=%v", depResp, err)
+	if err != nil || depResp.Status != "NEEDS_APPROVAL" || depResp.Reason != "LOCKFILE_CHANGED" || len(depResp.PendingApprovals) != 1 {
+		t.Fatalf("expected NEEDS_APPROVAL (LOCKFILE_CHANGED), got resp=%+v err=%v", depResp, err)
 	}
 	if _, err := eng.ApproveDeps(ctx, start.RunID, depResp.LockfileDigest); err != nil {
 		t.Fatal(err)

@@ -5,29 +5,33 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
 // RunContextDigest bundles the minimum high-signal context needed by any RTAM stage
 // so subagents avoid re-reading many full files on every turn.
 type RunContextDigest struct {
-	RunID           string          `json:"run_id"`
-	Slug            string          `json:"slug"`
-	Status          string          `json:"status"`
-	Tier            int             `json:"tier"`
-	Capabilities    map[string]bool `json:"capabilities,omitempty"`
-	Goal            string          `json:"goal,omitempty"`
-	TargetFiles     []string        `json:"target_files,omitempty"`
-	CriteriaCount   int             `json:"criteria_count,omitempty"`
-	VerifiedFiles   []string        `json:"verified_files,omitempty"`
-	BreakingWaivers int             `json:"breaking_waivers,omitempty"`
-	PendingBreaking int             `json:"pending_breaking,omitempty"`
-	WikiID          string          `json:"wiki_id,omitempty"`
-	WikiIndex       string          `json:"wiki_index,omitempty"`
-	SlowestGates    []string        `json:"slowest_gates,omitempty"`
+	RunID           string                 `json:"run_id"`
+	Slug            string                 `json:"slug"`
+	Status          string                 `json:"status"`
+	Tier            int                    `json:"tier"`
+	Capabilities    map[string]bool        `json:"capabilities,omitempty"`
+	Goal            string                 `json:"goal,omitempty"`
+	TargetFiles     []string               `json:"target_files,omitempty"`
+	CriteriaCount   int                    `json:"criteria_count,omitempty"`
+	VerifiedFiles   []string               `json:"verified_files,omitempty"`
+	BreakingWaivers int                    `json:"breaking_waivers,omitempty"`
+	PendingBreaking int                    `json:"pending_breaking,omitempty"`
+	PendingApprove  int                    `json:"pending_approvals,omitempty"`
+	WikiID          string                 `json:"wiki_id,omitempty"`
+	WikiIndex       string                 `json:"wiki_index,omitempty"`
+	SlowestGates    []string               `json:"slowest_gates,omitempty"`
+	BlastRadius     []gates.BlastRadiusHit `json:"blast_radius,omitempty"`
 }
 
 // BuildRunContext builds a compact, deterministic digest for a run without calling any LLM or container.
@@ -49,6 +53,14 @@ func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDi
 		VerifiedFiles:   st.VerifiedFiles,
 		BreakingWaivers: len(st.ApprovedBreakingWaivers),
 		PendingBreaking: len(st.PendingBreakingFindings),
+		PendingApprove:  len(st.PendingApprovals),
+	}
+	if st.BaseSHA != "" {
+		if out, derr := exec.CommandContext(ctx, "git", "-C", repoRoot, "diff", "--unified=0", st.BaseSHA).Output(); derr == nil && len(out) > 0 {
+			if syms := gates.ExtractChangedExportedSymbols(string(out)); len(syms) > 0 {
+				dig.BlastRadius = gates.FindBlastRadiusCallers(ctx, repoRoot, syms)
+			}
+		}
 	}
 	if imRaw, rerr := os.ReadFile(filepath.Join(store.RunDir, "impact-map.json")); rerr == nil {
 		var im struct {

@@ -377,8 +377,8 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(repo, "go.mod"), "module example.com/app\ngo 1.27\n// dep\n")
 	vfDep, err := eng.VerifyFast(ctx, sl.RunID)
-	if err != nil || vfDep.Status != "NEEDS_DEPENDENCY_APPROVAL" {
-		t.Fatalf("expected NEEDS_DEPENDENCY_APPROVAL, got %+v %v", vfDep, err)
+	if err != nil || vfDep.Status != "NEEDS_APPROVAL" || vfDep.Reason != "LOCKFILE_CHANGED" {
+		t.Fatalf("expected NEEDS_APPROVAL (LOCKFILE_CHANGED), got %+v %v", vfDep, err)
 	}
 	if _, err := eng.ApproveDeps(ctx, sl.RunID, vfDep.LockfileDigest); err != nil {
 		t.Fatal(err)

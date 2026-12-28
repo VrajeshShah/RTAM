@@ -524,6 +524,11 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 	if scopeErr != "" {
 		return e.handleVerifyFastFailure(store, st, newTier, mEnd.CanonicalHash, "SURGICAL_DIFF_SCOPE_VIOLATION", []string{scopeErr})
 	}
+	if uiWarns, uiErr := gates.CheckUIConsistency(e.Git.RepoRoot, st.ServiceRelDir, mEnd.Entries, &e.Loaded.Config); uiErr != nil {
+		return e.handleVerifyFastFailure(store, st, newTier, mEnd.CanonicalHash, "UI_CONFIG_INVALID", []string{uiErr.Error()})
+	} else {
+		warnings = append(warnings, uiWarns...)
+	}
 	resp, err = e.finalizeVerifyFastPass(store, st, mEnd, newTier)
 	if resp != nil && len(warnings) > 0 {
 		resp.Warnings = append(resp.Warnings, warnings...)
@@ -623,16 +628,29 @@ func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *
 			depNotes = append(depNotes, summary)
 		}
 	}
-	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{"status": "NEEDS_DEPENDENCY_APPROVAL", "tier": tier})
+	card := state.ApprovalRequest{
+		ApprovalID:       ComputeApprovalID("deps", lockDigest),
+		Scope:            "deps",
+		Problem:          "Dependency lockfile changed (digest " + lockDigest[:12] + ").",
+		Description:      strings.Join(depNotes, "\n"),
+		ProposedSolution: "Review dependency changes. Approve this exact digest via `rtam run approve` if intended, or revert lockfile changes.",
+		Risk:             "medium",
+		Digest:           lockDigest,
+	}
+	pending := upsertPendingApproval(st.PendingApprovals, card)
+	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{"status": "NEEDS_APPROVAL", "tier": tier, "pending_approvals": pending})
 	if err != nil {
 		return nil, err
 	}
 	return &Response{
 		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-fast",
-		Status: "NEEDS_DEPENDENCY_APPROVAL", Reason: "LOCKFILE_CHANGED", Tier: tier,
+		Status: "NEEDS_APPROVAL", Reason: "LOCKFILE_CHANGED", Tier: tier,
 		Attempt: updated.FastGateAttempts, MaxAttempts: 3,
-		NextStep: "rtam approve-deps --run-id " + updated.RunID,
-		TreeHash: mStart.CanonicalHash, LockfileDigest: lockDigest, DistilledErrors: depNotes,
+		NextStep:         fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why needed>\"", updated.RunID, card.ApprovalID),
+		TreeHash:         mStart.CanonicalHash,
+		LockfileDigest:   lockDigest,
+		PendingApprovals: []state.ApprovalRequest{card},
+		DistilledErrors:  depNotes,
 	}, nil
 }
 
@@ -855,8 +873,12 @@ func (e *Engine) verifyPostQAChanges(ctx context.Context, store *state.Store, st
 func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
 	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mQA.Entries, st.AllowPolicyChange); err != nil {
-		gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)
-		return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "anticheat", Kind: "POLICY_TAMPER_DETECTED", Offending: mQA.VerifiedFiles, Errs: []string{err.Error()}})
+		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, mQA.Entries, err); card != nil && IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
+			// Approved config/pipeline digest remains valid across post-QA re-verification.
+		} else {
+			gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)
+			return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "anticheat", Kind: "POLICY_TAMPER_DETECTED", Offending: mQA.VerifiedFiles, Errs: []string{err.Error()}})
+		}
 	}
 	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mQA.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
 		gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)

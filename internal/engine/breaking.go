@@ -235,9 +235,21 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 	if WaiverCoversFindings(st.ApprovedBreakingWaivers, findings) {
 		return nil, nil
 	}
+	digest := ComputePathsDigest(e.Git.RepoRoot, uniqueFindingFiles(findings))
+	card := state.ApprovalRequest{
+		ApprovalID:       ComputeApprovalID("breaking", digest),
+		Scope:            "breaking",
+		Problem:          fmt.Sprintf("%d breaking SQL/OpenAPI change(s) require explicit waiver.", len(findings)),
+		Description:      strings.Join(DistillLogs(ferr.Error(), nil), "\n"),
+		ProposedSolution: "Review breaking diffs. Approve this exact digest via `rtam run approve` if intended, or revert.",
+		Risk:             "high",
+		Digest:           digest,
+	}
+	pending := upsertPendingApproval(st.PendingApprovals, card)
 	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"status":                    "NEEDS_BREAKING_APPROVAL",
 		"pending_breaking_findings": findings,
+		"pending_approvals":         pending,
 	})
 	if err != nil {
 		return nil, err
@@ -246,8 +258,21 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
 		Status: "NEEDS_BREAKING_APPROVAL", Reason: "BREAKING_CHANGE_DETECTED", Tier: tier,
 		Attempt: updated.FullGateAttempts, MaxAttempts: 3,
-		NextStep:        "rtam run approve-breaking --run-id " + updated.RunID + " --scope both --reason \"<why safe>\"",
-		TreeHash:        mQA.CanonicalHash,
-		DistilledErrors: DistillLogs(ferr.Error(), nil),
+		NextStep:         fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why safe>\"", updated.RunID, card.ApprovalID),
+		TreeHash:         mQA.CanonicalHash,
+		PendingApprovals: []state.ApprovalRequest{card},
+		DistilledErrors:  DistillLogs(ferr.Error(), nil),
 	}, nil
+}
+
+func uniqueFindingFiles(findings []state.BreakingWaiver) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range findings {
+		if f.FilePath != "" && !seen[f.FilePath] {
+			seen[f.FilePath] = true
+			out = append(out, f.FilePath)
+		}
+	}
+	return out
 }

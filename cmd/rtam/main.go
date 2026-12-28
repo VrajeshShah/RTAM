@@ -137,21 +137,27 @@ func cmdRun(ctx context.Context, args []string) error {
 func printRunUsage() {
 	fmt.Fprintln(os.Stderr, `rtam run <step> [flags] — AI agent & maintenance workflow steps
 
-  start           Initialize a feature run (Stage 0)
-  architect       Validate impact-map.json (Stage 1)
-  answers         Save clarification answers (Stage 1.5)
-  confirm         Confirm ASD-STE100 intent echo before coding (Stage 1.5)
-  approve-deps    Approve changed lockfiles (interactive TTY)
-  fast            Run fast verification gates (Stage 3)
-  full            Run full verification gates + DAST (Stage 3.8)
-  audit           Validate blind spec/security verdicts (Stage 4)
-  commit          Verify committed net diff and write evidence (Stage 6)
-  evidence        Export run evidence (--format json|md)
-  clean           Remove finished run worktrees/state
-  doctor          Run environment diagnostics
-  bootstrap       Install host-mode fallback scanners
-  capture-rule    Scaffold incident rule + eval case
-  eval            Run golden eval benchmark`)
+  start             Initialize a feature run (Stage 0)
+  architect         Validate impact-map.json (Stage 1)
+  answers           Save clarification answers (Stage 1.5)
+  confirm           Confirm ASD-STE100 intent echo before coding (Stage 1.5)
+  approve           Approve pending deps/breaking/pipeline/config card (interactive TTY)
+  approve-deps      Legacy alias for lockfile approval (interactive TTY)
+  approve-breaking  Legacy alias for breaking SQL/OpenAPI approval (interactive TTY)
+  scope-add         Add extra files to impact-map target_files (Stage 3 surgical diff)
+  context           Print compact run context digest (goal, wiki, blast radius, timings)
+  fast              Run fast verification gates (Stage 3)
+  full              Run full verification gates + DAST (Stage 3.8)
+  audit             Validate blind spec/security verdicts (Stage 4)
+  commit            Verify committed net diff and write evidence (Stage 6)
+  evidence          Export run evidence (--format json|md)
+  wiki              Manage repo wiki (show|add|lint)
+  retro             Aggregate recent run counts, escalations, and slowest gates
+  clean             Remove finished run worktrees/state
+  doctor            Run environment, skill, wiki, and image parity diagnostics
+  bootstrap         Install host-mode fallback scanners
+  capture-rule      Scaffold incident rule + eval case
+  eval              Run golden eval benchmark (--compare baseline.json)`)
 }
 
 func printUsage() {

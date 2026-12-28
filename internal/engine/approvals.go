@@ -130,6 +130,17 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 	if card.Scope == "deps" {
 		patch["approved_lockfile_digest"] = card.Digest
 	}
+	if card.Scope == "breaking" && len(st.PendingBreakingFindings) > 0 {
+		waivers := append([]state.BreakingWaiver(nil), st.ApprovedBreakingWaivers...)
+		for _, f := range st.PendingBreakingFindings {
+			f.Reason = reason
+			f.Actor = actor
+			f.ApprovedAt = card.ApprovedAt
+			waivers = append(waivers, f)
+		}
+		patch["approved_breaking_waivers"] = waivers
+		patch["pending_breaking_findings"] = []state.BreakingWaiver{}
+	}
 	if _, err := store.AppendEvent("APPROVAL_GRANTED", card); err != nil {
 		return nil, err
 	}
