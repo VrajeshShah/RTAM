@@ -2,6 +2,14 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.7.2] - 2026-12-28
+
+### Fixed
+- **Breaking waiver fingerprint mismatch across `contracts:` lane wrapping** ([breaking.go](internal/engine/breaking.go), [hooks.go](cmd/rtam/hooks.go)):
+  - `parallelLaneRunner.add` wrapped failing contract/SQL errors with `"contracts: "` before `handleBreakingPolicyCheck` computed the fingerprint, while `allowIfBreakingWaived` hashed the unwrapped error — causing re-runs of `rtam run full` after granting an approval to fail with `FULL_GATE_FAILED` citing the already-waived `OPENAPI_BREAKING_CHANGE`.
+  - Added `ParseBreakingFindingsInDir` (shared by both `hooks.go` and `engine/breaking.go`, with monorepo `ServiceDir` digest fallback) and normalized both OpenAPI and SQL breaking summaries across outer lane wrappers and joined errors.
+- **Correct `next_step` after breaking approval** ([approvals.go](internal/engine/approvals.go)): `rtam run approve` now returns `rtam run full --run-id <id>` (instead of `rtam run fast`) when `scope == "breaking"`.
+
 ## [1.7.1] - 2026-12-28
 
 ### Changed

@@ -173,3 +173,75 @@ func TestBreakingPolicyDenyHintAndOpenAPIApproveFlow(t *testing.T) {
 		t.Fatalf("expected VerifyFull PASS after OpenAPI waiver, got resp=%+v err=%v", rPass, err)
 	}
 }
+
+func TestBreakingFingerprintInvariantAcrossContractsLaneWrapping(t *testing.T) {
+	ctx := context.Background()
+	rawOpenAPI := errors.New("OPENAPI_BREAKING_CHANGE: 6 changes: 4 error, 2 warning, 0 info\nerror - response-required-property-removed")
+	rawSQL := errors.New("OPA_POLICY_VIOLATION (sql_migrations): FAIL - - main - db/001.sql: destructive DROP TABLE/COLUMN breaks N-1 rolling deploys")
+	var eng *Engine
+	var repo string
+	repo, eng = setupTestEngine(t, gates.GateHooks{
+		RunSecretScan:     func(_ context.Context, _ string) error { return nil },
+		RunFastStackGates: func(_ context.Context, _, _ string, _ *config.RepoConfig) (int, error) { return 2, nil },
+		RunFullStackGates: func(fgCtx context.Context, svcDir, _ string, _ int, cfg *config.RepoConfig) (map[string]string, error) {
+			// Mirror cmd/rtam/hooks.go exactly: allowIfBreakingWaived checks the UNWRAPPED error,
+			// while parallelLaneRunner.add wraps any remaining error with "contracts: ".
+			waivers := ApprovedBreakingWaiversFromContext(fgCtx)
+			unwrapped := ParseBreakingFindingsInDir(repoPathFromEngine(eng), svcDir, cfg.Contracts.OpenAPI, rawOpenAPI)
+			if WaiverCoversFindings(waivers, unwrapped) {
+				return map[string]string{"contracts": "PASS", "dast": "NOT_APPLICABLE"}, nil
+			}
+			return nil, errors.New("contracts: " + rawOpenAPI.Error())
+		},
+	})
+	eng.Loaded.Config.Contracts.OpenAPI = "api/openapi.yaml"
+	eng.Loaded.Config.Contracts.BreakingPolicy = "approve"
+	if err := os.MkdirAll(filepath.Join(repo, "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "api", "openapi.yaml"), []byte("openapi: 3.0.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "db"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "db", "001.sql"), []byte("DROP TABLE old_t;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify both SQL and OpenAPI fingerprints match identically with or without "contracts: " wrapper
+	// and even when another lane error is joined in the same output.
+	f1 := ParseBreakingFindingsInDir(repo, repo, "api/openapi.yaml", rawOpenAPI)
+	f2 := ParseBreakingFindingsInDir(repo, repo, "api/openapi.yaml", errors.New("contracts: "+rawOpenAPI.Error()+"\ndast: DAST_ZAP_FAIL: unrelated"))
+	if len(f1) != 1 || len(f2) != 1 || f1[0].Fingerprint != f2[0].Fingerprint {
+		t.Fatalf("OpenAPI fingerprint drifted across lane wrapping: %+v vs %+v", f1, f2)
+	}
+	s1 := ParseBreakingFindingsInDir(repo, repo, "", rawSQL)
+	s2 := ParseBreakingFindingsInDir(repo, repo, "", errors.New("contracts: "+rawSQL.Error()))
+	if len(s1) != 1 || len(s2) != 1 || s1[0].Fingerprint != s2[0].Fingerprint {
+		t.Fatalf("SQL fingerprint drifted across lane wrapping: %+v vs %+v", s1, s2)
+	}
+
+	s, err := eng.Start(ctx, StartOptions{Slug: "wrap-match", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidImpactMap(t, s.RunDir, []map[string]any{})
+	if r, err := eng.CheckArchitect(ctx, s.RunID); err != nil || r.Status != "READY" {
+		t.Fatalf("CheckArchitect failed: resp=%+v err=%v", r, err)
+	}
+	if _, err := eng.VerifyFast(ctx, s.RunID); err != nil {
+		t.Fatal(err)
+	}
+	rNeed, err := eng.VerifyFull(ctx, s.RunID, nil)
+	if err != nil || rNeed.Status != "NEEDS_BREAKING_APPROVAL" {
+		t.Fatalf("expected NEEDS_BREAKING_APPROVAL, got resp=%+v err=%v", rNeed, err)
+	}
+	if _, err := eng.ApproveUnified(ctx, s.RunID, rNeed.PendingApprovals[0].ApprovalID, "intentional breaking removal", "dev"); err != nil {
+		t.Fatalf("ApproveUnified failed: %v", err)
+	}
+	rPass, err := eng.VerifyFull(ctx, s.RunID, nil)
+	if err != nil || !rPass.OK || rPass.Status != "PASS" {
+		t.Fatalf("expected VerifyFull PASS after wrapped waiver, got resp=%+v err=%v", rPass, err)
+	}
+}

@@ -148,10 +148,14 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 	if err != nil {
 		return nil, err
 	}
+	nextStep := "rtam run fast --run-id " + updated.RunID
+	if card.Scope == "breaking" {
+		nextStep = "rtam run full --run-id " + updated.RunID
+	}
 	return &Response{
 		OK: true, RunID: updated.RunID, RunDir: store.RunDir,
 		Stage: "approve", Status: "APPROVED", Tier: updated.Tier,
-		NextStep: "rtam run fast --run-id " + updated.RunID,
+		NextStep: nextStep,
 	}, nil
 }
 

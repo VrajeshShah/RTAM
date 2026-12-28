@@ -62,6 +62,12 @@ func ComputeFileContentDigest(repoRoot, relPath string) string {
 
 // ParseBreakingFindings extracts structured, fingerprinted findings from SQL OPA or oasdiff errors.
 func ParseBreakingFindings(repoRoot, openAPIPath string, err error) []state.BreakingWaiver {
+	return ParseBreakingFindingsInDir(repoRoot, repoRoot, openAPIPath, err)
+}
+
+// ParseBreakingFindingsInDir extracts structured breaking findings using serviceDir as a fallback
+// root when openAPIPath is relative to a monorepo subdirectory.
+func ParseBreakingFindingsInDir(repoRoot, serviceDir, openAPIPath string, err error) []state.BreakingWaiver {
 	if err == nil {
 		return nil
 	}
@@ -71,7 +77,7 @@ func ParseBreakingFindings(repoRoot, openAPIPath string, err error) []state.Brea
 		out = append(out, parseSQLBreakingLines(repoRoot, msg)...)
 	}
 	if strings.Contains(msg, "OPENAPI_BREAKING_CHANGE") {
-		out = append(out, parseOpenAPIBreakingLines(repoRoot, openAPIPath, msg)...)
+		out = append(out, parseOpenAPIBreakingLines(repoRoot, serviceDir, openAPIPath, msg)...)
 	}
 	return out
 }
@@ -79,7 +85,7 @@ func ParseBreakingFindings(repoRoot, openAPIPath string, err error) []state.Brea
 func parseSQLBreakingLines(repoRoot, msg string) []state.BreakingWaiver {
 	var out []state.BreakingWaiver
 	for _, line := range strings.Split(msg, "\n") {
-		trim := strings.TrimSpace(line)
+		trim := normalizeSQLBreakingLine(line)
 		if !strings.Contains(trim, "FAIL") && !strings.Contains(trim, "DROP TABLE") && !strings.Contains(trim, "ALTER COLUMN TYPE") {
 			continue
 		}
@@ -99,6 +105,17 @@ func parseSQLBreakingLines(repoRoot, msg string) []state.BreakingWaiver {
 	return out
 }
 
+func normalizeSQLBreakingLine(line string) string {
+	trim := strings.TrimSpace(line)
+	if idx := strings.Index(trim, "FAIL -"); idx >= 0 {
+		return strings.TrimSpace(trim[idx:])
+	}
+	trim = strings.TrimPrefix(trim, "contracts:")
+	trim = strings.TrimSpace(trim)
+	trim = strings.TrimPrefix(trim, "OPA_POLICY_VIOLATION (sql_migrations):")
+	return strings.TrimSpace(trim)
+}
+
 func extractSQLPath(line string) string {
 	for _, tok := range strings.Fields(line) {
 		if strings.Contains(tok, ".sql") {
@@ -108,18 +125,54 @@ func extractSQLPath(line string) string {
 	return ""
 }
 
-func parseOpenAPIBreakingLines(repoRoot, openAPIPath, msg string) []state.BreakingWaiver {
-	summary := strings.TrimSpace(msg)
-	if len(summary) > 300 {
-		summary = summary[:300]
+func parseOpenAPIBreakingLines(repoRoot, serviceDir, openAPIPath, msg string) []state.BreakingWaiver {
+	summary := extractOpenAPIBreakingSummary(msg)
+	digest := ComputeFileContentDigest(repoRoot, openAPIPath)
+	if digest == "" && serviceDir != "" && serviceDir != repoRoot {
+		digest = ComputeFileContentDigest(serviceDir, openAPIPath)
 	}
 	return []state.BreakingWaiver{{
 		Scope:       "contract_diffs",
 		FilePath:    openAPIPath,
 		Fingerprint: ComputeBreakingFingerprint("contract_diffs", openAPIPath, summary),
-		DiffDigest:  ComputeFileContentDigest(repoRoot, openAPIPath),
+		DiffDigest:  digest,
 		Summary:     summary,
 	}}
+}
+
+var joinedLanePrefixes = []string{
+	"native_sca:", "sca_licenses:", "arch_fitness:", "perf_deterministic:",
+	"integration:", "sql_explain:", "dast:", "event_schemas:", "infra_policy:",
+	"OPA_POLICY_VIOLATION (",
+}
+
+// extractOpenAPIBreakingSummary strips outer lane wrappers (e.g. "contracts: ") and any
+// subsequent joined lane errors so fingerprints match identically in hooks and engine.
+func extractOpenAPIBreakingSummary(msg string) string {
+	if idx := strings.Index(msg, "OPENAPI_BREAKING_CHANGE"); idx >= 0 {
+		msg = msg[idx:]
+	}
+	var kept []string
+	for i, line := range strings.Split(msg, "\n") {
+		if i > 0 && hasJoinedLanePrefix(strings.TrimSpace(line)) {
+			break
+		}
+		kept = append(kept, line)
+	}
+	summary := strings.TrimSpace(strings.Join(kept, "\n"))
+	if len(summary) > 300 {
+		summary = summary[:300]
+	}
+	return summary
+}
+
+func hasJoinedLanePrefix(trimmed string) bool {
+	for _, p := range joinedLanePrefixes {
+		if strings.HasPrefix(trimmed, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // WaiverCoversFindings returns true iff every finding matches an approved waiver on
@@ -236,7 +289,7 @@ func (e *Engine) breakingPolicyDenyHint(ferr error) string {
 	if policy == "approve" {
 		return ""
 	}
-	findings := ParseBreakingFindings(e.Git.RepoRoot, e.Loaded.Config.Contracts.OpenAPI, ferr)
+	findings := ParseBreakingFindingsInDir(e.Git.RepoRoot, e.Loaded.ServiceDir, e.Loaded.Config.Contracts.OpenAPI, ferr)
 	if len(findings) == 0 {
 		return ""
 	}
@@ -254,12 +307,7 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 	if policy != "approve" {
 		return nil, nil
 	}
-	findings := ParseBreakingFindings(e.Git.RepoRoot, e.Loaded.Config.Contracts.OpenAPI, ferr)
-	for i := range findings {
-		if findings[i].DiffDigest == "" && e.Loaded.ServiceDir != "" && e.Loaded.ServiceDir != e.Git.RepoRoot {
-			findings[i].DiffDigest = ComputeFileContentDigest(e.Loaded.ServiceDir, findings[i].FilePath)
-		}
-	}
+	findings := ParseBreakingFindingsInDir(e.Git.RepoRoot, e.Loaded.ServiceDir, e.Loaded.Config.Contracts.OpenAPI, ferr)
 	if len(findings) == 0 {
 		return nil, nil
 	}

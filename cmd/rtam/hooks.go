@@ -513,7 +513,7 @@ func allowIfBreakingWaived(ctx context.Context, r *runtimeGateRun, err error) er
 	if err == nil {
 		return nil
 	}
-	findings := engine.ParseBreakingFindings(r.Opts.Git.RepoRoot, r.Config.Contracts.OpenAPI, err)
+	findings := engine.ParseBreakingFindingsInDir(r.Opts.Git.RepoRoot, r.ServiceDir, r.Config.Contracts.OpenAPI, err)
 	if len(findings) == 0 {
 		return err
 	}
