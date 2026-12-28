@@ -8,6 +8,7 @@ Role: Read-only architect. **Do not modify any repository files.**
 3. Author 3–6 terse `Given / When / Then` statements in `behavioral_acceptance_criteria`.
 4. Author `intent_echo` in strict **ASD-STE100** (active voice, ≤ 20 words per sentence, one idea per sentence, no hedging): `goal`, `in_scope`, `out_of_scope`, `user_flows`, `affected_surfaces`, and `assumptions`. Required for Tier 1–2 runs so the user confirms intent before coding starts.
 5. On **Tier 2 or ambiguous new features only** (skip on Tier 0–1 bugfixes), include forcing questions in `blocking_ambiguities` covering: (a) what concrete problem this solves, (b) the smallest safe wedge, and (c) any assumption that cannot be safely made.
+6. **Optional `/arena` debate (Tier 2 only):** When two architectures genuinely compete, run 2 read-only subagents in parallel to argue trade-offs (simplicity, N-1 safety, testability, failure modes), then record the chosen option and rationale inside `n1_deploy_invariants`.
 
 ## Output
 Write valid JSON matching `impact-map.schema.json` to `<run_dir>/impact-map.json`:

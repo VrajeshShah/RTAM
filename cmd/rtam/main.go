@@ -1316,6 +1316,7 @@ func cmdUninstall(ctx context.Context, args []string) error {
 func cmdEval(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("eval", flag.ContinueOnError)
 	casesDir := fsFlags.String("cases", "evals/cases", "directory containing eval cases")
+	comparePath := fsFlags.String("compare", "", "optional baseline eval JSON to check recall/FP regressions")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -1330,6 +1331,21 @@ func cmdEval(ctx context.Context, args []string) error {
 		}
 	} else {
 		fmt.Print(eval.RenderMarkdownScorecard(sc))
+	}
+	if *comparePath != "" {
+		raw, rerr := os.ReadFile(*comparePath)
+		if rerr != nil {
+			return fmt.Errorf("read eval baseline %s: %w", *comparePath, rerr)
+		}
+		var base eval.Scorecard
+		if jerr := json.Unmarshal(raw, &base); jerr != nil {
+			return fmt.Errorf("parse eval baseline %s: %w", *comparePath, jerr)
+		}
+		delta := eval.CompareScorecards(&base, sc)
+		fmt.Fprintln(os.Stderr, delta.Summary)
+		if delta.Regressed {
+			return errors.New(delta.Summary)
+		}
 	}
 	if sc.PassedCases != sc.TotalCases {
 		os.Exit(1)

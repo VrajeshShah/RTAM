@@ -2,6 +2,23 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.6.0] - 2026-12-27
+
+### Added
+- **Unified TTY `NEEDS_APPROVAL` engine (`rtam run approve`)** ([approvals.go](internal/engine/approvals.go), [v16_cmds.go](cmd/rtam/v16_cmds.go)):
+  - Replaces fragmented dead-ends on legitimate protected changes (`deps`, `breaking`, `pipeline`, `config`) with one structured approval card (`approval_id`, `scope`, `problem`, `description`, `proposed_solution`, `risk`, `digest`).
+  - Interactive-TTY-only default; records `APPROVAL_GRANTED` in `events.jsonl` and renders **Human Approvals** in `pr-evidence.md`. Actual cheating (suppressions, secrets, tampered ledger, deleted tests) stays permanently hard-blocked.
+- **Auto-detected UI consistency governance & Playwright journeys** ([ui_detect.go](internal/config/ui_detect.go), [ui_consistency.go](internal/gates/ui_consistency.go), [ui-audit.mjs](templates/ui-audit.mjs)):
+  - Scaffolds `ui:` (`design_tokens`, `primitives_dir`, `enforce_consistency`, `viewports`) additively during `rtam init` / `rtam init --team`.
+  - Fast static warnings for raw color literals outside `design_tokens` and bespoke `<button>`/`<input>`/`<dialog>` controls outside `primitives_dir`; fails fast on missing configured paths.
+  - Adds opt-in multi-step Playwright journeys (`ui.journeys_enabled` + `ui.journeys_dir`) and verifies `rtam-gates-ui:local` live.
+- **Opt-in Product Discovery (`steps/00-discover.md`), `/arena` debate guidance, wiki duplicate/conflict heading lint, signature-change blast-radius helper (`blast_radius.go`), and `rtam run eval --compare` regression delta check (`compare.go`).**
+
+### Fixed
+- **Go CLI false-positive `http-api` detection** ([detect.go](internal/config/detect.go)): replaced raw substring search with `go/ast` parsing so string literals and comments (including RTAM's own `detect.go`) never trigger `http-api`.
+- **`rtam init --team --force` overwriting custom fields** ([init_sync.go](internal/config/init_sync.go), [main.go](cmd/rtam/main.go)): `--force` now updates only `service.type`/`exposed_surfaces` in place while preserving `dast.health_url`, `dast.dockerfile`, `ui.*`, `contracts.*`, `commands.*`, `quality.*`, and `owners` (added explicit `--reset` for blank template rewrites).
+- **`ui-audit.mjs` ESM `NODE_PATH` resolution** ([ui-audit.mjs](templates/ui-audit.mjs)): switched to `createRequire(import.meta.url)` so `playwright` and `@axe-core/playwright` resolve cleanly from `/opt/rtam-ui/node_modules` when mounted at `/ui-audit.mjs`.
+
 ## [1.5.2] - 2026-12-27
 
 ### Fixed

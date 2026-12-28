@@ -145,6 +145,41 @@ func LintWiki(ctx context.Context, repoRoot string) []string {
 		}
 	}
 	issues = append(issues, lintWikiNoteCitations(filepath.Join(dir, "notes"), repoRoot)...)
+	issues = append(issues, lintWikiDuplicateHeadings(filepath.Join(dir, "notes"))...)
+	return issues
+}
+
+func lintWikiDuplicateHeadings(notesDir string) []string {
+	entries, err := os.ReadDir(notesDir)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]string{}
+	var issues []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		raw, rerr := os.ReadFile(filepath.Join(notesDir, e.Name()))
+		if rerr != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			trim := strings.TrimSpace(line)
+			if !strings.HasPrefix(trim, "## ") {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trim, "## ")))
+			if key == "" {
+				continue
+			}
+			if prev, exists := seen[key]; exists {
+				issues = append(issues, fmt.Sprintf("duplicate/conflicting heading %q in notes/%s and notes/%s", key, prev, e.Name()))
+			} else {
+				seen[key] = e.Name()
+			}
+		}
+	}
 	return issues
 }
 

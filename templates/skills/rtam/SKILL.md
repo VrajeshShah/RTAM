@@ -16,7 +16,10 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
    Run `rtam run start --slug <kebab-slug> --keywords "<comma-keywords>" --json`. (Use `--pre-approved` only for structured/autonomous tickets with pre-approved acceptance criteria.)
    Save `run_id`, `run_dir` (`~/.rtam/runs/<repo_id>/<run_id>`), and `capabilities` (`has_ui`, `has_sql`, `has_perf_surface`).
 
-2. **Stage 1 — Architect (`steps/01-architect.md`):**
+2. **Stage 0.5 (opt-in on new products/major features only) — Product Discovery (`steps/00-discover.md`):**
+   Skip completely on bugfixes and small Tier 0–1 tasks. For ambiguous new products, write `<run_dir>/product-brief.md` first.
+
+3. **Stage 1 — Architect (`steps/01-architect.md`):**
    Spawn a **read-only** subagent with `steps/01-architect.md` to inspect the codebase and write `<run_dir>/impact-map.json` (including `intent_echo` in ASD-STE100 for Tier 1–2 runs).
    Run `rtam run architect --run-id <id> --json`.
 
@@ -31,6 +34,7 @@ Never edit `.claude/`, `.agents/`, `.github/workflows/`, `rtam.yaml`, or add sup
 
 5. **Stage 3 — Fast Gate (`rtam run fast`):**
    Run `rtam run fast --run-id <id> --json`.
+   * If `NEEDS_APPROVAL` (scopes: `deps`, `breaking`, `pipeline`, `config`): display the returned approval card (`problem`, `description`, `proposed_solution`, `risk`, `digest`) and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run `rtam run fast`.
    * If `NEEDS_DEPENDENCY_APPROVAL`: ask the developer to run `rtam run approve-deps --run-id <id>` in their terminal, then re-run `rtam run fast`.
    * If `FAIL`: pass `distilled_errors` to `steps/02-developer.md` (max 3 attempts).
    * If `ESCALATED`: stop and report `run_dir/ledger.md` to the user.

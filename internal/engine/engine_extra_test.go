@@ -578,8 +578,8 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(fullRepo, "rtam.yaml"), "schema_version: 1\nstack: python\nservice:\n  type: cli\n  exposed_surfaces: [\"none\"]\ntest_paths: [\"tests/**\"]\n")
-	if rPT, err := fullEng.VerifyFast(ctx, sd.RunID); err != nil || rPT.Reason != "POLICY_TAMPER_DETECTED" {
-		t.Fatalf("expected POLICY_TAMPER_DETECTED, got %+v %v", rPT, err)
+	if rPT, err := fullEng.VerifyFast(ctx, sd.RunID); err != nil || rPT.Status != "NEEDS_APPROVAL" || rPT.Reason != "APPROVAL_REQUIRED_CONFIG" {
+		t.Fatalf("expected NEEDS_APPROVAL (APPROVAL_REQUIRED_CONFIG), got %+v %v", rPT, err)
 	}
 	runGitCmd(t, fullRepo, "checkout", "--", "rtam.yaml")
 	writeTestFile(t, filepath.Join(fullRepo, "app.go"), "package app\n//"+"nolint\nfunc Add(a, b int) int { return a + b }\n")

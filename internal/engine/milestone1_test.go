@@ -377,8 +377,8 @@ func assertAntiCheatChecks(ctx context.Context, t *testing.T, eng *Engine, repo,
 	sgTok := "no" + "semgrep"
 	writeTestFile(t, filepath.Join(repo, "README.md"), "Never use "+nolintTok+" or "+sgTok+".\n")
 	writeTestFile(t, filepath.Join(repo, "rtam.yaml"), "schema_version: 1\nstack: go\nservice:\n  type: http-api\n  exposed_surfaces: [\"http\"]\ntest_paths: [\"**/*_test.go\"]\n")
-	if vfTamper, err := eng.VerifyFast(ctx, runID); err != nil || vfTamper.Reason != "POLICY_TAMPER_DETECTED" {
-		t.Fatalf("expected POLICY_TAMPER_DETECTED, got %+v %v", vfTamper, err)
+	if vfTamper, err := eng.VerifyFast(ctx, runID); err != nil || vfTamper.Status != "NEEDS_APPROVAL" || vfTamper.Reason != "APPROVAL_REQUIRED_CONFIG" {
+		t.Fatalf("expected NEEDS_APPROVAL (APPROVAL_REQUIRED_CONFIG), got %+v %v", vfTamper, err)
 	}
 	runGitCmd(t, repo, "checkout", "--", "rtam.yaml")
 	writeTestFile(t, filepath.Join(repo, "app.go"), "package app\n"+nolintTok+":all\nfunc Add(a, b int) int { return a + b }\n")
