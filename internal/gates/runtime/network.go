@@ -28,6 +28,14 @@ var dangerousCapabilities = map[string]bool{
 	"DAC_OVERRIDE":    true,
 	"DAC_READ_SEARCH": true,
 	"SYS_RAWIO":       true,
+	"MKNOD":           true,
+	"BPF":             true,
+	"MAC_ADMIN":       true,
+	"MAC_OVERRIDE":    true,
+	"SYS_CHROOT":      true,
+	"SYS_BOOT":        true,
+	"PERFMON":         true,
+	"NET_RAW":         true,
 }
 
 var forbiddenMountPrefixes = []string{
@@ -150,24 +158,33 @@ func sanitizeComposeService(svcName string, svc map[string]any, repoRoot, runID 
 }
 
 func checkComposeServiceHostSafety(svcName string, svc map[string]any) error {
-	if nm, _ := svc["network_mode"].(string); strings.TrimSpace(nm) != "" {
-		return fmt.Errorf("COMPOSE_REJECTED (%s): network_mode %q is disallowed", svcName, nm)
+	if err := checkComposeNamespacesAndPrivileges(svcName, svc); err != nil {
+		return err
 	}
-	if pid, _ := svc["pid"].(string); strings.TrimSpace(pid) == "host" {
-		return fmt.Errorf("COMPOSE_REJECTED (%s): pid: host is disallowed", svcName)
+	if err := checkComposeCapsAndSecOpts(svcName, svc); err != nil {
+		return err
 	}
-	if ipc, _ := svc["ipc"].(string); strings.TrimSpace(ipc) == "host" {
-		return fmt.Errorf("COMPOSE_REJECTED (%s): ipc: host is disallowed", svcName)
+	return checkComposeBuildSafety(svcName, svc["build"])
+}
+
+func checkComposeNamespacesAndPrivileges(svcName string, svc map[string]any) error {
+	for _, key := range []string{"network_mode", "pid", "ipc", "userns_mode", "uts", "cgroup", "cgroup_parent"} {
+		if val, _ := svc[key].(string); strings.TrimSpace(val) != "" {
+			return fmt.Errorf("COMPOSE_REJECTED (%s): %s %q is disallowed", svcName, key, val)
+		}
 	}
 	if priv, _ := svc["privileged"].(bool); priv {
 		return fmt.Errorf("COMPOSE_REJECTED (%s): privileged: true is disallowed", svcName)
 	}
-	if devs, ok := svc["devices"].([]any); ok && len(devs) > 0 {
-		return fmt.Errorf("COMPOSE_REJECTED (%s): host devices are disallowed", svcName)
+	for _, key := range []string{"devices", "device_cgroup_rules", "volumes_from", "ports"} {
+		if items, ok := svc[key].([]any); ok && len(items) > 0 {
+			return fmt.Errorf("COMPOSE_REJECTED (%s): %s is disallowed", svcName, key)
+		}
 	}
-	if ports, ok := svc["ports"].([]any); ok && len(ports) > 0 {
-		return fmt.Errorf("COMPOSE_REJECTED (%s): host-published ports are disallowed", svcName)
-	}
+	return nil
+}
+
+func checkComposeCapsAndSecOpts(svcName string, svc map[string]any) error {
 	if caps, ok := svc["cap_add"].([]any); ok {
 		for _, c := range caps {
 			cs := strings.ToUpper(strings.TrimPrefix(fmt.Sprint(c), "CAP_"))
@@ -187,9 +204,33 @@ func checkComposeServiceHostSafety(svcName string, svc map[string]any) error {
 	return nil
 }
 
+func checkComposeBuildSafety(svcName string, rawBuild any) error {
+	b, ok := rawBuild.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if priv, _ := b["privileged"].(bool); priv {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): build.privileged is disallowed", svcName)
+	}
+	if net, _ := b["network"].(string); strings.TrimSpace(net) != "" && strings.TrimSpace(net) != "default" {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): build.network %q is disallowed", svcName, net)
+	}
+	for _, key := range []string{"additional_contexts", "secrets", "ssh"} {
+		if v, exists := b[key]; exists && v != nil {
+			return fmt.Errorf("COMPOSE_REJECTED (%s): build.%s is disallowed", svcName, key)
+		}
+	}
+	return nil
+}
+
 func isUnsafeSecurityOpt(norm string) bool {
-	norm = strings.ReplaceAll(norm, ":", "=")
-	return norm == "apparmor=unconfined" || norm == "seccomp=unconfined" || norm == "label=disable"
+	compact := strings.ReplaceAll(strings.ReplaceAll(norm, " ", ""), ":", "=")
+	if compact == "apparmor=unconfined" || compact == "seccomp=unconfined" ||
+		compact == "systempaths=unconfined" || compact == "label=disable" ||
+		strings.Contains(compact, "label=type=spc_t") {
+		return true
+	}
+	return strings.HasPrefix(compact, "seccomp=") && compact != "seccomp=default"
 }
 
 func checkComposeExtraHosts(svcName string, raw any) error {
@@ -306,17 +347,23 @@ func isForbiddenBindPath(norm, raw string) bool {
 
 func resolvePathSymlinks(p string) string {
 	clean := filepath.Clean(p)
-	if r, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(r)
+	var tail []string
+	cur := clean
+	for {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			resolved := filepath.Clean(r)
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
-	dir := filepath.Dir(clean)
-	if dir == clean {
-		return clean
-	}
-	if r, err := filepath.EvalSymlinks(dir); err == nil {
-		return filepath.Join(r, filepath.Base(clean))
-	}
-	return clean
 }
 
 // NewAttemptID returns a collision-free per-attempt resource identifier derived from runID.

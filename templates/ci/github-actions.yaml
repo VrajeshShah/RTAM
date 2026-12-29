@@ -9,7 +9,7 @@ on:
     inputs:
       rtam_version:
         type: string
-        default: "latest"
+        default: "1.8.1"
       rtam_sha256:
         type: string
         default: "REPLACE_WITH_RELEASE_SHA256"
@@ -25,7 +25,7 @@ jobs:
     name: RTAM Deterministic Verification
     runs-on: ubuntu-latest
     env:
-      RTAM_VERSION: ${{ inputs.rtam_version || 'latest' }}
+      RTAM_VERSION: ${{ inputs.rtam_version || '1.8.1' }}
       RTAM_SHA256: ${{ inputs.rtam_sha256 || 'REPLACE_WITH_RELEASE_SHA256' }}
       SERVICE_ROOT: ${{ inputs.service_root || '.' }}
     steps:
@@ -48,22 +48,30 @@ jobs:
 
       - name: Resolve exact event-payload BASE_SHA
         id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          elif [ "${{ github.event_name }}" = "merge_group" ]; then
-            BASE_SHA="${{ github.event.merge_group.base_sha }}"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA}"
+          elif [ "${EVENT_NAME}" = "merge_group" ]; then
+            BASE_SHA="${MG_BASE_SHA}"
           else
-            BASE_SHA="${{ github.event.before }}"
+            BASE_SHA="${BEFORE_SHA}"
             if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
-              BASE_SHA="$(git merge-base HEAD origin/${{ github.event.repository.default_branch }})"
+              BASE_SHA="$(git merge-base HEAD "origin/${DEFAULT_BRANCH}")"
             fi
           fi
           echo "sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Run RTAM authoritative verification
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
-          rtam verify --ci --base "${{ steps.base.outputs.sha }}" --root "${SERVICE_ROOT}" --json > rtam-evidence.json
+          rtam verify --ci --base "${BASE_SHA}" --root "${SERVICE_ROOT}" --json > rtam-evidence.json
 
       - name: Upload commit-bound authoritative evidence
         if: always()

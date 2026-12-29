@@ -8,7 +8,7 @@ import (
 
 func TestScanDebt(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package main\n// TODO: tighten timeout\n// FIXME: handle empty input\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package main\n// TODO: tighten timeout\n// FIXME: handle empty input\nvar s = \"TODO in string literal\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "node_modules"), 0o755); err != nil {

@@ -106,7 +106,7 @@ func ApplyGateImagesToTemplate(raw []byte, imgs GateImagesConfig) []byte {
 	core := strings.TrimSpace(imgs.Core)
 	dast := strings.TrimSpace(imgs.DAST)
 	ui := strings.TrimSpace(imgs.UI)
-	block := `# gate_images:  # optional @sha256 pins for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:<rtam version>`
+	block := `# gate_images:  # optional pinned version tags (e.g. :1.8.1) or @sha256 digests for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:<rtam version>`
 	if core != "" || dast != "" || ui != "" {
 		lines := []string{"gate_images:"}
 		if core != "" {

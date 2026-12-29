@@ -393,9 +393,23 @@ func InstallVerifiedTool(ctx context.Context, tool BootstrapTool) (string, error
 		return "", err
 	}
 
-	dest := filepath.Join(toolsDir, tool.Name)
+	dest, err := safeBootstrapDest(toolsDir, tool.Name)
+	if err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(dest, extracted, 0o755); err != nil {
 		return "", err
+	}
+	return dest, nil
+}
+
+func safeBootstrapDest(toolsDir, name string) (string, error) {
+	if strings.ContainsAny(name, `/\`) || name == "" || name == "." || name == ".." || strings.Contains(name, "..") {
+		return "", fmt.Errorf("invalid bootstrap tool name %q", name)
+	}
+	dest := filepath.Join(toolsDir, name)
+	if rel, rerr := filepath.Rel(toolsDir, dest); rerr != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("bootstrap tool name %q escapes tools dir", name)
 	}
 	return dest, nil
 }
@@ -594,5 +608,3 @@ func isDir(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
 }
-
-var _ = bytes.Compare

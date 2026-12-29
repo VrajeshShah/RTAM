@@ -163,8 +163,8 @@ func RunWholeTreeOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage 
 		Resolved:      resolved,
 		WorkDir:       containerWorkDir(resolved, repoRoot),
 		Mounts:        []containerMount{{repoRoot, "/workspace", true}, {tmpRulesDir, "/rules", true}},
-		HostArgs:      []string{"scan", "--config", tmpRulesDir, "--error", "--exclude", "evals/cases", "."},
-		ContainerArgs: []string{"opengrep", "scan", "--config", "/rules", "--error", "--exclude", "evals/cases", "/workspace"},
+		HostArgs:      []string{"scan", "--config", tmpRulesDir, "--error", "--exclude", "evals", "."},
+		ContainerArgs: []string{"opengrep", "scan", "--config", "/rules", "--error", "--exclude", "evals", "/workspace"},
 	})
 	if err != nil {
 		var infraErr *InfraError

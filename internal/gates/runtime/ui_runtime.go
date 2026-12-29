@@ -23,6 +23,7 @@ type UIRuntimeReq struct {
 	Config      *config.RepoConfig
 	HasUI       bool
 	HasUIInDiff bool
+	CIMode      bool
 	BaseURL     string
 }
 
@@ -84,6 +85,13 @@ func RunUIRuntimeAudit(ctx context.Context, req UIRuntimeReq) (UIRuntimeOutcome,
 	runnerImg := strings.TrimSpace(req.Config.UIImage())
 	if runnerImg == "" {
 		return UIRuntimeOutcome{Status: "SKIPPED", Reason: "gate_images.ui / ui.runner_image not configured"}, nil
+	}
+	if req.CIMode && !gates.IsPinnedGateImage(runnerImg) {
+		err := &gates.MissingToolError{
+			Tool: "ui-audit",
+			Hint: fmt.Sprintf("gate_images.ui / ui.runner_image %q must use a pinned version tag (e.g. :1.8.1) or @sha256: digest in --ci mode", runnerImg),
+		}
+		return UIRuntimeOutcome{Status: "FAIL", Reason: err.Error()}, err
 	}
 	baseURL := resolveUIBaseURL(req)
 	if baseURL == "" {

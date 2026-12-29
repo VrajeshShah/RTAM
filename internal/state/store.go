@@ -218,7 +218,8 @@ func OpenRunStore(repoRoot, runID string) (*Store, error) {
 		return nil, err
 	}
 	runsRoot := filepath.Join(projDir, "runs")
-	runDir, err := validateRunID(runsRoot, runID)
+	id := strings.TrimSpace(runID)
+	runDir, err := validateRunID(runsRoot, id)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +240,7 @@ func OpenRunStore(repoRoot, runID string) (*Store, error) {
 	return &Store{
 		RootDir: rtamHome,
 		RepoID:  repoID,
-		RunID:   runID,
+		RunID:   id,
 		RunDir:  runDir,
 	}, nil
 }
@@ -255,18 +256,19 @@ func OpenExistingRunStore(repoRoot, runID string) (*Store, error) {
 		return nil, err
 	}
 	runsRoot := filepath.Join(projDir, "runs")
-	runDir, err := validateRunID(runsRoot, runID)
+	id := strings.TrimSpace(runID)
+	runDir, err := validateRunID(runsRoot, id)
 	if err != nil {
 		return nil, err
 	}
 	info, err := os.Stat(runDir)
 	if err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("run %s not found under %s", runID, runsRoot)
+		return nil, fmt.Errorf("run %s not found under %s", id, runsRoot)
 	}
 	return &Store{
 		RootDir: rtamHome,
 		RepoID:  repoID,
-		RunID:   runID,
+		RunID:   id,
 		RunDir:  runDir,
 	}, nil
 }

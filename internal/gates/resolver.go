@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -102,33 +103,39 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 	}
 }
 
-// IsPinnedGateImage reports whether ref is pinned via an immutable @sha256: digest
-// or an explicit versioned tag (rejecting empty, untagged, placeholder, and mutable tags).
+var (
+	rePinnedDigest = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,180}@sha256:[0-9a-f]{64}$`)
+	rePinnedTag    = regexp.MustCompile(`^v?[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9.]+)?$`)
+	reMutableToken = regexp.MustCompile(`(^|[._-])(latest|main|master|dev|edge|nightly|canary|snapshot|ci|local)([._-]|$)`)
+)
+
+// IsPinnedGateImage reports whether ref is pinned via an immutable 64-hex @sha256: digest
+// or a strict versioned tag (rejecting empty, untagged, whitespace, placeholder, and mutable tags).
 func IsPinnedGateImage(ref string) bool {
-	s := strings.TrimSpace(ref)
-	if s == "" || strings.Contains(s, "REPLACE_WITH_PINNED_DIGEST") {
+	if ref == "" || strings.TrimSpace(ref) != ref || strings.Contains(ref, "REPLACE_WITH_PINNED_DIGEST") {
 		return false
 	}
-	if strings.Contains(s, "@sha256:") {
-		return true
-	}
-	lastSlash := strings.LastIndex(s, "/")
-	colon := strings.LastIndex(s, ":")
-	if colon <= lastSlash || colon == len(s)-1 {
-		return false
-	}
-	tag := strings.ToLower(s[colon+1:])
-	switch tag {
-	case "latest", "main", "master", "dev", "edge", "nightly", "canary", "snapshot", "ci", "local":
-		return false
-	}
-	// Require at least one digit so tags like ":stable" or ":prod" aren't treated as version pins.
-	for _, r := range tag {
-		if r >= '0' && r <= '9' {
-			return true
+	for _, r := range ref {
+		if r <= ' ' || r > 127 {
+			return false
 		}
 	}
-	return false
+	if strings.Contains(ref, "@sha256:") {
+		return rePinnedDigest.MatchString(ref)
+	}
+	if strings.Contains(ref, "@") {
+		return false
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	colon := strings.LastIndex(ref, ":")
+	if colon <= lastSlash || colon == len(ref)-1 {
+		return false
+	}
+	tag := strings.ToLower(ref[colon+1:])
+	if reMutableToken.MatchString(tag) {
+		return false
+	}
+	return rePinnedTag.MatchString(tag)
 }
 
 // DetectContainerRuntimeForImage prefers the runtime (podman or docker) that already has gateImage cached locally.

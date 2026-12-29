@@ -169,6 +169,12 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	if !shouldRun {
 		return &DASTOutcome{Status: st, Notes: []string{note}}, nil
 	}
+	if dctx.CIMode && !gates.IsPinnedGateImage(dctx.Config.DASTImage()) {
+		return &DASTOutcome{Status: "FAIL"}, &gates.MissingToolError{
+			Tool: "dast",
+			Hint: fmt.Sprintf("gate_images.dast %q must use a pinned version tag (e.g. :1.8.1) or @sha256: digest in --ci mode", dctx.Config.DASTImage()),
+		}
+	}
 	env, err := DetectContainerEnv(ctx)
 	if err != nil {
 		return &DASTOutcome{Status: "FAIL"}, fmt.Errorf("MISSING_TOOL (container runtime): %w", err)
@@ -230,7 +236,7 @@ func runPhase3RuntimeChecks(ctx context.Context, env *ContainerEnv, dctx DASTCon
 	uiStart := time.Now()
 	uiRes, uiErr := RunUIRuntimeAudit(ctx, UIRuntimeReq{
 		RunID: dctx.RunID, RunDir: dctx.RunDir, ServiceDir: dctx.ServiceDir, NetName: netName, Env: env,
-		Config: dctx.Config, HasUI: dctx.HasUI, HasUIInDiff: dctx.HasUIInDiff,
+		Config: dctx.Config, HasUI: dctx.HasUI, HasUIInDiff: dctx.HasUIInDiff, CIMode: dctx.CIMode,
 	})
 	gates.RecordTiming(ctx, "dast_ui_audit", uiStart)
 	if uiRes.Reason != "" {

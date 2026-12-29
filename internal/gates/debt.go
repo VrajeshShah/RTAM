@@ -19,7 +19,7 @@ type DebtItem struct {
 }
 
 var (
-	reDebtMarker = regexp.MustCompile(`\b(TODO|FIXME|HACK)\b[:\s-]*(.*)`)
+	reDebtMarker = regexp.MustCompile(`^\s*(?://|/\*+|\*+|#|--)\s*(TODO|FIXME|HACK)\b[:\s-]*(.*)`)
 	debtCodeExts = map[string]bool{".go": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".py": true, ".java": true, ".cs": true, ".svelte": true, ".vue": true, ".sql": true}
 	debtSkipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, "dist": true, "build": true, ".next": true, ".svelte-kit": true, "bin": true, "obj": true, "target": true}
 )
@@ -38,7 +38,7 @@ func ScanDebt(repoRoot string) []DebtItem {
 			}
 			return nil
 		}
-		if !debtCodeExts[strings.ToLower(filepath.Ext(path))] {
+		if !debtCodeExts[strings.ToLower(filepath.Ext(path))] || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		rel, rerr := filepath.Rel(repoRoot, path)
