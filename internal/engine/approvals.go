@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
@@ -52,38 +53,36 @@ func IsApprovalCovered(approved []state.ApprovalRequest, scope, digest string) b
 	return false
 }
 
-// ClassifyPolicyPaths separates protected file changes into pipeline vs config approval requests.
-func ClassifyPolicyPaths(entries []state.ChangedEntry) (scope string, matched []string) {
+// ClassifyPolicyPaths separates ALL protected policy/linter/harness file changes returned by
+// gates.MatchedPolicyTamperFiles into pipeline vs config approval requests so no changed file
+// can hide behind a benign rtam.yaml edit.
+func ClassifyPolicyPaths(serviceRelDir string, entries []state.ChangedEntry) (scope string, matched []string) {
+	matched = gates.MatchedPolicyTamperFiles(serviceRelDir, entries)
+	if len(matched) == 0 {
+		return "", nil
+	}
+	sort.Strings(matched)
 	hasPipeline := false
 	hasConfig := false
-	for _, e := range entries {
-		norm := filepath.ToSlash(filepath.Clean(e.Path))
+	for _, norm := range matched {
 		if strings.HasPrefix(norm, ".github/workflows/") ||
+			norm == ".gitlab-ci.yml" ||
 			strings.HasSuffix(norm, "Dockerfile") || strings.Contains(norm, "Dockerfile.") ||
 			strings.Contains(norm, "Containerfile") {
 			hasPipeline = true
-			matched = append(matched, norm)
-		} else if norm == "rtam.yaml" || strings.HasSuffix(norm, "/rtam.yaml") || strings.HasPrefix(norm, "policies/") {
+		} else {
 			hasConfig = true
-			matched = append(matched, norm)
 		}
-	}
-	sort.Strings(matched)
-	if hasConfig && !hasPipeline {
-		return "config", matched
 	}
 	if hasPipeline && !hasConfig {
 		return "pipeline", matched
 	}
-	if hasPipeline && hasConfig {
-		return "config", matched
-	}
-	return "", nil
+	return "config", matched
 }
 
-// BuildPolicyApprovalRequest constructs a structured approval card for legitimate pipeline/config edits.
-func BuildPolicyApprovalRequest(repoRoot string, entries []state.ChangedEntry, reasonErr error) *state.ApprovalRequest {
-	scope, matched := ClassifyPolicyPaths(entries)
+// BuildPolicyApprovalRequest constructs a structured approval card covering every tampered file.
+func BuildPolicyApprovalRequest(repoRoot, serviceRelDir string, entries []state.ChangedEntry, reasonErr error) *state.ApprovalRequest {
+	scope, matched := ClassifyPolicyPaths(serviceRelDir, entries)
 	if scope == "" || len(matched) == 0 {
 		return nil
 	}

@@ -52,11 +52,15 @@ func EpicsRoot() (string, error) {
 }
 
 func EpicDir(epicID string) (string, error) {
+	id := strings.TrimSpace(epicID)
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
+		return "", fmt.Errorf("invalid epic id %q", epicID)
+	}
 	root, err := EpicsRoot()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, epicID), nil
+	return filepath.Join(root, id), nil
 }
 
 func NewEpicID(slug string) string {

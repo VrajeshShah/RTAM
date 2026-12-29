@@ -229,7 +229,7 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 func runPhase3RuntimeChecks(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, outcome *DASTOutcome) (*DASTOutcome, error) {
 	uiStart := time.Now()
 	uiRes, uiErr := RunUIRuntimeAudit(ctx, UIRuntimeReq{
-		RunID: dctx.RunID, RunDir: dctx.RunDir, NetName: netName, Env: env,
+		RunID: dctx.RunID, RunDir: dctx.RunDir, ServiceDir: dctx.ServiceDir, NetName: netName, Env: env,
 		Config: dctx.Config, HasUI: dctx.HasUI, HasUIInDiff: dctx.HasUIInDiff,
 	})
 	gates.RecordTiming(ctx, "dast_ui_audit", uiStart)
@@ -390,7 +390,7 @@ func runDASTContainerWithRetry(ctx context.Context, env *ContainerEnv, dctx DAST
 		if isDockerInfraFailure(rerr, string(out)) {
 			cmdDesc := fmt.Sprintf("%s run -d --rm --name %s --network %s --network-alias app --label rtam-run-id=%s %s",
 				env.Binary, ctrName, netName, dctx.RunID, appTag)
-			return fmt.Errorf("DAST_INFRA_ERROR: dast dockerfile run failed: %w\ncmd: %s\n%s", rerr, cmdDesc, string(out))
+			return gates.WrapInfraError(fmt.Errorf("DAST_INFRA_ERROR: dast dockerfile run failed: %w\ncmd: %s\n%s", rerr, cmdDesc, string(out)))
 		}
 		return fmt.Errorf("dast dockerfile run failed: %w\n%s", rerr, string(out))
 	}

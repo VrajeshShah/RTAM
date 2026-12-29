@@ -53,6 +53,7 @@ var harnessRootPatterns = []string{
 	".agents/**",
 	".github/workflows/**",
 	".gitlab-ci.yml",
+	"policies/**",
 }
 
 var harnessServicePatterns = []string{
@@ -65,6 +66,43 @@ var harnessServicePatterns = []string{
 	"Directory.Build.props",
 	"checkstyle.xml",
 	"pmd.xml",
+	"tsconfig.json",
+	".eslintrc*",
+	"eslint.config.*",
+	"biome.json",
+	"biome.jsonc",
+	"pyproject.toml",
+}
+
+// MatchedPolicyTamperFiles returns the exact deduplicated list of changed paths
+// matching root or service-level protected policy/linter/harness patterns.
+func MatchedPolicyTamperFiles(serviceRelDir string, entries []state.ChangedEntry) []string {
+	seen := map[string]bool{}
+	var tampered []string
+	for _, e := range entries {
+		paths := []string{e.Path}
+		if e.OldPath != "" {
+			paths = append(paths, e.OldPath)
+		}
+		for _, p := range paths {
+			norm := filepath.ToSlash(filepath.Clean(p))
+			if seen[norm] {
+				continue
+			}
+			if config.MatchesAny(harnessRootPatterns, norm) {
+				seen[norm] = true
+				tampered = append(tampered, norm)
+				continue
+			}
+			if stripped, ok := config.StripServiceRelDir(norm, serviceRelDir); ok {
+				if config.MatchesAny(harnessServicePatterns, stripped) {
+					seen[norm] = true
+					tampered = append(tampered, norm)
+				}
+			}
+		}
+	}
+	return tampered
 }
 
 // AntiCheatViolation represents a structured anti-cheat failure.
@@ -89,24 +127,7 @@ func CheckPolicyTamper(
 	if allowPolicyChange {
 		return nil
 	}
-	var tampered []string
-	for _, e := range entries {
-		paths := []string{e.Path}
-		if e.OldPath != "" {
-			paths = append(paths, e.OldPath)
-		}
-		for _, p := range paths {
-			if config.MatchesAny(harnessRootPatterns, p) {
-				tampered = append(tampered, p)
-				continue
-			}
-			if stripped, ok := config.StripServiceRelDir(p, serviceRelDir); ok {
-				if config.MatchesAny(harnessServicePatterns, stripped) {
-					tampered = append(tampered, p)
-				}
-			}
-		}
-	}
+	tampered := MatchedPolicyTamperFiles(serviceRelDir, entries)
 	if len(tampered) > 0 {
 		return &AntiCheatViolation{Code: "POLICY_TAMPER_DETECTED", Details: tampered}
 	}
@@ -286,8 +307,7 @@ func isDocumentationPath(p string) bool {
 	case ".md", ".txt", ".rst", ".adoc":
 		return true
 	}
-	slash := filepath.ToSlash(p)
-	return strings.HasPrefix(slash, "docs/") || strings.Contains(slash, "/docs/")
+	return false
 }
 
 func isEvalFixturePath(repoRoot, p string) bool {

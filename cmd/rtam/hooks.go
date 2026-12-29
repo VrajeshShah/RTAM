@@ -28,9 +28,9 @@ type liveHooksOptions struct {
 	CIMode        bool
 }
 
-func (o liveHooksOptions) resolveEntries(ctx context.Context) []state.ChangedEntry {
+func (o liveHooksOptions) resolveEntries(ctx context.Context) ([]state.ChangedEntry, error) {
 	if o.UseStatic {
-		return o.StaticEntries
+		return o.StaticEntries, nil
 	}
 	globs := o.AllowedGlobs
 	if len(globs) == 0 {
@@ -45,15 +45,18 @@ func (o liveHooksOptions) resolveEntries(ctx context.Context) []state.ChangedEnt
 		ExcludedBuildDirs: o.Loaded.Config.Manifest.ExcludedBuildDirs,
 	})
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("resolve changed entries: %w", err)
 	}
-	return m.Entries
+	return m.Entries, nil
 }
 
 func buildLiveGateHooks(opts liveHooksOptions) gates.GateHooks {
 	return gates.GateHooks{
 		RunSecretScan: func(ctx context.Context, dir string) error {
-			entries := opts.resolveEntries(ctx)
+			entries, err := opts.resolveEntries(ctx)
+			if err != nil {
+				return err
+			}
 			if len(entries) == 0 {
 				return nil
 			}
@@ -87,7 +90,10 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 	if err != nil {
 		return 0, err
 	}
-	entries := opts.resolveEntries(ctx)
+	entries, err := opts.resolveEntries(ctx)
+	if err != nil {
+		return 0, err
+	}
 	runDir := filepath.Dir(reportsDir)
 	postQATestOnly := gates.IsPostQATestOnly(ctx)
 	sc := stacks.StackContext{
@@ -296,7 +302,10 @@ func executeFullStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 	if err != nil {
 		return nil, err
 	}
-	entries := opts.resolveEntries(ctx)
+	entries, err := opts.resolveEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
 	flakeRuns := 1
 	if tier >= 2 || opts.CIMode {
 		flakeRuns = 3

@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -443,10 +445,8 @@ func checkSubmodulesAndLFS(ctx context.Context, git *GitClient, entries []Change
 			continue
 		}
 		full := filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path))
-		if data, err := os.ReadFile(full); err == nil {
-			if strings.HasPrefix(string(data), "version https://git-lfs.github.com/spec/v1") {
-				bad = append(bad, e.Path+" (git-lfs)")
-			}
+		if isLFSPointerFile(full) {
+			bad = append(bad, e.Path+" (git-lfs)")
 		}
 	}
 	if len(bad) > 0 {
@@ -454,6 +454,20 @@ func checkSubmodulesAndLFS(ctx context.Context, git *GitClient, entries []Change
 		return &ManifestError{Code: "UNSUPPORTED_SUBMODULE_OR_LFS", Details: dedupeStrings(bad)}
 	}
 	return nil
+}
+
+func isLFSPointerFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	var buf [64]byte
+	n, rerr := f.Read(buf[:])
+	if rerr != nil && !errors.Is(rerr, io.EOF) {
+		return false
+	}
+	return strings.HasPrefix(string(buf[:n]), "version https://git-lfs.github.com/spec/v1")
 }
 
 func checkIgnoredSources(

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,18 +45,38 @@ func FindOutOfScopeFiles(impactMapRaw []byte, entries []state.ChangedEntry, cfg 
 	}
 	var extra []string
 	for _, e := range entries {
-		norm := filepath.ToSlash(filepath.Clean(e.Path))
-		rel := norm
-		if serviceRelDir != "" && serviceRelDir != "." {
-			rel = strings.TrimPrefix(norm, filepath.ToSlash(serviceRelDir)+"/")
+		extra = appendIfOutOfScope(extra, e.Path, serviceRelDir, allowed, testGlobs, lockGlobs)
+		if e.OldPath != "" {
+			extra = appendIfOutOfScope(extra, e.OldPath, serviceRelDir, allowed, testGlobs, lockGlobs)
 		}
-		if allowed[norm] || allowed[rel] || isAutoAllowedScopeFile(rel, testGlobs, lockGlobs) {
-			continue
-		}
-		extra = append(extra, norm)
 	}
 	sort.Strings(extra)
-	return extra
+	return dedupeSortedStrings(extra)
+}
+
+func appendIfOutOfScope(extra []string, rawPath, serviceRelDir string, allowed map[string]bool, testGlobs, lockGlobs []string) []string {
+	norm := filepath.ToSlash(filepath.Clean(rawPath))
+	rel := norm
+	if serviceRelDir != "" && serviceRelDir != "." {
+		rel = strings.TrimPrefix(norm, filepath.ToSlash(serviceRelDir)+"/")
+	}
+	if allowed[norm] || allowed[rel] || isAutoAllowedScopeFile(rel, testGlobs, lockGlobs) {
+		return extra
+	}
+	return append(extra, norm)
+}
+
+func dedupeSortedStrings(in []string) []string {
+	if len(in) < 2 {
+		return in
+	}
+	out := []string{in[0]}
+	for i := 1; i < len(in); i++ {
+		if in[i] != in[i-1] {
+			out = append(out, in[i])
+		}
+	}
+	return out
 }
 
 func isAutoAllowedScopeFile(rel string, testGlobs, lockGlobs []string) bool {
@@ -81,6 +103,12 @@ func isAutoAllowedScopeFile(rel string, testGlobs, lockGlobs []string) bool {
 // ScopeAdd appends approved target files to impact-map.json and logs SCOPE_EXPANDED
 // without resetting Stage 1 Architect state (prevents bounce-loop token waste).
 func (e *Engine) ScopeAdd(ctx context.Context, runID string, files []string) (*Response, error) {
+	return e.ScopeAddWithReason(ctx, runID, files, "")
+}
+
+// ScopeAddWithReason appends target files to impact-map.json, updates intent-confirmation.json
+// impact_map_hash if present, and logs a tamper-evident SCOPE_EXPANDED event with optional reason.
+func (e *Engine) ScopeAddWithReason(ctx context.Context, runID string, files []string, reason string) (*Response, error) {
 	if len(files) == 0 {
 		return nil, errors.New("at least one file path is required")
 	}
@@ -105,10 +133,12 @@ func (e *Engine) ScopeAdd(ctx context.Context, runID string, files []string) (*R
 		if err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(imPath, append(out, '\n'), state.FilePerm); err != nil {
+		updatedRaw := append(out, '\n')
+		if err := os.WriteFile(imPath, updatedRaw, state.FilePerm); err != nil {
 			return nil, err
 		}
-		if _, err := store.AppendEvent("SCOPE_EXPANDED", map[string]any{"added_files": added}); err != nil {
+		updateIntentConfirmationHash(store, updatedRaw)
+		if _, err := store.AppendEvent("SCOPE_EXPANDED", map[string]any{"added_files": added, "reason": strings.TrimSpace(reason)}); err != nil {
 			return nil, err
 		}
 	}
@@ -117,6 +147,54 @@ func (e *Engine) ScopeAdd(ctx context.Context, runID string, files []string) (*R
 		Status: "SCOPE_UPDATED", Tier: st.Tier,
 		NextStep: "rtam run fast --run-id " + st.RunID,
 	}, nil
+}
+
+func updateIntentConfirmationHash(store *state.Store, impactMapRaw []byte) {
+	icRaw, err := store.ReadRunFile("intent-confirmation.json")
+	if err != nil {
+		return
+	}
+	var rec map[string]any
+	if json.Unmarshal(icRaw, &rec) != nil {
+		return
+	}
+	sum := sha256.Sum256(impactMapRaw)
+	rec["impact_map_hash"] = hex.EncodeToString(sum[:])
+	if updated, err := json.MarshalIndent(rec, "", "  "); err == nil {
+		_ = store.WriteRunFile("intent-confirmation.json", updated)
+	}
+}
+
+func assertArchitectAndIntent(store *state.Store, st *state.RunState) error {
+	if err := assertArchitectReady(st); err != nil {
+		return err
+	}
+	return verifyIntentConfirmationHash(store, st)
+}
+
+func verifyIntentConfirmationHash(store *state.Store, st *state.RunState) error {
+	if !st.IntentConfirmed {
+		return nil
+	}
+	icRaw, err := store.ReadRunFile("intent-confirmation.json")
+	if err != nil {
+		return nil
+	}
+	var rec struct {
+		ImpactMapHash string `json:"impact_map_hash"`
+	}
+	if json.Unmarshal(icRaw, &rec) != nil || rec.ImpactMapHash == "" {
+		return nil
+	}
+	imRaw, err := store.ReadRunFile("impact-map.json")
+	if err != nil {
+		return fmt.Errorf("INTENT_DRIFT_DETECTED: cannot read impact-map.json: %w", err)
+	}
+	sum := sha256.Sum256(imRaw)
+	if hex.EncodeToString(sum[:]) != rec.ImpactMapHash {
+		return errors.New("INTENT_DRIFT_DETECTED: impact-map.json changed after intent confirmation; re-run `rtam run architect` and `rtam run confirm`")
+	}
+	return nil
 }
 
 func mergeUniqueTargetFiles(rawExisting any, newFiles []string) (targets, added []string) {

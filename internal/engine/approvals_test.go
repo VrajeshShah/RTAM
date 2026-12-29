@@ -28,7 +28,7 @@ func TestUnifiedApprovalPipelineLifecycleAndInvalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []state.ChangedEntry{{Path: ".github/workflows/deploy.yml", Status: "A"}}
-	card := BuildPolicyApprovalRequest(eng.Git.RepoRoot, entries, errors.New("POLICY_TAMPER_DETECTED: workflow changed"))
+	card := BuildPolicyApprovalRequest(eng.Git.RepoRoot, "", entries, errors.New("POLICY_TAMPER_DETECTED: workflow changed"))
 	if card == nil || card.Scope != "pipeline" || !strings.HasPrefix(card.ApprovalID, "apr-") {
 		t.Fatalf("expected pipeline approval card, got %+v", card)
 	}
@@ -71,7 +71,7 @@ func TestUnifiedApprovalPipelineLifecycleAndInvalidation(t *testing.T) {
 	if err := os.WriteFile(wfFile, []byte("name: deploy\non: push\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	newCard := BuildPolicyApprovalRequest(eng.Git.RepoRoot, entries, errors.New("POLICY_TAMPER_DETECTED: workflow changed"))
+	newCard := BuildPolicyApprovalRequest(eng.Git.RepoRoot, "", entries, errors.New("POLICY_TAMPER_DETECTED: workflow changed"))
 	if IsApprovalCovered(st.ApprovedApprovals, "pipeline", newCard.Digest) {
 		t.Fatal("expected edited workflow to invalidate previous approval")
 	}

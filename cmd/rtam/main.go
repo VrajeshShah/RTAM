@@ -427,6 +427,11 @@ func cmdConfirmIntent(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if store, serr := state.OpenExistingRunStore(eng.Git.RepoRoot, *runID); serr == nil {
+		if st, _, lerr := store.LoadOrRecover(); lerr == nil && st.IntentConfirmedBy != "pre_approved" && !isInteractiveTTY(os.Stdin) {
+			return errors.New("NON_INTERACTIVE_TTY: interactive `rtam run confirm` requires a terminal (use --pre-approved on `rtam run start` for autonomous runs)")
+		}
+	}
 	resp, err := eng.ConfirmIntent(ctx, *runID, *note)
 	if err != nil {
 		return err
@@ -460,6 +465,7 @@ func cmdSaveAnswers(ctx context.Context, args []string) error {
 func cmdApproveDeps(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("approve-deps", flag.ContinueOnError)
 	runID := fsFlags.String("run-id", "", "run ID")
+	reason := fsFlags.String("reason", "", "non-empty reason for approving lockfile changes")
 	root := fsFlags.String("root", "", "service root")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -483,7 +489,11 @@ func cmdApproveDeps(ctx context.Context, args []string) error {
 	if err := confirmTTYPrefix(digest); err != nil {
 		return err
 	}
-	resp, err := eng.ApproveDeps(ctx, *runID, digest)
+	if strings.TrimSpace(*reason) == "" {
+		return errors.New("APPROVAL_REASON_REQUIRED: non-empty --reason is required")
+	}
+	approvalID := engine.ComputeApprovalID("deps", digest)
+	resp, err := eng.ApproveUnified(ctx, *runID, approvalID, *reason, currentActorName())
 	if err != nil {
 		return err
 	}
@@ -858,8 +868,10 @@ func executeVerifyGatePipeline(ctx context.Context, vctx *verifyExecCtx) (map[st
 		gateResults["gitleaks"] = "SKIPPED"
 	}
 
+	trustedLoaded := vctx.Eng.Loaded
+	trustedLoaded.Config = *vctx.Config
 	hooks := buildLiveGateHooks(liveHooksOptions{
-		Git: vctx.Eng.Git, Loaded: vctx.Eng.Loaded, BaseSHA: vctx.BaseSHA,
+		Git: vctx.Eng.Git, Loaded: trustedLoaded, BaseSHA: vctx.BaseSHA,
 		AllowedGlobs: vctx.AllowedGlobs, UseStatic: true, StaticEntries: entries, CIMode: vctx.Opts.CIMode,
 	})
 	executedTests, err := hooks.RunFastStackGates(ctx, vctx.Eng.Loaded.ServiceDir, reportsDir, vctx.Config)
@@ -868,7 +880,7 @@ func executeVerifyGatePipeline(ctx context.Context, vctx *verifyExecCtx) (map[st
 	}
 	gateResults["verify_fast"] = "PASS"
 	if vctx.Opts.BaselineTests > 0 {
-		if executedTests > 0 && executedTests < vctx.Opts.BaselineTests {
+		if executedTests < vctx.Opts.BaselineTests {
 			return nil, fmt.Errorf("TEST_COUNT_FLOOR_VIOLATED: executed %d < baseline %d", executedTests, vctx.Opts.BaselineTests)
 		}
 		gateResults["test_count_floor"] = "PASS"

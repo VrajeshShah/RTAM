@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,6 +108,14 @@ func RunSmokeLoadTest(ctx context.Context, req LoadSmokeReq) (LoadSmokeOutcome, 
 	target := resolveLoadTargetURL(req)
 	if target == "" {
 		return LoadSmokeOutcome{Status: "SKIPPED", Reason: "no perf.target_url or dast.health_url configured"}, nil
+	}
+	if req.NetName != "" && req.Config.Perf.TargetURL == "" {
+		if u, uerr := url.Parse(target); uerr == nil && strings.EqualFold(u.Hostname(), "app") {
+			return LoadSmokeOutcome{
+				Status: "SKIPPED",
+				Reason: "host k6/vegeta cannot reach internal Docker alias " + u.Host + "; set a host-reachable perf.target_url",
+			}, nil
+		}
 	}
 	rps, dur, maxP95 := resolveLoadDefaults(req.Config.Perf)
 	tool, bin := detectLoadTool(req.Config.Perf.LoadTool)

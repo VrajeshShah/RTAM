@@ -175,6 +175,7 @@ func cmdScopeAdd(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("scope-add", flag.ContinueOnError)
 	runID := fsFlags.String("run-id", "", "run ID")
 	filesFlag := fsFlags.String("files", "", "comma-separated file paths to add to target_files")
+	reason := fsFlags.String("reason", "", "optional reason logged in SCOPE_EXPANDED")
 	root := fsFlags.String("root", "", "service directory override")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -192,7 +193,7 @@ func cmdScopeAdd(ctx context.Context, args []string) error {
 			files = append(files, t)
 		}
 	}
-	resp, err := eng.ScopeAdd(ctx, *runID, files)
+	resp, err := eng.ScopeAddWithReason(ctx, *runID, files, *reason)
 	if err != nil {
 		return err
 	}

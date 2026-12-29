@@ -177,11 +177,7 @@ func ClassifyTargetPaths(serviceRelDir string, targetFiles []string, proposedTie
 
 func isDocFile(rel string) bool {
 	ext := strings.ToLower(filepath.Ext(rel))
-	if docExtensions[ext] {
-		return true
-	}
-	slash := filepath.ToSlash(rel)
-	return strings.HasPrefix(slash, "docs/") || strings.Contains(slash, "/docs/")
+	return docExtensions[ext]
 }
 
 func hasDirectiveInAddedFile(repoRoot, repoRelPath string) bool {

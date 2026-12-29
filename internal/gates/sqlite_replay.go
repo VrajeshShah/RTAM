@@ -35,7 +35,7 @@ func ReplaySQLiteRebuild(ctx context.Context, fixtureDBPath, migrationSQL string
 	if err != nil {
 		return SQLiteReplayResult{}, err
 	}
-	defer func() { _ = os.Remove(tmpDB) }()
+	defer func() { _ = os.RemoveAll(filepath.Dir(tmpDB)) }()
 
 	before, err := queryTableCounts(ctx, tmpDB, tables)
 	if err != nil {

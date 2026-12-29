@@ -23,16 +23,20 @@ func (PythonPlugin) Lint(ctx context.Context, sc StackContext) (GateStatus, erro
 	if len(changedPy) > 0 {
 		quoted := make([]string, 0, len(changedPy))
 		for _, f := range changedPy {
-			quoted = append(quoted, fmt.Sprintf("%q", f))
+			quoted = append(quoted, shellSingleQuote(f))
 		}
-		vultureCmd := fmt.Sprintf(`vulture %s --min-confidence 80 --ignore-decorators "%s"`, strings.Join(quoted, " "), defaultPythonIgnoreDecorators)
+		vultureCmd := fmt.Sprintf(`vulture %s --min-confidence 80 --ignore-decorators %s`, strings.Join(quoted, " "), shellSingleQuote(defaultPythonIgnoreDecorators))
 		if wl := strings.TrimSpace(sc.Config.Quality.DeadCode.WhitelistPath); wl != "" {
-			vultureCmd += fmt.Sprintf(` "%s"`, wl)
+			vultureCmd += " " + shellSingleQuote(wl)
 		}
 		vulturePart = " && " + vultureCmd
 	}
 	defaultCmd := fmt.Sprintf(`ruff check --select E,F,W,F401,F841,RUF100 . && ruff format --check .%s`, vulturePart)
 	return runSimpleGate(ctx, sc, sc.Config.Commands.Lint, defaultCmd)
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 func (PythonPlugin) StaticAnalyze(ctx context.Context, sc StackContext) (GateStatus, error) {

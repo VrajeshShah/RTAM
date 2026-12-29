@@ -3,6 +3,7 @@ package gates
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,17 +225,63 @@ func runDSNExplain(ctx context.Context, req SQLExplainReq, dialect, bin string, 
 	}
 	var findings []string
 	for _, q := range queries {
-		args := []string{dsn, "-t", "-A", "-c", "EXPLAIN " + q + ";"}
-		if dialect == "mysql" {
-			args = []string{"-e", "EXPLAIN " + q + ";", dsn}
-		}
-		out, err := execFn(ctx, bin, args, "")
+		env, args, stdin := buildExplainInvocation(dialect, dsn, q)
+		out, err := execExplainWithEnv(ctx, explainExecReq{
+			Bin: bin, Env: env, Args: args, Stdin: stdin, Custom: req.ExecFunc, Fallback: execFn,
+		})
 		if err != nil {
 			return SQLExplainResult{Status: "FAIL", Dialect: dialect}, fmt.Errorf("SQL_EXPLAIN_ERROR: %w\n%s", err, out)
 		}
 		findings = append(findings, ParseExplainOutput(dialect, out)...)
 	}
 	return finalizeExplainResult(dialect, len(queries), findings)
+}
+
+func buildExplainInvocation(dialect, dsn, q string) (env, args []string, stdin string) {
+	if dialect == "mysql" {
+		sql := "SET TRANSACTION READ ONLY; EXPLAIN " + q + ";"
+		if u, err := url.Parse(dsn); err == nil && u.User != nil {
+			if pw, ok := u.User.Password(); ok && pw != "" {
+				env = append(env, "MYSQL_PWD="+pw)
+				u.User = url.User(u.User.Username())
+				dsn = u.String()
+			}
+		}
+		return env, []string{"-e", sql, dsn}, ""
+	}
+	env = append(env, "PGOPTIONS=-c default_transaction_read_only=on")
+	if u, err := url.Parse(dsn); err == nil && u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			env = append(env, "PGPASSWORD="+pw)
+			u.User = url.User(u.User.Username())
+			dsn = u.String()
+		}
+	}
+	return env, []string{dsn, "-t", "-A", "-c", "EXPLAIN " + q + ";"}, ""
+}
+
+type explainExecReq struct {
+	Bin      string
+	Env      []string
+	Args     []string
+	Stdin    string
+	Custom   explainExecFunc
+	Fallback explainExecFunc
+}
+
+func execExplainWithEnv(ctx context.Context, req explainExecReq) (string, error) {
+	if req.Custom != nil {
+		return req.Fallback(ctx, req.Bin, req.Args, req.Stdin)
+	}
+	cmd := exec.CommandContext(ctx, req.Bin, req.Args...)
+	if len(req.Env) > 0 {
+		cmd.Env = append(os.Environ(), req.Env...)
+	}
+	if req.Stdin != "" {
+		cmd.Stdin = strings.NewReader(req.Stdin)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func finalizeExplainResult(dialect string, count int, findings []string) (SQLExplainResult, error) {

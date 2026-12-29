@@ -496,7 +496,7 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 	}
 	defer unlock()
 	defer func() { persistGateTimings(store, st, rec.Snapshot()) }()
-	if err := assertArchitectReady(st); err != nil {
+	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
 	}
 	mStart, err := e.checkInvariance(ctx, st, "")
@@ -576,7 +576,7 @@ func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, ent
 func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
 	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mStart.Entries, st.AllowPolicyChange); err != nil {
-		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, mStart.Entries, err); card != nil {
+		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, st.ServiceRelDir, mStart.Entries, err); card != nil {
 			if IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
 				// Human explicitly approved this exact pipeline/config digest via TTY.
 			} else {
@@ -689,7 +689,7 @@ func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, s
 		}
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "FAST_GATE_FAILED", DistillLogs(gerr.Error(), nil))
 	}
-	if executedTests > 0 && executedTests < st.BaselineUnitTests {
+	if st.BaselineUnitTests > 0 && executedTests < st.BaselineUnitTests {
 		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "TEST_COUNT_FLOOR_VIOLATED", []string{
 			fmt.Sprintf("executed unit tests (%d) dropped below Stage 0 baseline (%d)", executedTests, st.BaselineUnitTests),
 		})
@@ -821,7 +821,7 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 	}
 	defer unlock()
 	defer func() { persistGateTimings(store, st, rec.Snapshot()) }()
-	if err := assertArchitectReady(st); err != nil {
+	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
 	}
 	if st.VerifyFast != "GREEN" {
@@ -889,7 +889,7 @@ func (e *Engine) verifyPostQAChanges(ctx context.Context, store *state.Store, st
 func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
 	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mQA.Entries, st.AllowPolicyChange); err != nil {
-		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, mQA.Entries, err); card != nil && IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
+		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, st.ServiceRelDir, mQA.Entries, err); card != nil && IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
 			// Approved config/pipeline digest remains valid across post-QA re-verification.
 		} else {
 			gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)
@@ -927,7 +927,7 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 		if gerr != nil {
 			return e.handleVerifyFullFailure(store, st, fullFailInfo{Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_compile_or_fixture", Kind: "POST_QA_FAST_GATE_FAILED", Offending: mQA.VerifiedFiles, Errs: DistillLogs(gerr.Error(), nil)})
 		}
-		if executedTests > 0 && executedTests < st.BaselineUnitTests {
+		if st.BaselineUnitTests > 0 && executedTests < st.BaselineUnitTests {
 			return e.handleVerifyFullFailure(store, st, fullFailInfo{
 				Tier: tier, TreeHash: mQA.CanonicalHash, Step: "qa_compile_or_fixture", Kind: "TEST_COUNT_FLOOR_VIOLATED",
 				Offending: mQA.VerifiedFiles, Errs: []string{fmt.Sprintf("post-QA executed unit tests (%d) dropped below baseline (%d)", executedTests, st.BaselineUnitTests)},
@@ -939,27 +939,25 @@ func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store
 
 // IsInfraError reports whether err reflects a transient container/network/OOM/toolchain failure
 // rather than a deterministic code, security, or contract defect.
+// Prefers typed errors (gates.InfraError / gates.MissingToolError) and explicit RTAM prefixes
+// so arbitrary test output cannot spoof INFRA_ERROR.
 func IsInfraError(err error) bool {
 	if err == nil {
 		return false
 	}
-	low := strings.ToLower(err.Error())
-	for _, tok := range []string{
-		"dast_infra_error",
-		"container_runtime_unavailable",
-		"missing_tool",
-		"oomkilled",
-		"oom_killed=true",
-		"exit status 125",
-		"exit status 137",
-		"cannot connect to the docker daemon",
-		"failed to connect to the docker api",
-	} {
-		if strings.Contains(low, tok) {
-			return true
-		}
+	var infraErr *gates.InfraError
+	if errors.As(err, &infraErr) {
+		return true
 	}
-	return strings.Contains(low, "network ") && (strings.Contains(low, "already exists") || strings.Contains(low, "not found"))
+	var missErr *gates.MissingToolError
+	if errors.As(err, &missErr) {
+		return true
+	}
+	msg := err.Error()
+	return strings.HasPrefix(msg, "DAST_INFRA_ERROR") ||
+		strings.Contains(msg, ": DAST_INFRA_ERROR") ||
+		strings.Contains(msg, "CONTAINER_RUNTIME_UNAVAILABLE") ||
+		strings.HasPrefix(msg, "MISSING_TOOL")
 }
 
 func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
@@ -1224,7 +1222,7 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 		return nil, err
 	}
 	defer unlock()
-	if err := assertArchitectReady(st); err != nil {
+	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
 	}
 	if st.VerifyFull != "GREEN" || st.GreenManifest == "" {
@@ -1403,7 +1401,7 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		return nil, err
 	}
 	defer unlock()
-	if err := assertArchitectReady(st); err != nil {
+	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
 	}
 	if st.VerifyFast != "GREEN" || st.VerifyFull != "GREEN" || st.Audit != "GREEN" || st.GreenManifest == "" {

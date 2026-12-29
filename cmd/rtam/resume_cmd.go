@@ -25,13 +25,16 @@ func cmdResume(ctx context.Context, args []string) error {
 		return err
 	}
 	interactive := isInteractiveTTY(os.Stdin)
-	actor := "agent"
-	if u, uerr := user.Current(); uerr == nil && u.Username != "" {
-		actor = u.Username
-	}
-	resp, err := eng.ResumeRun(ctx, *runID, *reason, actor, interactive)
+	resp, err := eng.ResumeRun(ctx, *runID, *reason, currentActorName(), interactive)
 	if err != nil {
 		return err
 	}
 	return printResponse(resp, *jsonOut)
+}
+
+func currentActorName() string {
+	if u, uerr := user.Current(); uerr == nil && u.Username != "" {
+		return u.Username
+	}
+	return "agent"
 }

@@ -17,6 +17,7 @@ import (
 type UIRuntimeReq struct {
 	RunID       string
 	RunDir      string
+	ServiceDir  string
 	NetName     string
 	Env         *ContainerEnv
 	Config      *config.RepoConfig
@@ -135,7 +136,11 @@ func execUIRuntimeContainer(ctx context.Context, req UIRuntimeReq, runnerImg, ba
 	if req.Config.UI.JourneysEnabled && strings.TrimSpace(req.Config.UI.JourneysDir) != "" {
 		jDir := req.Config.UI.JourneysDir
 		if !filepath.IsAbs(jDir) {
-			jDir = filepath.Join(filepath.Dir(req.RunDir), filepath.FromSlash(jDir))
+			base := req.ServiceDir
+			if strings.TrimSpace(base) == "" {
+				base = filepath.Dir(req.RunDir)
+			}
+			jDir = filepath.Join(base, filepath.FromSlash(jDir))
 		}
 		if info, serr := os.Stat(jDir); serr == nil && info.IsDir() {
 			envVars = append(envVars, "UI_JOURNEYS_DIR=/ui-journeys")

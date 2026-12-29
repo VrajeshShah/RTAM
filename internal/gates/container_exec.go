@@ -136,6 +136,22 @@ func IsContainerInfraFailure(res ContainerExecResult) bool {
 	return strings.Contains(low, "network ") && (strings.Contains(low, "not found") || strings.Contains(low, "already exists"))
 }
 
+// InfraError marks a container/network/runtime failure deterministically (instead of substring matching).
+type InfraError struct {
+	Err error
+}
+
+func (e *InfraError) Error() string { return e.Err.Error() }
+func (e *InfraError) Unwrap() error { return e.Err }
+
+// WrapInfraError wraps err in a typed InfraError sentinel.
+func WrapInfraError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &InfraError{Err: err}
+}
+
 // FormatContainerInfraError produces a uniform actionable DAST_INFRA_ERROR diagnostic.
 func FormatContainerInfraError(spec ContainerExecSpec, res ContainerExecResult, detail string) error {
 	timeout := spec.Timeout
@@ -154,9 +170,9 @@ func FormatContainerInfraError(spec ContainerExecSpec, res ContainerExecResult, 
 		base = fmt.Errorf("%w\ncmd: %s", base, cmdLine)
 	}
 	if strings.TrimSpace(detail) != "" {
-		return fmt.Errorf("%w\n%s", base, strings.TrimSpace(detail))
+		return &InfraError{Err: fmt.Errorf("%w\n%s", base, strings.TrimSpace(detail))}
 	}
-	return base
+	return &InfraError{Err: base}
 }
 
 func formatRedactedContainerCmd(spec ContainerExecSpec) string {
@@ -278,7 +294,9 @@ func inspectContainerExit(runtime string, env []string, cname string) (bool, int
 }
 
 func removeContainer(runtime string, env []string, cname string) {
-	cmd := exec.Command(runtime, "rm", "-f", cname)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, runtime, "rm", "-f", cname)
 	if len(env) > 0 {
 		cmd.Env = env
 	}

@@ -2,6 +2,23 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.7.4] - 2026-12-29
+
+### Fixed (External Audit Security & Governance Patch)
+- **`RTAM-001` Multi-file policy-tamper approval bypass** ([anticheat.go](internal/gates/anticheat.go), [approvals.go](internal/engine/approvals.go), [state_machine.go](internal/engine/state_machine.go)): approval cards now derive from `gates.MatchedPolicyTamperFiles` so every changed guarded file (`.golangci.*`, `.claude/**`, `.agents/**`, `.gitlab-ci.yml`, `policies/**`, `tsconfig.json`, `eslint`/`biome`, `pyproject.toml`) is listed and hashed — nothing can hide behind a benign `rtam.yaml` edit.
+- **`RTAM-004` CI trusted-config leak** ([main.go](cmd/rtam/main.go)): `rtam verify --ci` now passes a `LoadedConfig` carrying `$BASE_SHA`'s trusted `*vctx.Config` (instead of HEAD config) to `liveHooksOptions` for `RunSecretScan` and `RunDependencyScan`.
+- **`RTAM-003` Zero-test floor bypass** ([state_machine.go](internal/engine/state_machine.go), [main.go](cmd/rtam/main.go)): fails closed with `TEST_COUNT_FLOOR_VIOLATED` when `executedTests == 0` and `baseline > 0`.
+- **`RTAM-014` Executable code under `docs/`** ([tier.go](internal/classifier/tier.go), [anticheat.go](internal/gates/anticheat.go)): restricted doc exemptions strictly to `.md`, `.txt`, `.rst`, and `.adoc` extensions.
+- **`RTAM-015` Compose bind-mount symlink escape** ([network.go](internal/gates/runtime/network.go)): added `filepath.EvalSymlinks` resolution and path-boundary prefix checks to `validateBindMountSource`.
+- **`RTAM-017` Python `vulture` shell quoting** ([python.go](internal/gates/stacks/python.go)): replaced double-quoted `%q` inside `sh -c` with POSIX single-quote escaping (`shellSingleQuote`).
+- **`RTAM-002` Intent drift & `scope-add` audit trail** ([surgical_diff.go](internal/engine/surgical_diff.go), [state_machine.go](internal/engine/state_machine.go), [main.go](cmd/rtam/main.go), [v15_cmds.go](cmd/rtam/v15_cmds.go)): enforces interactive TTY on non-`--pre-approved` `confirm`, re-verifies `impact_map_hash` after confirmation (`INTENT_DRIFT_DETECTED`), checks `e.OldPath` in `FindOutOfScopeFiles`, and adds `--reason` to `scope-add` (updating `impact_map_hash` cleanly and logging `SCOPE_EXPANDED`).
+- **`RTAM-005` Legacy `approve-deps` auditability** ([main.go](cmd/rtam/main.go)): routes `approve-deps` through `ApproveUnified` (requires `--reason`, emits `APPROVAL_GRANTED`, populates `approved_approvals`).
+- **`RTAM-007` Relative `ui.journeys_dir` path** ([ui_runtime.go](internal/gates/runtime/ui_runtime.go), [dast.go](internal/gates/runtime/dast.go)): resolves relative `ui.journeys_dir` against `ServiceDir` instead of `~/.rtam/runs/<repo_id>/`.
+- **`RTAM-008` Host `k6`/`vegeta` vs internal Docker alias** ([load_smoke.go](internal/gates/runtime/load_smoke.go)): skips explicitly with actionable guidance when host-side load tools target the unreachable internal `app` alias without `perf.target_url`.
+- **`RTAM-011` Typed `InfraError`** ([container_exec.go](internal/gates/container_exec.go), [dast.go](internal/gates/runtime/dast.go), [state_machine.go](internal/engine/state_machine.go)): replaced loose substring matching (`exit status 137`, `oomkilled`, etc.) with typed `gates.InfraError` / `gates.MissingToolError` checks plus explicit RTAM prefixes.
+- **`RTAM-019` `sql_explain` credential exposure & read-only guard** ([sql_explain.go](internal/gates/sql_explain.go)): moves DB password into `PGPASSWORD` / `MYSQL_PWD` and enforces read-only transactions (`PGOPTIONS` / `SET TRANSACTION READ ONLY`).
+- **`RTAM-022` / `RTAM-023` / `RTAM-024` hygiene**: `resolveEntries` now propagates manifest errors; `checkSubmodulesAndLFS` reads only 64 bytes; `removeContainer` enforces a 15s timeout; `sqlite_replay` removes its temp parent directory; `epic.EpicDir` rejects `..`/`/`/`\`.
+
 ## [1.7.3] - 2026-12-28
 
 ### Added

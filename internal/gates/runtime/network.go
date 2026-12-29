@@ -241,12 +241,13 @@ func extractVolumeSource(v any) (string, string) {
 
 func validateBindMountSource(svcName, src, cleanRoot string) error {
 	norm := filepath.ToSlash(filepath.Clean(src))
-	if strings.Contains(norm, "podman.sock") || strings.Contains(norm, "docker.sock") {
+	if isForbiddenBindPath(norm, src) {
 		return fmt.Errorf("COMPOSE_REJECTED (%s): forbidden host mount %q", svcName, src)
 	}
-	for _, bad := range forbiddenMountPrefixes {
-		if strings.HasPrefix(norm, strings.TrimSuffix(bad, "/")) || strings.HasPrefix(src, bad) {
-			return fmt.Errorf("COMPOSE_REJECTED (%s): forbidden host mount %q", svcName, src)
+	resolvedRoot := cleanRoot
+	if cleanRoot != "" {
+		if r, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+			resolvedRoot = filepath.Clean(r)
 		}
 	}
 	if !filepath.IsAbs(src) {
@@ -256,15 +257,48 @@ func validateBindMountSource(svcName, src, cleanRoot string) error {
 		if cleanRoot == "" {
 			return fmt.Errorf("COMPOSE_REJECTED (%s): relative bind mount %q cannot be verified without repository root", svcName, src)
 		}
-		src = filepath.Join(cleanRoot, filepath.FromSlash(norm))
+		src = filepath.Join(resolvedRoot, filepath.FromSlash(norm))
 	}
-	if cleanRoot != "" {
-		rel, err := filepath.Rel(cleanRoot, filepath.Clean(src))
+	resolvedSrc := resolvePathSymlinks(src)
+	resolvedNorm := filepath.ToSlash(filepath.Clean(resolvedSrc))
+	if isForbiddenBindPath(resolvedNorm, resolvedSrc) {
+		return fmt.Errorf("COMPOSE_REJECTED (%s): forbidden host mount %q (resolves to %q)", svcName, src, resolvedSrc)
+	}
+	if resolvedRoot != "" {
+		rel, err := filepath.Rel(resolvedRoot, resolvedSrc)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("COMPOSE_REJECTED (%s): host bind mount %q escapes repository root", svcName, src)
 		}
 	}
 	return nil
+}
+
+func isForbiddenBindPath(norm, raw string) bool {
+	if strings.Contains(norm, "podman.sock") || strings.Contains(norm, "docker.sock") {
+		return true
+	}
+	for _, bad := range forbiddenMountPrefixes {
+		prefix := strings.TrimSuffix(bad, "/")
+		if norm == prefix || strings.HasPrefix(norm, prefix+"/") || raw == prefix || strings.HasPrefix(raw, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePathSymlinks(p string) string {
+	clean := filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(r)
+	}
+	dir := filepath.Dir(clean)
+	if dir == clean {
+		return clean
+	}
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Join(r, filepath.Base(clean))
+	}
+	return clean
 }
 
 // NewAttemptID returns a collision-free per-attempt resource identifier derived from runID.

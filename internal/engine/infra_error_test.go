@@ -11,20 +11,23 @@ import (
 )
 
 func TestIsInfraErrorClassification(t *testing.T) {
-	infraCases := []string{
-		"DAST_INFRA_ERROR (schemathesis): exit=137 oom_killed=true",
-		"create internal network rtam-net-abc: exit status 1\nError response from daemon: network with name rtam-net-abc already exists",
-		"dast dockerfile run failed: exit status 125\nError response from daemon: network rtam-net-abc not found",
-		"container died with exit status 137",
-		"CONTAINER_RUNTIME_UNAVAILABLE: docker not running",
+	infraErrs := []error{
+		errors.New("DAST_INFRA_ERROR (schemathesis): exit=137 oom_killed=true"),
+		gates.WrapInfraError(errors.New("create internal network rtam-net-abc: exit status 1\nError response from daemon: network with name rtam-net-abc already exists")),
+		gates.WrapInfraError(errors.New("dast dockerfile run failed: exit status 125\nError response from daemon: network rtam-net-abc not found")),
+		errors.New("CONTAINER_RUNTIME_UNAVAILABLE: docker not running"),
+		errors.New("MISSING_TOOL (container runtime): docker not found"),
 	}
-	for _, msg := range infraCases {
-		if !IsInfraError(errors.New(msg)) {
-			t.Fatalf("expected IsInfraError=true for %q", msg)
+	for _, err := range infraErrs {
+		if !IsInfraError(err) {
+			t.Fatalf("expected IsInfraError=true for %q", err.Error())
 		}
 	}
 	if IsInfraError(errors.New("DAST_SCHEMATHESIS_FAIL: 500 Internal Server Error on GET /orders")) {
 		t.Fatal("expected deterministic contract failure NOT to be classified as infra error")
+	}
+	if IsInfraError(errors.New("unit test output mentioned exit status 137 and oomkilled")) {
+		t.Fatal("expected spoofable free-form substring NOT to be classified as infra error")
 	}
 	if IsInfraError(nil) {
 		t.Fatal("expected nil error to return false")
