@@ -70,13 +70,21 @@ func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
 
 	attestations := buildAIAttestations(st, in.RunDir)
 
+	rtamVer := strings.TrimSpace(in.RTAMVersion)
+	if rtamVer == "" {
+		rtamVer = strings.TrimSpace(RTAMVersion)
+	}
+	if rtamVer == "" {
+		rtamVer = "dev"
+	}
+
 	ev := &EvidenceDoc{
 		SchemaVersion:           1,
 		Authority:               in.Authority,
 		RunID:                   st.RunID,
 		CommitSHA:               in.CommitSHA,
 		BaseSHA:                 st.BaseSHA,
-		RTAMVersion:             in.RTAMVersion,
+		RTAMVersion:             rtamVer,
 		GateImageDigest:         in.GateImageDigest,
 		PolicyDigest:            st.PolicyManifestDigest,
 		GreenManifest:           st.GreenManifest,
