@@ -86,8 +86,11 @@ func applyConfigCapabilities(dir string, cfg *config.RepoConfig, rep *Capability
 		rep.UIReason = "configured via rtam.yaml ui section"
 	}
 	if cfg != nil && strings.TrimSpace(cfg.Contracts.Migrations) != "" {
-		rep.HasSQL = true
-		rep.SQLReason = "configured via contracts.migrations"
+		migPath := filepath.Join(dir, filepath.FromSlash(strings.TrimSpace(cfg.Contracts.Migrations)))
+		if _, err := os.Stat(migPath); err == nil {
+			rep.HasSQL = true
+			rep.SQLReason = "configured via contracts.migrations"
+		}
 	}
 	if d := detectSQLDialectFromManifests(dir); d != "" && !rep.HasSQL {
 		rep.HasSQL = true

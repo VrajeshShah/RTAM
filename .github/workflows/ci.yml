@@ -272,6 +272,7 @@ jobs:
           "$RTAM_BIN" run fast --run-id "$RUN_ID" --root "$TS_DIR" --json
           "$RTAM_BIN" run full --run-id "$RUN_ID" --root "$TS_DIR" --json
           printf '{"schema_version":1,"auditor":"spec-auditor","status":"APPROVED","findings":[]}\n' > "$RUN_DIR/spec-verdict.json"
+          printf '{"schema_version":1,"auditor":"security-redteamer","status":"APPROVED","findings":[]}\n' > "$RUN_DIR/security-verdict.json"
           "$RTAM_BIN" run audit --run-id "$RUN_ID" --root "$TS_DIR" --json
           git add -A && git commit -qm "feat: add mul and extra"
           "$RTAM_BIN" run commit --run-id "$RUN_ID" --root "$TS_DIR" --json

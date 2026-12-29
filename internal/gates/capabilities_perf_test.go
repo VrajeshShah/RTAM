@@ -15,7 +15,11 @@ func TestDetectRepoCapabilitiesAndConditionalGates(t *testing.T) {
 	cliDir := t.TempDir()
 	writeFile(t, filepath.Join(cliDir, "go.mod"), "module example.com/cli\n")
 	writeFile(t, filepath.Join(cliDir, "main.go"), "package main\nfunc main() {}\n")
-	cliCfg := &config.RepoConfig{Stack: "go", Service: config.ServiceConfig{Type: "cli", ExposedSurfaces: []string{"none"}}}
+	cliCfg := &config.RepoConfig{
+		Stack:     "go",
+		Service:   config.ServiceConfig{Type: "cli", ExposedSurfaces: []string{"none"}},
+		Contracts: config.ContractsConfig{Migrations: "db/migrations/"},
+	}
 	cliCaps := DetectRepoCapabilities(cliDir, ".", cliCfg)
 	if cliCaps.HasUI || cliCaps.HasSQL || cliCaps.HasPerfSurface {
 		t.Fatalf("expected all false for plain CLI repo, got %+v", cliCaps)
