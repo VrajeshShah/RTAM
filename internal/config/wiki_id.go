@@ -36,6 +36,18 @@ func NormalizeRemoteURL(raw string) string {
 	return strings.Trim(s, "/")
 }
 
+// ProjectDir returns the single unified per-project directory ~/.rtam/projects/<project_id>
+// using stable ComputeWikiID (remote.origin.url -> root commit SHA -> canonical path).
+// No legacy ~/.rtam/{configs,runs,wiki} fallback is maintained.
+func ProjectDir(ctx context.Context, repoRoot string) (projectID, dir string, err error) {
+	home, err := RTAMHome()
+	if err != nil {
+		return "", "", err
+	}
+	id := ComputeWikiID(ctx, repoRoot)
+	return id, filepath.Join(home, "projects", id), nil
+}
+
 // ComputeWikiID returns a stable `<slug>-<8-char-hash>` identifier for a repo's wiki:
 //  1. Normalized `remote.origin.url` (survives moves, clones, symlinks, worktrees)
 //  2. First root commit SHA (survives local folder moves, renames, worktrees)

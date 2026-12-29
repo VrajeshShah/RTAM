@@ -151,7 +151,7 @@ func TestDispatchBasicCommandsAndResolveBase(t *testing.T) {
 	if err := dispatchSubcommand(ctx, "setup", []string{"--stack", "go", "--mode", "host", "--json"}); err != nil {
 		t.Fatalf("setup json failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "doctor", []string{"--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"doctor", "--root", repo, "--json"}); err != nil {
 		t.Fatalf("doctor json failed: %v", err)
 	}
 
@@ -166,7 +166,7 @@ func TestDispatchBasicCommandsAndResolveBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCLIFile(t, manPath, string(manJSON))
-	if err := dispatchSubcommand(ctx, "bootstrap", []string{"--manifest", manPath, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"bootstrap", "--manifest", manPath, "--json"}); err != nil {
 		t.Fatalf("bootstrap manifest failed: %v", err)
 	}
 	if err := dispatchSubcommand(ctx, "uninstall", []string{"--yes", "--json"}); err != nil {
@@ -201,7 +201,7 @@ func TestFullCLILifecycleAndVerifyCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dispatchSubcommand(ctx, "start", []string{"--slug", "cmd-start-smoke", "--keywords", "api,cli", "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"start", "--slug", "cmd-start-smoke", "--keywords", "api,cli", "--root", repo, "--json"}); err != nil {
 		t.Fatalf("cmdStart dispatch failed: %v", err)
 	}
 	stResp, err := eng.Start(ctx, engine.StartOptions{Slug: "cli-e2e", RequestedTier: 1, HasRequestedTier: true})
@@ -212,45 +212,43 @@ func TestFullCLILifecycleAndVerifyCommands(t *testing.T) {
 
 	imPath := filepath.Join(stResp.RunDir, "impact-map.json")
 	writeCLIFile(t, imPath, `{"schema_version":1,"target_files":["add.go"],"contracts_touched":[],"downstream_callers":[],"n1_deploy_invariants":[],"non_functional_budgets":{"max_query_count":1},"behavioral_acceptance_criteria":[{"given":"a","when":"b","then":"c"},{"given":"d","when":"e","then":"f"},{"given":"g","when":"h","then":"i"}],"blocking_ambiguities":[{"id":"q1","question":"keep?"}]}`)
-	if err := dispatchSubcommand(ctx, "check-architect", []string{"--run-id", runID, "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"check-architect", "--run-id", runID, "--root", repo, "--json"}); err != nil {
 		t.Fatalf("check-architect failed: %v", err)
 	}
 	ansPath := filepath.Join(t.TempDir(), "answers.json")
 	writeCLIFile(t, ansPath, `{"schema_version":1,"answers":[{"id":"q1","answer":"yes"}]}`)
-	if err := dispatchSubcommand(ctx, "save-answers", []string{"--run-id", runID, "--file", ansPath, "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"save-answers", "--run-id", runID, "--file", ansPath, "--root", repo, "--json"}); err != nil {
 		t.Fatalf("save-answers failed: %v", err)
 	}
 
 	writeCLIFile(t, filepath.Join(repo, "add.go"), "package demo\nfunc Add(a, b int) int { return a + b + 0 }\n")
-	if err := dispatchSubcommand(ctx, "approve-deps", []string{"--run-id", runID, "--root", repo}); err != nil {
-		t.Fatalf("approve-deps (no lockfile change) failed: %v", err)
-	}
-	if err := dispatchSubcommand(ctx, "verify-fast", []string{"--run-id", runID, "--root", repo, "--json"}); err != nil {
+	// approve-deps removed in v1.8.0 in favor of unified `rtam run approve`.
+	if err := dispatchSubcommand(ctx, "run", []string{"verify-fast", "--run-id", runID, "--root", repo, "--json"}); err != nil {
 		t.Fatalf("verify-fast failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "verify-full", []string{"--run-id", runID, "--tier", "1", "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"verify-full", "--run-id", runID, "--tier", "1", "--root", repo, "--json"}); err != nil {
 		t.Fatalf("verify-full failed: %v", err)
 	}
 	writeCLIFile(t, filepath.Join(stResp.RunDir, "spec-verdict.json"), `{"schema_version":1,"auditor":"spec-auditor","status":"APPROVED","findings":[]}`)
 	writeCLIFile(t, filepath.Join(stResp.RunDir, "security-verdict.json"), `{"schema_version":1,"auditor":"security-redteamer","status":"APPROVED","findings":[]}`)
-	if err := dispatchSubcommand(ctx, "check-audit", []string{"--run-id", runID, "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"check-audit", "--run-id", runID, "--root", repo, "--json"}); err != nil {
 		t.Fatalf("check-audit failed: %v", err)
 	}
 
 	runGitCmd(t, repo, "add", "add.go")
 	runGitCmd(t, repo, "commit", "-m", "feat: add change")
-	if err := dispatchSubcommand(ctx, "verify-commit", []string{"--run-id", runID, "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"verify-commit", "--run-id", runID, "--root", repo, "--json"}); err != nil {
 		t.Fatalf("verify-commit failed: %v", err)
 	}
 
 	evOut := filepath.Join(t.TempDir(), "ev.md")
-	if err := dispatchSubcommand(ctx, "evidence", []string{"export", "--run-id", runID, "--format", "md", "--output", evOut, "--root", repo}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"evidence", "export", "--run-id", runID, "--format", "md", "--output", evOut, "--root", repo}); err != nil {
 		t.Fatalf("evidence export failed: %v", err)
 	}
 	if err := dispatchSubcommand(ctx, "verify", []string{"--base", "HEAD~1", "--allow-policy-change", "--root", repo, "--json"}); err != nil {
 		t.Fatalf("cmdVerify failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "clean", []string{"--all", "--root", repo, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"clean", "--all", "--root", repo, "--json"}); err != nil {
 		t.Fatalf("cmdClean failed: %v", err)
 	}
 
@@ -265,7 +263,7 @@ func TestFullCLILifecycleAndVerifyCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := dispatchSubcommand(ctx, "capture-rule", []string{"--id", "sql-check", "--type", "rego", "--incident", "INC-1", "--platform-root", plat, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"capture-rule", "--id", "sql-check", "--type", "rego", "--incident", "INC-1", "--platform-root", plat, "--json"}); err != nil {
 		t.Fatalf("capture-rule failed: %v", err)
 	}
 	evalDir := t.TempDir()
@@ -273,7 +271,7 @@ func TestFullCLILifecycleAndVerifyCommands(t *testing.T) {
 	writeCLIFile(t, filepath.Join(evalDir, "c1", "base", "rtam.yaml"), "schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [\"none\"]\ntest_paths: [\"**/*_test.go\"]\n")
 	writeCLIFile(t, filepath.Join(evalDir, "c1", "base", "go.mod"), "module e\n")
 	writeCLIFile(t, filepath.Join(evalDir, "c1", "after", "a.go"), "package e\n")
-	if err := dispatchSubcommand(ctx, "eval", []string{"--cases", evalDir, "--json"}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"eval", "--cases", evalDir, "--json"}); err != nil {
 		t.Fatalf("eval failed: %v", err)
 	}
 }
@@ -325,7 +323,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	if err := dispatchSubcommand(ctx, "verify", []string{"--ci", "--base", "HEAD~1", "--baseline-tests", "1", "--tier", "2", "--root", repo}); err != nil {
 		t.Fatalf("verify --ci tier 2 failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "evidence", []string{"bad"}); err == nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"evidence", "bad"}); err == nil {
 		t.Fatal("expected usage error for evidence bad")
 	}
 	if err := dispatchSubcommand(ctx, "verify", []string{"--base", "HEAD~1", "--fast", "--root", repo, "--json"}); err != nil {
@@ -342,7 +340,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	if m.String() != "a/**,b/**" {
 		t.Fatalf("unexpected multiStringFlag: %q", m.String())
 	}
-	if err := dispatchSubcommand(ctx, "clean", nil); err == nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"clean"}); err == nil {
 		t.Fatal("expected clean error without flags")
 	}
 
@@ -373,7 +371,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	if err := dispatchSubcommand(ctx, "init", []string{"--root", repo}); err != nil {
 		t.Fatalf("init with existing team config failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "capture-rule", nil); err == nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"capture-rule"}); err == nil {
 		t.Fatal("expected capture-rule missing id error")
 	}
 	if err := dispatchSubcommand(ctx, "uninstall", []string{"--yes"}); err != nil {
@@ -444,10 +442,10 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	if detectStack(t.TempDir()) != "go" {
 		t.Fatal("expected go fallback")
 	}
-	if err := dispatchSubcommand(ctx, "doctor", []string{"--root", repo}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"doctor", "--root", repo}); err != nil {
 		t.Fatalf("doctor text mode failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "bootstrap", nil); err == nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"bootstrap"}); err == nil {
 		t.Fatal("expected bootstrap default manifest error")
 	}
 	evMG := filepath.Join(t.TempDir(), "mg.json")
@@ -488,7 +486,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	} {
 		_ = os.MkdirAll(d, 0o755)
 	}
-	if err := dispatchSubcommand(ctx, "capture-rule", []string{"--name", "txt-rule", "--type", "opengrep", "--platform-root", plat}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"capture-rule", "--name", "txt-rule", "--type", "opengrep", "--platform-root", plat}); err != nil {
 		t.Fatalf("capture-rule text mode failed: %v", err)
 	}
 	evalDir := t.TempDir()
@@ -496,16 +494,16 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	writeCLIFile(t, filepath.Join(evalDir, "c1", "base", "rtam.yaml"), "schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [\"none\"]\ntest_paths: [\"**/*_test.go\"]\n")
 	writeCLIFile(t, filepath.Join(evalDir, "c1", "base", "go.mod"), "module e\n")
 	writeCLIFile(t, filepath.Join(evalDir, "c1", "after", "a.go"), "package e\n")
-	if err := dispatchSubcommand(ctx, "eval", []string{"--cases", evalDir}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"eval", "--cases", evalDir}); err != nil {
 		t.Fatalf("eval text mode failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "start", []string{"--slug", "clean-txt", "--allow-path", "docs/**", "--baseline-tests", "1", "--root", repo}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"start", "--slug", "clean-txt", "--allow-path", "docs/**", "--baseline-tests", "1", "--root", repo}); err != nil {
 		t.Fatalf("start text mode failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "clean", []string{"--all", "--root", repo}); err != nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"clean", "--all", "--root", repo}); err != nil {
 		t.Fatalf("clean text mode failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "evidence", []string{"export", "--run-id", "missing", "--output", filepath.Join(t.TempDir(), "e.json"), "--format", "json", "--root", repo}); err == nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"evidence", "export", "--run-id", "missing", "--output", filepath.Join(t.TempDir(), "e.json"), "--format", "json", "--root", repo}); err == nil {
 		t.Fatal("expected missing evidence error")
 	}
 	// Personal-only config in --ci mode must fail closed.
@@ -680,11 +678,11 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	}
 	_ = wP.Close()
 	os.Stdin = rP
-	depErr := dispatchSubcommand(ctx, "approve-deps", []string{"--run-id", sLock.RunID, "--root", repo})
+	depErr := dispatchSubcommand(ctx, "run", []string{"approve", "--run-id", sLock.RunID, "--approval-id", "apr-test", "--reason", "test", "--root", repo})
 	os.Stdin = origIn
 	_ = rP.Close()
 	if depErr == nil || !strings.Contains(depErr.Error(), "NON_INTERACTIVE_TTY") {
-		t.Fatalf("expected NON_INTERACTIVE_TTY from approve-deps, got %v", depErr)
+		t.Fatalf("expected NON_INTERACTIVE_TTY from run approve, got %v", depErr)
 	}
 	runGitCmd(t, repo, "checkout", "--", "go.mod")
 	stStore, err := state.OpenExistingRunStore(repo, sLock.RunID)
@@ -695,7 +693,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dispatchSubcommand(ctx, "clean", []string{"--run-id", sLock.RunID, "--root", repo}); err == nil {
+	if err := dispatchSubcommand(ctx, "run", []string{"clean", "--run-id", sLock.RunID, "--root", repo}); err == nil {
 		t.Fatal("expected clean error on active locked run")
 	}
 	unlockRun()

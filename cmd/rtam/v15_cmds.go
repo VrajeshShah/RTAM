@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -11,75 +10,11 @@ import (
 	"strings"
 
 	"github.com/rtam-dev/rtam/internal/engine"
-	"github.com/rtam-dev/rtam/internal/state"
 )
 
 func isInteractiveTTY(f *os.File) bool {
 	fi, err := f.Stat()
 	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
-}
-
-func cmdApproveBreaking(ctx context.Context, args []string) error {
-	fsFlags := flag.NewFlagSet("approve-breaking", flag.ContinueOnError)
-	runID := fsFlags.String("run-id", "", "run ID")
-	scope := fsFlags.String("scope", "both", "sql_migrations|contract_diffs|both")
-	reason := fsFlags.String("reason", "", "non-empty reason why the breaking change is safe/intended")
-	root := fsFlags.String("root", "", "service directory override")
-	if err := fsFlags.Parse(args); err != nil {
-		return err
-	}
-	if *runID == "" {
-		return errors.New("--run-id is required")
-	}
-	if strings.TrimSpace(*reason) == "" {
-		return errors.New("BREAKING_REASON_REQUIRED: --reason must be non-empty")
-	}
-	if !isInteractiveTTY(os.Stdin) {
-		return errors.New("NON_INTERACTIVE_TTY: `rtam run approve-breaking` requires an interactive terminal (agents cannot self-approve)")
-	}
-	eng, err := loadEngineForRun(ctx, *root, *runID, false)
-	if err != nil {
-		return err
-	}
-	store, err := state.OpenExistingRunStore(eng.Git.RepoRoot, *runID)
-	if err != nil {
-		return err
-	}
-	st, _, err := store.LoadOrRecover()
-	if err != nil {
-		return err
-	}
-	if len(st.PendingBreakingFindings) == 0 {
-		return errors.New("NO_PENDING_BREAKING_CHANGES: run `rtam run full` first")
-	}
-	if err := promptBreakingApproval(st.PendingBreakingFindings, *scope); err != nil {
-		return err
-	}
-	actor := os.Getenv("USER")
-	if actor == "" {
-		actor = "local-user"
-	}
-	resp, err := eng.ApproveBreaking(ctx, *runID, *scope, *reason, actor)
-	if err != nil {
-		return err
-	}
-	return printJSON(resp)
-}
-
-func promptBreakingApproval(findings []state.BreakingWaiver, scope string) error {
-	fmt.Println("Pending breaking changes awaiting waiver:")
-	for _, f := range findings {
-		if scope != "both" && f.Scope != scope {
-			continue
-		}
-		fmt.Printf("  - [%s] %s (fp=%s)\n    %s\n", f.Scope, f.FilePath, f.Fingerprint, f.Summary)
-	}
-	fmt.Print("Type APPROVE to waive the listed finding(s) for this exact file digest: ")
-	line, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
-	if rerr != nil || strings.TrimSpace(line) != "APPROVE" {
-		return errors.New("breaking-change approval aborted")
-	}
-	return nil
 }
 
 func cmdWiki(ctx context.Context, args []string) error {
@@ -175,13 +110,13 @@ func cmdScopeAdd(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("scope-add", flag.ContinueOnError)
 	runID := fsFlags.String("run-id", "", "run ID")
 	filesFlag := fsFlags.String("files", "", "comma-separated file paths to add to target_files")
-	reason := fsFlags.String("reason", "", "optional reason logged in SCOPE_EXPANDED")
+	reason := fsFlags.String("reason", "", "non-empty reason logged in SCOPE_EXPANDED and pr-evidence.md")
 	root := fsFlags.String("root", "", "service directory override")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
-	if *runID == "" || strings.TrimSpace(*filesFlag) == "" {
-		return errors.New("--run-id and --files are required")
+	if *runID == "" || strings.TrimSpace(*filesFlag) == "" || strings.TrimSpace(*reason) == "" {
+		return errors.New("--run-id, --files, and --reason are required")
 	}
 	eng, err := loadEngineForRun(ctx, *root, *runID, false)
 	if err != nil {

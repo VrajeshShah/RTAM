@@ -48,6 +48,9 @@ func (GoPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitO
 	reportData := res.Output
 	if fileData, rerr := os.ReadFile(unitReport); rerr == nil && len(fileData) > 0 {
 		reportData = fileData
+		if len(strings.TrimSpace(out.RawOutput)) == 0 {
+			out.RawOutput = string(fileData)
+		}
 	}
 	if cnt, perr := gates.ParseUnitTestCount(sc.Config.Commands.UnitReportFormat, reportData); perr == nil {
 		out.ExecutedTests = cnt
@@ -59,7 +62,7 @@ func (GoPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitO
 		}
 	}
 	if err != nil {
-		return out, fmt.Errorf("go unit tests failed: %w\n%s", err, string(res.Output))
+		return out, fmt.Errorf("go unit tests failed: %w\n%s", err, out.RawOutput)
 	}
 	return out, nil
 }

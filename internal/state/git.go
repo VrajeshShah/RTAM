@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// GitClient executes strictly the 6 read-only Git commands allowed by RTAM.
+// GitClient executes strictly read-only Git commands allowed by RTAM.
 type GitClient struct {
 	RepoRoot string
 }

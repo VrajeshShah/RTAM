@@ -32,7 +32,6 @@ func TestDetectExcludedBuildDirsAndMergeExistingYAML(t *testing.T) {
 
 	existing := []byte(`schema_version: 1
 stack: go
-owners: ["@my-team"]
 gate_image: "ghcr.io/org/rtam-gates@sha256:REPLACE_WITH_PINNED_DIGEST"
 service:
   type: cli

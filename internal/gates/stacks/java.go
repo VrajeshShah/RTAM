@@ -90,10 +90,14 @@ func collectJavaTestCount(sc StackContext, gradle bool) int {
 	if globErr != nil {
 		return 0
 	}
+	fmtName := sc.Config.Commands.UnitReportFormat
+	if fmtName == "" {
+		fmtName = "junit"
+	}
 	total := 0
 	for _, jp := range junitPaths {
 		if data, rerr := os.ReadFile(jp); rerr == nil {
-			if cnt, perr := gates.ParseUnitTestCount("junit", data); perr == nil {
+			if cnt, perr := gates.ParseUnitTestCount(fmtName, data); perr == nil {
 				total += cnt
 			}
 		}

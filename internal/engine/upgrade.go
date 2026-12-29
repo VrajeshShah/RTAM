@@ -333,14 +333,18 @@ func installBinaryAtomic(exePath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	oldPath := ""
 	if runtime.GOOS == "windows" {
-		oldPath := exePath + ".old"
+		oldPath = exePath + ".old"
 		_ = os.Remove(oldPath)
 		if err := os.Rename(exePath, oldPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("stage running executable: %w", err)
 		}
 	}
 	if err := os.Rename(tmpPath, exePath); err != nil {
+		if oldPath != "" {
+			_ = os.Rename(oldPath, exePath)
+		}
 		return fmt.Errorf("replace %s (re-run with elevated permissions if needed): %w", exePath, err)
 	}
 	cleanupTmp = false

@@ -36,14 +36,23 @@ type LoadSmokeOutcome struct {
 	Reason     string  `json:"reason,omitempty"`
 }
 
-// BuildK6Script produces a deterministic k6 smoke test enforcing 0% HTTP errors and p95 ceiling.
+// BuildK6Script produces a deterministic k6 smoke test enforcing 0% HTTP errors and p95 ceiling
+// using constant-arrival-rate so actual request rate matches rps regardless of response latency.
 func BuildK6Script(targetURL string, rps, durationSec, maxP95MS int) string {
 	return fmt.Sprintf(`import http from 'k6/http';
 import { check } from 'k6';
 
 export const options = {
-  vus: %d,
-  duration: '%ds',
+  scenarios: {
+    smoke: {
+      executor: 'constant-arrival-rate',
+      rate: %d,
+      timeUnit: '1s',
+      duration: '%ds',
+      preAllocatedVUs: %d,
+      maxVUs: %d,
+    },
+  },
   thresholds: {
     http_req_failed: ['rate==0'],
     http_req_duration: ['p(95)<%d'],
@@ -54,7 +63,7 @@ export default function () {
   const res = http.get(%q);
   check(res, { 'status < 400': (r) => r.status >= 200 && r.status < 400 });
 }
-`, rps, durationSec, maxP95MS, targetURL)
+`, rps, durationSec, rps, rps*2, maxP95MS, targetURL)
 }
 
 // ParseVegetaReportJSON validates vegeta JSON report output against 0% error rate and maxP95MS.

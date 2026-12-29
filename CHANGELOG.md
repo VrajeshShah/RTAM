@@ -2,6 +2,34 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.8.0] - 2026-12-29
+
+### Breaking (Hard Cutover — Zero Legacy Maintenance)
+- **Unified per-project storage layout (`~/.rtam/projects/<project_id>/`)** ([wiki_id.go](internal/config/wiki_id.go), [repo_config.go](internal/config/repo_config.go), [store.go](internal/state/store.go), [wiki.go](internal/engine/wiki.go), [retro.go](internal/engine/retro.go), [state_machine.go](internal/engine/state_machine.go)):
+  - All per-project state now lives under one folder keyed by stable `ComputeWikiID` (`remote.origin.url` → root commit SHA → canonical path): `config/rtam.yaml`, `config/design-system.md`, `wiki/`, `runs/<run_id>/`, `reviews/`, and `telemetry/metrics.jsonl`.
+  - No legacy `~/.rtam/{configs,runs,wiki}` fallback is maintained; `rtam doctor` prints a `WARN` (`legacy_layout`) if old directories exist.
+- **Removed legacy flat CLI aliases** (`rtam start`, `rtam verify-fast`, `rtam verify-full`, `rtam approve-deps`, `rtam approve-breaking`, etc.) in favor of canonical `rtam run <step>` (`approve` handles all 4 scopes: `deps`, `breaking`, `pipeline`, `config`).
+- **Removed unused zero-read config fields** from `repo_config.go` & `schemas/rtam.schema.json`: `owners`, `worktree_copy_files`, and `dast.port`.
+- **`rtam run scope-add` now requires `--reason`** (autonomous, logged in `SCOPE_EXPANDED`, rendered under **Expanded Scope** in `pr-evidence.md`).
+
+### Added
+- **End-to-end UI design & principle flow (`has_ui == true` only)** ([ui_consistency.go](internal/gates/ui_consistency.go), [ui_runtime.go](internal/gates/runtime/ui_runtime.go), [02b-ui-design.md](templates/skills/rtam/steps/02b-ui-design.md), [design-system.md](templates/design-system.md), [SKILL.md](templates/skills/rtam/SKILL.md)):
+  - `rtam init` scaffolds `design-system.md` (with `enforce_consistency: true`) automatically when UI is detected.
+  - Added `CheckUIConsistencyDiff` (added-lines-only mode) plus static checks for inline `style=`, `<img>` missing `alt`, and clickable `<div>`/`<span>` without `role`/keyboard handler.
+  - Added conditional `steps/02b-ui-design.md` wired into `SKILL.md` (Stage 2 + Stage 4a), and made `ui.journeys_enabled: true` fail loudly when `ui.journeys_dir` is missing.
+- **Opt-in SQLite fixture replay wired into `verify-full`** ([hooks.go](cmd/rtam/hooks.go), [repo_config.go](internal/config/repo_config.go), [rtam.schema.json](schemas/rtam.schema.json)): set `contracts.sql_fixture_db` to replay ordered table-rebuild migrations against a temp fixture copy (row-count parity + empty `PRAGMA foreign_key_check`; 0 ms when unset).
+- **Schema validation of `contracts.index_path`** against `schemas/contracts-index.schema.json` when configured.
+- **Verifiable `rtam epic complete`** ([epic_cmd.go](cmd/rtam/epic_cmd.go)): validates referenced run is `COMPLETED`, commit SHA matches, and evidence file exists (with explicit `--force`).
+- **Evidence attestation hashes** ([evidence.go](internal/engine/evidence.go), [state_machine.go](internal/engine/state_machine.go)): records SHA-256 digests of `impact-map.json`, `intent-confirmation.json`, `spec-verdict.json`, and `security-verdict.json` in `evidence.json`.
+- **Synced `schemas/state.schema.json`** with `full_gate_cache`, `auto_resume_count`, `escalation_config_digest`, `escalation_waiver_count`, and `expanded_scope`.
+
+### Fixed
+- **P0 Jest JUnit XML default** ([typescript.go](internal/gates/stacks/typescript.go)): emits JUnit XML automatically when `jest-junit` is installed (prints explicit hint otherwise).
+- **P0 `.NET` / `Java` parallel build-dir race** ([hooks.go](cmd/rtam/hooks.go), [dotnet.go](internal/gates/stacks/dotnet.go)): serializes `Lint -> StaticAnalyze -> Unit` for `dotnet`/`java`, drops `--no-restore`, merges multi-project TRX/Cobertura coverage, and picks the newest Stryker output directory.
+- **P0 `mutmut` v3 repo safety** ([python.go](internal/gates/stacks/python.go)): skips whole-repo in-place v3 mutation unless `commands.mutate` is explicitly configured; honors `quality.dead_code.enabled: false`.
+- **P0 Windows `rtam upgrade` rollback** ([upgrade.go](internal/engine/upgrade.go)): restores `rtam.exe.old` if replacing the executable fails.
+- **Other fixes:** `commands.unit_report_format` honored across all 5 stacks; `Go` unit test failure JSON preserved in `out.RawOutput`; `BuildK6Script` switched to `constant-arrival-rate`; stopped faking `PASS` on `perf.run_benchmarks: true` without `max_bundle_kb`; `doctor` checks `wiki` against `repoRoot` and reports `legacy_layout`; canonical `rtam run fast|full|commit` in `NextStep`; `ci.yml` diffs UI changes against PR base SHA; updated `git.go` comment, `SECURITY.md`, `templates/ci/github-actions.yaml`, and `SKILL.md`.
+
 ## [1.7.4] - 2026-12-29
 
 ### Fixed (External Audit Security & Governance Patch)

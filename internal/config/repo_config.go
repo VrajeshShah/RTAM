@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,17 +47,17 @@ func ComputeRepoID(dirPath string) string {
 	return fmt.Sprintf("%s-%s", slug, hex.EncodeToString(sum[:])[:8])
 }
 
-// PersonalConfigPath returns ~/.rtam/configs/<repo_id>/rtam.yaml for zero-footprint per-user setups.
+// PersonalConfigPath returns ~/.rtam/projects/<project_id>/config/rtam.yaml for zero-footprint per-user setups.
 func PersonalConfigPath(serviceDir string) (string, error) {
 	absDir, err := filepath.Abs(serviceDir)
 	if err != nil {
 		return "", err
 	}
-	home, err := RTAMHome()
+	_, projDir, err := ProjectDir(context.Background(), absDir)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, "configs", ComputeRepoID(absDir), "rtam.yaml"), nil
+	return filepath.Join(projDir, "config", "rtam.yaml"), nil
 }
 
 // DefaultTier2Keywords are matched provisionally against --slug/--keywords at Stage 0.
@@ -76,26 +77,24 @@ var DefaultExcludedBuildDirs = map[string][]string{
 
 // RepoConfig models rtam.yaml.
 type RepoConfig struct {
-	SchemaVersion     int                `yaml:"schema_version" json:"schema_version"`
-	Stack             string             `yaml:"stack" json:"stack"`
-	Owners            []string           `yaml:"owners,omitempty" json:"owners,omitempty"`
-	GateImages        GateImagesConfig   `yaml:"gate_images,omitempty" json:"gate_images,omitempty"`
-	Service           ServiceConfig      `yaml:"service" json:"service"`
-	AllowedPaths      []string           `yaml:"allowed_paths,omitempty" json:"allowed_paths,omitempty"`
-	ProtectedPaths    []string           `yaml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
-	WorktreeCopyFiles []string           `yaml:"worktree_copy_files,omitempty" json:"worktree_copy_files,omitempty"`
-	TestPaths         []string           `yaml:"test_paths" json:"test_paths"`
-	InfraPaths        []string           `yaml:"infra_paths,omitempty" json:"infra_paths,omitempty"`
-	Manifest          ManifestConfig     `yaml:"manifest,omitempty" json:"manifest,omitempty"`
-	AntiCheat         AntiCheatConfig    `yaml:"anti_cheat,omitempty" json:"anti_cheat,omitempty"`
-	Quality           QualityConfig      `yaml:"quality,omitempty" json:"quality,omitempty"`
-	Commands          CommandsConfig     `yaml:"commands,omitempty" json:"commands,omitempty"`
-	Contracts         ContractsConfig    `yaml:"contracts,omitempty" json:"contracts,omitempty"`
-	RiskTriggers      RiskTriggersConfig `yaml:"risk_triggers,omitempty" json:"risk_triggers,omitempty"`
-	Mutation          MutationConfig     `yaml:"mutation,omitempty" json:"mutation,omitempty"`
-	DAST              DASTConfig         `yaml:"dast,omitempty" json:"dast,omitempty"`
-	UI                UIConfig           `yaml:"ui,omitempty" json:"ui,omitempty"`
-	Perf              PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
+	SchemaVersion  int                `yaml:"schema_version" json:"schema_version"`
+	Stack          string             `yaml:"stack" json:"stack"`
+	GateImages     GateImagesConfig   `yaml:"gate_images,omitempty" json:"gate_images,omitempty"`
+	Service        ServiceConfig      `yaml:"service" json:"service"`
+	AllowedPaths   []string           `yaml:"allowed_paths,omitempty" json:"allowed_paths,omitempty"`
+	ProtectedPaths []string           `yaml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
+	TestPaths      []string           `yaml:"test_paths" json:"test_paths"`
+	InfraPaths     []string           `yaml:"infra_paths,omitempty" json:"infra_paths,omitempty"`
+	Manifest       ManifestConfig     `yaml:"manifest,omitempty" json:"manifest,omitempty"`
+	AntiCheat      AntiCheatConfig    `yaml:"anti_cheat,omitempty" json:"anti_cheat,omitempty"`
+	Quality        QualityConfig      `yaml:"quality,omitempty" json:"quality,omitempty"`
+	Commands       CommandsConfig     `yaml:"commands,omitempty" json:"commands,omitempty"`
+	Contracts      ContractsConfig    `yaml:"contracts,omitempty" json:"contracts,omitempty"`
+	RiskTriggers   RiskTriggersConfig `yaml:"risk_triggers,omitempty" json:"risk_triggers,omitempty"`
+	Mutation       MutationConfig     `yaml:"mutation,omitempty" json:"mutation,omitempty"`
+	DAST           DASTConfig         `yaml:"dast,omitempty" json:"dast,omitempty"`
+	UI             UIConfig           `yaml:"ui,omitempty" json:"ui,omitempty"`
+	Perf           PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
 }
 
 // GateImagesConfig holds optional per-role @sha256 image pins for strict --ci reproducibility.
@@ -227,6 +226,7 @@ type ContractsConfig struct {
 	SQLExplainEnabled       bool   `yaml:"sql_explain_enabled,omitempty" json:"sql_explain_enabled,omitempty"`
 	SQLExplainQueriesDir    string `yaml:"sql_explain_queries_dir,omitempty" json:"sql_explain_queries_dir,omitempty"`
 	SQLExplainDSN           string `yaml:"sql_explain_dsn,omitempty" json:"sql_explain_dsn,omitempty"`
+	SQLFixtureDB            string `yaml:"sql_fixture_db,omitempty" json:"sql_fixture_db,omitempty"`
 	BreakingPolicy          string `yaml:"breaking_policy,omitempty" json:"breaking_policy,omitempty"`
 	IndexPath               string `yaml:"index_path,omitempty" json:"index_path,omitempty"`
 }
@@ -249,7 +249,6 @@ type DASTConfig struct {
 	ComposeFile           string `yaml:"compose_file,omitempty" json:"compose_file,omitempty"`
 	Dockerfile            string `yaml:"dockerfile,omitempty" json:"dockerfile,omitempty"`
 	BuildContext          string `yaml:"build_context,omitempty" json:"build_context,omitempty"`
-	Port                  int    `yaml:"port,omitempty" json:"port,omitempty"`
 	StartupTimeoutSeconds int    `yaml:"startup_timeout_seconds,omitempty" json:"startup_timeout_seconds,omitempty"`
 	HealthURL             string `yaml:"health_url,omitempty" json:"health_url,omitempty"`
 	AuthSeedCmd           string `yaml:"auth_seed_cmd,omitempty" json:"auth_seed_cmd,omitempty"`
@@ -451,9 +450,6 @@ func applyPathAndRiskDefaults(cfg *RepoConfig) {
 	if len(cfg.AllowedPaths) == 0 {
 		cfg.AllowedPaths = []string{"**"}
 	}
-	if len(cfg.ProtectedPaths) == 0 && len(cfg.WorktreeCopyFiles) > 0 {
-		cfg.ProtectedPaths = append([]string(nil), cfg.WorktreeCopyFiles...)
-	}
 	if len(cfg.Manifest.ExcludedBuildDirs) == 0 {
 		if def, ok := DefaultExcludedBuildDirs[cfg.Stack]; ok {
 			cfg.Manifest.ExcludedBuildDirs = append([]string(nil), def...)
@@ -554,13 +550,12 @@ func validatePathSafety(cfg *RepoConfig) error {
 	}{
 		{"allowed_paths", cfg.AllowedPaths},
 		{"protected_paths", cfg.ProtectedPaths},
-		{"worktree_copy_files", cfg.WorktreeCopyFiles},
 		{"test_paths", cfg.TestPaths},
 		{"infra_paths", cfg.InfraPaths},
 		{"manifest.excluded_build_dirs", cfg.Manifest.ExcludedBuildDirs},
 		{"risk_triggers.tier2_paths", cfg.RiskTriggers.Tier2Paths},
 		{"risk_triggers.lockfiles", cfg.RiskTriggers.Lockfiles},
-		{"contracts", []string{cfg.Contracts.OpenAPI, cfg.Contracts.ProtoDir, cfg.Contracts.EventsDir, cfg.Contracts.Migrations, cfg.Contracts.IndexPath}},
+		{"contracts", []string{cfg.Contracts.OpenAPI, cfg.Contracts.ProtoDir, cfg.Contracts.EventsDir, cfg.Contracts.Migrations, cfg.Contracts.IndexPath, cfg.Contracts.SQLFixtureDB}},
 		{"dast", []string{cfg.DAST.ComposeFile, cfg.DAST.Dockerfile, cfg.DAST.BuildContext}},
 	} {
 		if err := checkList(check.name, check.items); err != nil {

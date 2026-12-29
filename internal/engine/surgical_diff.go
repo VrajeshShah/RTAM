@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/state"
@@ -138,7 +139,18 @@ func (e *Engine) ScopeAddWithReason(ctx context.Context, runID string, files []s
 			return nil, err
 		}
 		updateIntentConfirmationHash(store, updatedRaw)
-		if _, err := store.AppendEvent("SCOPE_EXPANDED", map[string]any{"added_files": added, "reason": strings.TrimSpace(reason)}); err != nil {
+		trimmedReason := strings.TrimSpace(reason)
+		if trimmedReason == "" {
+			trimmedReason = "scope expansion"
+		}
+		expanded := append([]state.ExpandedScopeEntry(nil), st.ExpandedScope...)
+		expanded = append(expanded, state.ExpandedScopeEntry{
+			Files: added, Reason: trimmedReason, AddedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+		if _, err := store.AppendEvent("SCOPE_EXPANDED", map[string]any{"added_files": added, "reason": trimmedReason}); err != nil {
+			return nil, err
+		}
+		if _, err := store.AppendEvent("STATE_PATCH", map[string]any{"expanded_scope": expanded}); err != nil {
 			return nil, err
 		}
 	}

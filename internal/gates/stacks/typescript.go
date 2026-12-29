@@ -100,8 +100,12 @@ func (TypeScriptPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext
 	unitReport = resolveReportPath(sc, sc.Config.Commands.UnitReportPath, unitReport)
 	covReport = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, covReport)
 
+	fmtName := sc.Config.Commands.UnitReportFormat
+	if fmtName == "" {
+		fmtName = "junit"
+	}
 	if xmlData, rerr := os.ReadFile(unitReport); rerr == nil && len(xmlData) > 0 {
-		if cnt, perr := gates.ParseUnitTestCount("junit", xmlData); perr == nil {
+		if cnt, perr := gates.ParseUnitTestCount(fmtName, xmlData); perr == nil {
 			out.ExecutedTests = cnt
 		}
 	}
@@ -160,7 +164,11 @@ func defaultTSUnitCmd(serviceDir, reportsDir, unitReport string) string {
 	pm := detectJSPackageManager(serviceDir)
 	covDir := filepath.Join(reportsDir, "coverage")
 	if firstExistingFile(serviceDir, "jest.config.js", "jest.config.ts", "jest.config.mjs", "jest.config.cjs", "jest.config.json") != "" {
-		return fmt.Sprintf(`%s jest --coverage --coverageReporters=cobertura --coverageDirectory="%s"`, pm.exec, covDir)
+		// Emit JUnit XML when jest-junit is available so BaselineUnitTests/test-count floor works out of the box.
+		if packageJSONContains(serviceDir, `"jest-junit"`) {
+			return fmt.Sprintf(`JEST_JUNIT_OUTPUT_FILE="%s" %s jest --reporters=default --reporters=jest-junit --coverage --coverageReporters=cobertura --coverageDirectory="%s"`, unitReport, pm.exec, covDir)
+		}
+		return fmt.Sprintf(`%s jest --coverage --coverageReporters=cobertura --coverageDirectory="%s" && echo "RTAM_HINT: install jest-junit (or set commands.unit) to emit %s for test-count floor enforcement" >&2`, pm.exec, covDir, unitReport)
 	}
 	if pm.name == "bun" && !packageJSONContains(serviceDir, `"vitest"`) {
 		return fmt.Sprintf(`bun test --reporter=junit --reporter-outfile="%s" --coverage --coverage-reporter=lcov --coverage-dir="%s"`, unitReport, covDir)

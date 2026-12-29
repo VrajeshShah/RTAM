@@ -14,12 +14,23 @@ import (
 var (
 	reRawColorLiteral = regexp.MustCompile(`(?i)(#[0-9a-f]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()`)
 	reBespokeControl  = regexp.MustCompile(`(?i)<(button|input|dialog)\b`)
+	reInlineStyle     = regexp.MustCompile(`(?i)\bstyle\s*=\s*["'{]`)
+	reImgTag          = regexp.MustCompile(`(?i)<img\b[^>]*>`)
+	reImgAlt          = regexp.MustCompile(`(?i)\balt\s*=`)
+	reClickableDiv    = regexp.MustCompile(`(?i)<(div|span)\b[^>]*\bonclick\s*=[^>]*>`)
+	reKeyOrRole       = regexp.MustCompile(`(?i)\b(role|onkeydown|onkeyup|onkeypress)\s*=`)
 )
 
 // CheckUIConsistency performs fast deterministic UI consistency checks on changed UI files
-// (design token path validity, raw color literals outside design_tokens, and bespoke controls
-// outside primitives_dir). Returns warnings for advisory checks and an error on missing config paths.
+// (design token path validity, raw color literals outside design_tokens, bespoke controls
+// outside primitives_dir, inline styles, missing img alt, and clickable div/span without role/keyboard).
+// When diffLines is non-empty for a file, only added lines are scanned to avoid legacy-file noise.
 func CheckUIConsistency(repoRoot, serviceRelDir string, entries []state.ChangedEntry, cfg *config.RepoConfig) ([]string, error) {
+	return CheckUIConsistencyDiff(repoRoot, serviceRelDir, entries, nil, cfg)
+}
+
+// CheckUIConsistencyDiff runs UI consistency checks scoped strictly to added diff lines when provided.
+func CheckUIConsistencyDiff(repoRoot, serviceRelDir string, entries []state.ChangedEntry, diffLines map[string]map[int]bool, cfg *config.RepoConfig) ([]string, error) {
 	if cfg == nil || !cfg.UI.EnforceConsistency {
 		return nil, nil
 	}
@@ -34,37 +45,88 @@ func CheckUIConsistency(repoRoot, serviceRelDir string, entries []state.ChangedE
 	tokensRel := filepath.ToSlash(filepath.Clean(cfg.UI.DesignTokens))
 	primRel := filepath.ToSlash(filepath.Clean(cfg.UI.PrimitivesDir))
 	for _, e := range entries {
-		warnings = append(warnings, checkSingleUIFile(repoRoot, serviceRelDir, tokensRel, primRel, e, cfg.UI)...)
+		norm := filepath.ToSlash(filepath.Clean(e.Path))
+		warnings = append(warnings, checkSingleUIFile(uiCheckReq{
+			RepoRoot: repoRoot, ServiceRelDir: serviceRelDir,
+			TokensRel: tokensRel, PrimRel: primRel,
+			Entry: e, AddedLines: diffLines[norm], UI: cfg.UI,
+		})...)
 	}
 	return warnings, nil
 }
 
-func checkSingleUIFile(repoRoot, serviceRelDir, tokensRel, primRel string, e state.ChangedEntry, ui config.UIConfig) []string {
-	if e.Status == "D" {
+type uiCheckReq struct {
+	RepoRoot      string
+	ServiceRelDir string
+	TokensRel     string
+	PrimRel       string
+	Entry         state.ChangedEntry
+	AddedLines    map[int]bool
+	UI            config.UIConfig
+}
+
+func checkSingleUIFile(req uiCheckReq) []string {
+	if req.Entry.Status == "D" {
 		return nil
 	}
-	norm := filepath.ToSlash(filepath.Clean(e.Path))
+	norm := filepath.ToSlash(filepath.Clean(req.Entry.Path))
 	if !uiExts[strings.ToLower(filepath.Ext(norm))] {
 		return nil
 	}
 	rel := norm
-	if serviceRelDir != "" && serviceRelDir != "." {
-		rel = strings.TrimPrefix(norm, filepath.ToSlash(serviceRelDir)+"/")
+	if req.ServiceRelDir != "" && req.ServiceRelDir != "." {
+		rel = strings.TrimPrefix(norm, filepath.ToSlash(req.ServiceRelDir)+"/")
 	}
-	if rel == tokensRel || isThemeFile(rel) {
+	if rel == req.TokensRel || isThemeFile(rel) {
 		return nil
 	}
-	raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(norm)))
+	raw, err := os.ReadFile(filepath.Join(req.RepoRoot, filepath.FromSlash(norm)))
 	if err != nil {
 		return nil
 	}
-	content := string(raw)
+	content := filterAddedLinesContent(string(raw), req.AddedLines)
+	if content == "" {
+		return nil
+	}
+	return inspectUIContent(norm, rel, req.PrimRel, content, req.UI)
+}
+
+func filterAddedLinesContent(full string, added map[int]bool) string {
+	if len(added) == 0 {
+		return full
+	}
+	lines := strings.Split(full, "\n")
+	var kept []string
+	for i, line := range lines {
+		if added[i+1] {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+func inspectUIContent(norm, rel, primRel, content string, ui config.UIConfig) []string {
 	var out []string
 	if reRawColorLiteral.MatchString(content) {
 		out = append(out, fmt.Sprintf("UI_TOKEN_DRIFT: %s contains raw color literal(s); prefer tokens from %s", norm, defaultLabel(ui.DesignTokens, "design_tokens")))
 	}
 	if ui.PrimitivesDir != "" && !strings.HasPrefix(rel, primRel+"/") && reBespokeControl.MatchString(content) {
 		out = append(out, fmt.Sprintf("UI_PRIMITIVE_REUSE: %s renders raw <button>/<input>/<dialog>; prefer shared primitive from %s", norm, ui.PrimitivesDir))
+	}
+	if reInlineStyle.MatchString(content) {
+		out = append(out, fmt.Sprintf("UI_INLINE_STYLE: %s uses inline style=; prefer design tokens/classes", norm))
+	}
+	for _, tag := range reImgTag.FindAllString(content, -1) {
+		if !reImgAlt.MatchString(tag) {
+			out = append(out, fmt.Sprintf("UI_A11Y_IMG_ALT: %s has <img> without alt attribute", norm))
+			break
+		}
+	}
+	for _, tag := range reClickableDiv.FindAllString(content, -1) {
+		if !reKeyOrRole.MatchString(tag) {
+			out = append(out, fmt.Sprintf("UI_A11Y_CLICKABLE_DIV: %s has clickable <div>/<span> without role or keyboard handler", norm))
+			break
+		}
 	}
 	return out
 }

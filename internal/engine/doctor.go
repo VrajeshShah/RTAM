@@ -118,25 +118,35 @@ func RunDoctorForRepo(ctx context.Context, cfg *config.RepoConfig, repoRoot stri
 		if res.Mode == gates.ModeContainer {
 			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "FALLBACK", TrustBoundary: "CONTAINER", Detail: "container fallback via " + res.ContainerRuntime})
 		} else {
-			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "HOST", TrustBoundary: "HOST", Detail: res.BinaryPath})
-			rep.Checks[len(rep.Checks)-1].Status = "OK"
+			rep.Checks = append(rep.Checks, DoctorCheck{Name: "tool:" + tool, Status: "OK", TrustBoundary: "HOST", Detail: res.BinaryPath})
 		}
 	}
 
 	// 5. Host language SDK compatibility check.
 	rep.Checks = append(rep.Checks, checkStackSDK(ctx, stack)...)
 
-	// 6. Install manifest, user-level skill drift, wiki health, and cached image version parity.
-	rep.Checks = append(rep.Checks, checkInstallStateAndSkills()...)
-	if cwd, werr := os.Getwd(); werr == nil {
-		if wc := checkWikiHealth(ctx, cwd); wc != nil {
-			rep.Checks = append(rep.Checks, *wc)
+	// 6. Install manifest, user-level skill drift, legacy layout check, wiki health, and cached image version parity.
+	rep.Checks = append(rep.Checks, collectDoctorPostChecks(ctx, repoRoot, env, cerr == nil)...)
+	return rep
+}
+
+func collectDoctorPostChecks(ctx context.Context, repoRoot string, env *gateRuntime.ContainerEnv, hasRuntime bool) []DoctorCheck {
+	checks := append(checkInstallStateAndSkills(), checkLegacyRTAMLayout()...)
+	wikiRoot := repoRoot
+	if wikiRoot == "" {
+		if cwd, werr := os.Getwd(); werr == nil {
+			wikiRoot = cwd
 		}
 	}
-	if cerr == nil {
-		rep.Checks = append(rep.Checks, checkCachedImageParity(ctx, env)...)
+	if wikiRoot != "" {
+		if wc := checkWikiHealth(ctx, wikiRoot); wc != nil {
+			checks = append(checks, *wc)
+		}
 	}
-	return rep
+	if hasRuntime {
+		checks = append(checks, checkCachedImageParity(ctx, env)...)
+	}
+	return checks
 }
 
 func checkWikiHealth(ctx context.Context, repoRoot string) *DoctorCheck {

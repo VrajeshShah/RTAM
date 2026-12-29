@@ -69,3 +69,23 @@ func checkConfigResolution(repoRoot string) []DoctorCheck {
 	})
 	return checks
 }
+
+func checkLegacyRTAMLayout() []DoctorCheck {
+	home, err := config.RTAMHome()
+	if err != nil {
+		return nil
+	}
+	var found []string
+	for _, old := range []string{"configs", "runs", "wiki"} {
+		if info, serr := os.Stat(filepath.Join(home, old)); serr == nil && info.IsDir() {
+			found = append(found, old+"/")
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return []DoctorCheck{{
+		Name: "legacy_layout", Status: "WARN", TrustBoundary: "HOST",
+		Detail: fmt.Sprintf("unused pre-v1.8.0 dirs under %s: %v (v1.8.0 uses projects/<id>/ only; safe to rm -rf)", home, found),
+	}}
+}

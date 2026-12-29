@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -103,6 +104,7 @@ type RunState struct {
 	PendingBreakingFindings    []BreakingWaiver       `json:"pending_breaking_findings,omitempty"`
 	PendingApprovals           []ApprovalRequest      `json:"pending_approvals,omitempty"`
 	ApprovedApprovals          []ApprovalRequest      `json:"approved_approvals,omitempty"`
+	ExpandedScope              []ExpandedScopeEntry   `json:"expanded_scope,omitempty"`
 	PolicyManifestDigest       string                 `json:"policy_manifest_digest,omitempty"`
 	PreQAManifest              string                 `json:"pre_qa_manifest,omitempty"`
 	GreenManifest              string                 `json:"green_manifest,omitempty"`
@@ -133,6 +135,13 @@ type RunState struct {
 	IntentConfirmed            bool                   `json:"intent_confirmed,omitempty"`
 	IntentConfirmedBy          string                 `json:"intent_confirmed_by,omitempty"`
 	CommitSHA                  string                 `json:"commit_sha,omitempty"`
+}
+
+// ExpandedScopeEntry records files appended via `rtam run scope-add` for PR evidence traceability.
+type ExpandedScopeEntry struct {
+	Files   []string `json:"files"`
+	Reason  string   `json:"reason"`
+	AddedAt string   `json:"added_at"`
 }
 
 // FullGateCache stores passing verify-full lane statuses keyed by (tree_hash, config_digest, tier)
@@ -179,23 +188,28 @@ func CreateTemp(pattern string) (*os.File, error) {
 	return os.CreateTemp(tempRoot(), pattern)
 }
 
-// ComputeRepoID builds `<repo_slug>-<8-char-hash>` from the canonical repo root path.
+// ComputeRepoID returns the stable project identifier (ComputeWikiID) for repoRoot.
 func ComputeRepoID(repoRoot string) string {
-	return config.ComputeRepoID(repoRoot)
+	return config.ComputeWikiID(context.Background(), repoRoot)
 }
 
-// OpenRunStore creates or opens a run directory under ~/.rtam/runs/<repo_id>/<run_id>/.
+// OpenRunStore creates or opens a run directory under ~/.rtam/projects/<project_id>/runs/<run_id>/.
 func OpenRunStore(repoRoot, runID string) (*Store, error) {
 	rtamHome, err := RTAMHome()
 	if err != nil {
 		return nil, err
 	}
-	repoID := ComputeRepoID(repoRoot)
-	runDir := filepath.Join(rtamHome, "runs", repoID, runID)
+	repoID, projDir, err := config.ProjectDir(context.Background(), repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	runsRoot := filepath.Join(projDir, "runs")
+	runDir := filepath.Join(runsRoot, runID)
 	for _, d := range []string{
 		rtamHome,
-		filepath.Join(rtamHome, "runs"),
-		filepath.Join(rtamHome, "runs", repoID),
+		filepath.Join(rtamHome, "projects"),
+		projDir,
+		runsRoot,
 		runDir,
 		filepath.Join(runDir, "reports"),
 		filepath.Join(runDir, "snapshots"),
@@ -219,11 +233,15 @@ func OpenExistingRunStore(repoRoot, runID string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	repoID := ComputeRepoID(repoRoot)
-	runDir := filepath.Join(rtamHome, "runs", repoID, runID)
+	repoID, projDir, err := config.ProjectDir(context.Background(), repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	runsRoot := filepath.Join(projDir, "runs")
+	runDir := filepath.Join(runsRoot, runID)
 	info, err := os.Stat(runDir)
 	if err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("run %s not found under %s", runID, filepath.Join(rtamHome, "runs", repoID))
+		return nil, fmt.Errorf("run %s not found under %s", runID, runsRoot)
 	}
 	return &Store{
 		RootDir: rtamHome,

@@ -21,14 +21,13 @@ const (
 
 var wikiCitationRe = regexp.MustCompile("`([A-Za-z0-9_./-]+\\.[A-Za-z0-9]+)(?::[0-9]+)?`")
 
-// WikiDir returns the stable wiki ID and ~/.rtam/wiki/<wiki_id> path for repoRoot.
+// WikiDir returns the stable project ID and ~/.rtam/projects/<project_id>/wiki path for repoRoot.
 func WikiDir(ctx context.Context, repoRoot string) (string, string, error) {
-	home, err := state.RTAMHome()
+	id, projDir, err := config.ProjectDir(ctx, repoRoot)
 	if err != nil {
 		return "", "", err
 	}
-	id := config.ComputeWikiID(ctx, repoRoot)
-	return id, filepath.Join(home, "wiki", id), nil
+	return id, filepath.Join(projDir, "wiki"), nil
 }
 
 // ReadWikiIndex returns the compact index.md content (or empty string if none exists yet).

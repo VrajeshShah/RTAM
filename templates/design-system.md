@@ -34,6 +34,9 @@ To run automated Playwright + optional `@axe-core/playwright` checks (console/pa
 ui:
   design_tokens: "src/styles/tokens.css"
   primitives_dir: "src/components/ui"
+  enforce_consistency: true
+  viewports: ["375x812", "768x1024", "1440x900"]
   runtime_enabled: true
-  runner_image: "mcr.microsoft.com/playwright:v1.52.0-noble"
+  # Optional override; defaults to gate_images.ui (ghcr.io/vrajeshshah/rtam-gates-ui:<rtam-version>)
+  # runner_image: "ghcr.io/vrajeshshah/rtam-gates-ui:1.8.0"
 ```

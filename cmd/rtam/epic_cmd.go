@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/rtam-dev/rtam/internal/epic"
+	"github.com/rtam-dev/rtam/internal/state"
 )
 
 func cmdEpic(_ context.Context, args []string) error {
@@ -187,6 +188,7 @@ func cmdEpicComplete(args []string) error {
 	runID := fs.String("run-id", "", "completed RTAM run id")
 	commitSHA := fs.String("commit", "", "commit SHA")
 	evidenceFile := fs.String("evidence", "", "path to pr-evidence.md")
+	force := fs.Bool("force", false, "skip verifying run status, commit SHA, and evidence file existence")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -194,13 +196,58 @@ func cmdEpicComplete(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := ep.Complete(strings.TrimSpace(*id), strings.TrimSpace(*runID), strings.TrimSpace(*commitSHA), strings.TrimSpace(*evidenceFile)); err != nil {
+	mID := strings.TrimSpace(*id)
+	rID := strings.TrimSpace(*runID)
+	sha := strings.TrimSpace(*commitSHA)
+	ev := strings.TrimSpace(*evidenceFile)
+	if !*force {
+		if err := verifyEpicMilestoneCompletion(ep, mID, rID, sha, ev); err != nil {
+			return err
+		}
+	}
+	if err := ep.Complete(mID, rID, sha, ev); err != nil {
 		return err
 	}
 	if _, err := epic.Save(ep); err != nil {
 		return err
 	}
-	fmt.Printf("Completed milestone %s in epic %s\n", strings.TrimSpace(*id), ep.EpicID)
+	fmt.Printf("Completed milestone %s in epic %s\n", mID, ep.EpicID)
+	return nil
+}
+
+func verifyEpicMilestoneCompletion(ep *epic.Epic, mID, runID, commitSHA, evidenceFile string) error {
+	if evidenceFile != "" {
+		if _, err := os.Stat(evidenceFile); err != nil {
+			return fmt.Errorf("EPIC_EVIDENCE_MISSING: %s does not exist (pass --force to override)", evidenceFile)
+		}
+	}
+	if runID == "" {
+		return nil
+	}
+	repoPath := ""
+	for _, m := range ep.Milestones {
+		if m.ID == mID {
+			repoPath = m.Repo
+			break
+		}
+	}
+	if repoPath == "" {
+		return nil
+	}
+	store, err := state.OpenExistingRunStore(repoPath, runID)
+	if err != nil {
+		return fmt.Errorf("EPIC_RUN_NOT_FOUND: %s for %s (pass --force to override): %w", runID, repoPath, err)
+	}
+	st, _, err := store.LoadOrRecover()
+	if err != nil {
+		return err
+	}
+	if st.Status != "COMPLETED" {
+		return fmt.Errorf("EPIC_RUN_NOT_COMPLETED: run %s status is %s (expected COMPLETED)", runID, st.Status)
+	}
+	if commitSHA != "" && st.CommitSHA != "" && !strings.HasPrefix(st.CommitSHA, commitSHA) && !strings.HasPrefix(commitSHA, st.CommitSHA) {
+		return fmt.Errorf("EPIC_COMMIT_MISMATCH: run %s recorded %s, got %s", runID, st.CommitSHA, commitSHA)
+	}
 	return nil
 }
 

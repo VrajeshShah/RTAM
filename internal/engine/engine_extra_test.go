@@ -482,6 +482,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 			return map[string]string{"integration": "PASS", "mutation": "NO_ELIGIBLE_MUTANTS", "dast": "NOT_APPLICABLE"}, nil
 		},
 	})
+	runGitCmd(t, badBranchRepo, "remote", "add", "origin", "https://example.com/org/orphan-test.git")
 	sr, err := badEng.Start(ctx, StartOptions{Slug: "non-anc", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
 	if err != nil {
 		t.Fatal(err)

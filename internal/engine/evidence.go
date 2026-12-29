@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +32,7 @@ type EvidenceDoc struct {
 	BreakGlassReason        string                       `json:"break_glass_reason,omitempty"`
 	ApprovedBreakingWaivers []state.BreakingWaiver       `json:"approved_breaking_waivers,omitempty"`
 	ApprovedApprovals       []state.ApprovalRequest      `json:"approved_approvals,omitempty"`
+	ExpandedScope           []state.ExpandedScopeEntry   `json:"expanded_scope,omitempty"`
 	VerifiedFiles           []string                     `json:"verified_files,omitempty"`
 	GateResults             map[string]string            `json:"gate_results"`
 	QualityMetrics          map[string]any               `json:"quality_metrics,omitempty"`
@@ -44,6 +49,7 @@ type EvidenceInput struct {
 	CommitSHA       string
 	RTAMVersion     string
 	GateImageDigest string
+	RunDir          string
 	BreakGlass      bool
 	BGIncident      string
 	BGReason        string
@@ -62,13 +68,7 @@ func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
 		gateResults["audit"] = mapStatus(st.Audit)
 	}
 
-	var attestations []map[string]any
-	if st.Architect == "GREEN" {
-		attestations = append(attestations, map[string]any{"stage": "architect", "status": "GREEN"})
-	}
-	if st.Audit == "GREEN" {
-		attestations = append(attestations, map[string]any{"stage": "audit", "status": "GREEN"})
-	}
+	attestations := buildAIAttestations(st, in.RunDir)
 
 	ev := &EvidenceDoc{
 		SchemaVersion:           1,
@@ -86,6 +86,7 @@ func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
 		BreakGlassReason:        in.BGReason,
 		ApprovedBreakingWaivers: st.ApprovedBreakingWaivers,
 		ApprovedApprovals:       st.ApprovedApprovals,
+		ExpandedScope:           st.ExpandedScope,
 		VerifiedFiles:           st.VerifiedFiles,
 		GateResults:             gateResults,
 		QualityMetrics:          st.QualityMetrics,
@@ -98,6 +99,64 @@ func BuildEvidence(in EvidenceInput) (*EvidenceDoc, error) {
 		return nil, err
 	}
 	return ev, nil
+}
+
+func buildAIAttestations(st *state.RunState, runDir string) []map[string]any {
+	var out []map[string]any
+	if st.Architect == "GREEN" {
+		att := map[string]any{"stage": "architect", "status": "GREEN"}
+		if h := fileSHA256Hex(runDir, "impact-map.json"); h != "" {
+			att["impact_map_hash"] = h
+		}
+		if h := fileSHA256Hex(runDir, "intent-confirmation.json"); h != "" {
+			att["intent_confirmation_hash"] = h
+		}
+		out = append(out, att)
+	}
+	if st.Audit == "GREEN" {
+		att := map[string]any{"stage": "audit", "status": "GREEN"}
+		if h := fileSHA256Hex(runDir, "spec-verdict.json"); h != "" {
+			att["spec_verdict_hash"] = h
+		}
+		if h := fileSHA256Hex(runDir, "security-verdict.json"); h != "" {
+			att["security_verdict_hash"] = h
+		}
+		out = append(out, att)
+	}
+	return out
+}
+
+func fileSHA256Hex(dir, name string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func renderGovernanceTables(b *strings.Builder, ev *EvidenceDoc) {
+	if len(ev.ApprovedApprovals) > 0 {
+		b.WriteString("\n## Human Approvals\n\n| ID | Scope | Risk | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
+		for _, a := range ev.ApprovedApprovals {
+			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", a.ApprovalID, a.Scope, a.Risk, a.Reason, a.Actor)
+		}
+	}
+	if len(ev.ApprovedBreakingWaivers) > 0 {
+		b.WriteString("\n## Approved Breaking Changes\n\n| Scope | File | Fingerprint | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
+		for _, w := range ev.ApprovedBreakingWaivers {
+			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", w.Scope, w.FilePath, w.Fingerprint, w.Reason, w.Actor)
+		}
+	}
+	if len(ev.ExpandedScope) > 0 {
+		b.WriteString("\n## Expanded Scope\n\n| Files | Reason | Added At |\n| :--- | :--- | :--- |\n")
+		for _, sc := range ev.ExpandedScope {
+			fmt.Fprintf(b, "| `%s` | %s | `%s` |\n", strings.Join(sc.Files, ", "), sc.Reason, sc.AddedAt)
+		}
+	}
 }
 
 // RenderPREvidenceMarkdown renders a deterministic pr-evidence.md summary.
@@ -115,18 +174,7 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	if ev.BreakGlass {
 		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", ev.BreakGlassIncident, ev.BreakGlassReason)
 	}
-	if len(ev.ApprovedApprovals) > 0 {
-		b.WriteString("\n## Human Approvals\n\n| ID | Scope | Risk | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
-		for _, a := range ev.ApprovedApprovals {
-			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", a.ApprovalID, a.Scope, a.Risk, a.Reason, a.Actor)
-		}
-	}
-	if len(ev.ApprovedBreakingWaivers) > 0 {
-		b.WriteString("\n## Approved Breaking Changes\n\n| Scope | File | Fingerprint | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
-		for _, w := range ev.ApprovedBreakingWaivers {
-			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", w.Scope, w.FilePath, w.Fingerprint, w.Reason, w.Actor)
-		}
-	}
+	renderGovernanceTables(&b, ev)
 
 	b.WriteString("\n## Gate Results\n\n| Gate | Status |\n| :--- | :--- |\n")
 	keys := make([]string, 0, len(ev.GateResults))

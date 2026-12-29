@@ -477,7 +477,7 @@ func (e *Engine) ApproveDeps(ctx context.Context, runID, digest string) (*Respon
 		Status:         "APPROVED",
 		Tier:           st.Tier,
 		LockfileDigest: digest,
-		NextStep:       "rtam verify-fast",
+		NextStep:       "rtam run fast",
 	}, nil
 }
 
@@ -741,7 +741,7 @@ func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, 
 
 func resolveQARouting(tier, convergenceRound int, needsQARerun bool) (bool, string) {
 	if tier <= 0 {
-		return false, "rtam verify-full"
+		return false, "rtam run full"
 	}
 	if convergenceRound == 0 || needsQARerun {
 		return true, "steps/03-qa.md"
@@ -1310,7 +1310,7 @@ func (e *Engine) recordAuditGreen(store *state.Store, st *state.RunState, cur *s
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit", Status: "PASS",
 		Tier: st.Tier, TreeHash: st.GreenManifest, VerifiedFiles: st.VerifiedFiles,
-		NITs: nits, NextStep: "git add -- <verified_files> && git commit && rtam verify-commit",
+		NITs: nits, NextStep: "git add -- <verified_files> && git commit && rtam run commit",
 	}, nil
 }
 
@@ -1439,7 +1439,8 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 	if err != nil {
 		return nil, err
 	}
-	_ = state.EmitTelemetry(store.RootDir, state.TelemetryRecord{
+	telemetryDir := filepath.Join(filepath.Dir(filepath.Dir(store.RunDir)), "telemetry")
+	_ = state.EmitTelemetry(telemetryDir, state.TelemetryRecord{
 		RunID: st.RunID, RepoID: st.RepoID, CommitSHA: commitSHA, Tier: st.Tier,
 		FastGateAttempts: st.FastGateAttempts, FullGateAttempts: st.FullGateAttempts,
 		ConvergenceRounds: st.ConvergenceRound, BlockersCount: len(st.AcceptedFindings),
@@ -1467,6 +1468,7 @@ func (e *Engine) persistCommitEvidence(store *state.Store, st *state.RunState, c
 	evDoc, err := BuildEvidence(EvidenceInput{
 		State: st, Authority: "LOCAL_INFORMATIVE", CommitSHA: commitSHA,
 		RTAMVersion: RTAMVersion, GateImageDigest: e.Loaded.Config.CoreImage(),
+		RunDir: store.RunDir,
 	})
 	if err != nil {
 		return err

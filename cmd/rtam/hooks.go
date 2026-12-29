@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -132,25 +133,7 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 		}()
 	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		lintStart := time.Now()
-		_, e := plugin.Lint(ctx, sc)
-		gates.RecordTiming(ctx, "lint", lintStart)
-		if e != nil {
-			recordErr("lint", e)
-			return
-		}
-		saStart := time.Now()
-		_, e = plugin.StaticAnalyze(ctx, sc)
-		gates.RecordTiming(ctx, "static_analyze", saStart)
-		recordErr("static_analyze", e)
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	runUnit := func() {
 		unitStart := time.Now()
 		unitOut, e := plugin.UnitAndPropertyTest(ctx, sc)
 		gates.RecordTiming(ctx, "unit", unitStart)
@@ -167,7 +150,33 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 			gates.RecordTiming(ctx, "diff_coverage", covStart)
 			recordErr("diff_coverage", cerr)
 		}
-	}()
+	}
+	runLintAndStatic := func() {
+		lintStart := time.Now()
+		_, e := plugin.Lint(ctx, sc)
+		gates.RecordTiming(ctx, "lint", lintStart)
+		if e != nil {
+			recordErr("lint", e)
+			return
+		}
+		saStart := time.Now()
+		_, e = plugin.StaticAnalyze(ctx, sc)
+		gates.RecordTiming(ctx, "static_analyze", saStart)
+		recordErr("static_analyze", e)
+	}
+	// Serialize build-dir-sharing stacks (.NET bin/obj, Java target/build) to eliminate compile/test races.
+	if cfg.Stack == "dotnet" || cfg.Stack == "java" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runLintAndStatic()
+			runUnit()
+		}()
+	} else {
+		wg.Add(2)
+		go func() { defer wg.Done(); runLintAndStatic() }()
+		go func() { defer wg.Done(); runUnit() }()
+	}
 
 	if len(entries) > 0 && !postQATestOnly {
 		launchCraftsmanshipLanes(craftLaneReq{
@@ -436,13 +445,17 @@ func runFullWave1Parallel(ctx context.Context, r *runtimeGateRun, entries []stat
 	}
 	if gates.IsSkipPerf(ctx) {
 		p.set("perf_deterministic", "SKIPPED")
-	} else if d := condDecisions["perf_deterministic"]; d.Status == "ACTIVE" {
-		p.add("perf_deterministic", ctx, func() (string, error) {
-			bRes, berr := gates.CheckBundleSizeBudget(r.ServiceDir, r.Config)
-			return bRes.Status, berr
-		})
+	} else if r.Config.Perf.MaxBundleKB > 0 {
+		if d := condDecisions["perf_deterministic"]; d.Status == "ACTIVE" {
+			p.add("perf_deterministic", ctx, func() (string, error) {
+				bRes, berr := gates.CheckBundleSizeBudget(r.ServiceDir, r.Config)
+				return bRes.Status, berr
+			})
+		} else {
+			p.set("perf_deterministic", d.Status)
+		}
 	} else {
-		p.set("perf_deterministic", d.Status)
+		p.set("perf_deterministic", "SKIPPED")
 	}
 	if r.Tier > 0 {
 		p.add("integration", ctx, func() (string, error) {
@@ -516,14 +529,66 @@ func runContractAndPolicyChecks(ctx context.Context, r *runtimeGateRun, scCtx ga
 	})
 	run("sql_migrations", func() error {
 		err := gates.RunSQLMigrationPolicyWithDialect(ctx, scCtx, tmpPolicyDir, r.Config.Contracts.Migrations, r.Config.Contracts.SQLDialect)
-		return allowIfBreakingWaived(ctx, r, err)
+		if err != nil {
+			return allowIfBreakingWaived(ctx, r, err)
+		}
+		return runOptInSQLiteFixtureReplay(ctx, r, scCtx.Entries)
 	})
 	run("infra_policy", func() error {
 		return gates.RunInfraPolicy(ctx, scCtx, filepath.Join(runDir, "tmp-infra-pol"), r.Config.InfraPaths)
 	})
+	if idxRel := strings.TrimSpace(r.Config.Contracts.IndexPath); idxRel != "" {
+		run("contracts_index", func() error {
+			raw, rerr := os.ReadFile(filepath.Join(r.ServiceDir, filepath.FromSlash(idxRel)))
+			if rerr != nil {
+				return fmt.Errorf("CONTRACTS_INDEX_MISSING (%s): %w", idxRel, rerr)
+			}
+			if verr := config.ValidateJSON("contracts-index.schema.json", raw); verr != nil {
+				return fmt.Errorf("CONTRACTS_INDEX_INVALID (%s): %w", idxRel, verr)
+			}
+			return nil
+		})
+	}
 	wg.Wait()
 	if len(errs) > 0 {
 		return errors.Join(errs...)
+	}
+	return nil
+}
+
+func runOptInSQLiteFixtureReplay(ctx context.Context, r *runtimeGateRun, entries []state.ChangedEntry) error {
+	fixture := strings.TrimSpace(r.Config.Contracts.SQLFixtureDB)
+	if fixture == "" {
+		return nil
+	}
+	if !filepath.IsAbs(fixture) {
+		fixture = filepath.Join(r.ServiceDir, filepath.FromSlash(fixture))
+	}
+	migPrefix := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(r.Config.Contracts.Migrations)), "/")
+	for _, e := range entries {
+		if e.Status == "D" || !strings.HasSuffix(strings.ToLower(e.Path), ".sql") {
+			continue
+		}
+		if migPrefix != "" && !strings.HasPrefix(filepath.ToSlash(e.Path), migPrefix+"/") {
+			continue
+		}
+		sqlBytes, err := os.ReadFile(filepath.Join(r.Opts.Git.RepoRoot, filepath.FromSlash(e.Path)))
+		if err != nil {
+			continue
+		}
+		sqlText := string(sqlBytes)
+		stmts := strings.Split(sqlText, ";")
+		tables := gates.DetectSQLiteTableRebuilds(stmts)
+		if len(tables) == 0 {
+			continue
+		}
+		res, rerr := gates.ReplaySQLiteRebuild(ctx, fixture, sqlText, tables)
+		if rerr != nil {
+			return fmt.Errorf("SQLITE_FIXTURE_REPLAY_ERROR (%s): %w", e.Path, rerr)
+		}
+		if len(res.Mismatches) > 0 || res.FKViolations != "" {
+			return fmt.Errorf("SQLITE_FIXTURE_REPLAY_FAILED (%s): mismatches=%v fk=%q", e.Path, res.Mismatches, res.FKViolations)
+		}
 	}
 	return nil
 }

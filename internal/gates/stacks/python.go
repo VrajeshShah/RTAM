@@ -19,8 +19,9 @@ func (PythonPlugin) Name() string { return "python" }
 
 func (PythonPlugin) Lint(ctx context.Context, sc StackContext) (GateStatus, error) {
 	changedPy := changedFilesWithExt(sc, ".py")
+	deadEnabled := sc.Config.Quality.DeadCode.Enabled == nil || *sc.Config.Quality.DeadCode.Enabled
 	vulturePart := ""
-	if len(changedPy) > 0 {
+	if deadEnabled && len(changedPy) > 0 {
 		quoted := make([]string, 0, len(changedPy))
 		for _, f := range changedPy {
 			quoted = append(quoted, shellSingleQuote(f))
@@ -65,8 +66,12 @@ func (PythonPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (U
 	unitReport = resolveReportPath(sc, sc.Config.Commands.UnitReportPath, unitReport)
 	covReport = resolveReportPath(sc, sc.Config.Commands.CoverageReportPath, covReport)
 
+	fmtName := sc.Config.Commands.UnitReportFormat
+	if fmtName == "" {
+		fmtName = "junit"
+	}
 	if xmlData, rerr := os.ReadFile(unitReport); rerr == nil && len(xmlData) > 0 {
-		if cnt, perr := gates.ParseUnitTestCount("junit", xmlData); perr == nil {
+		if cnt, perr := gates.ParseUnitTestCount(fmtName, xmlData); perr == nil {
 			out.ExecutedTests = cnt
 		}
 	}
@@ -92,9 +97,10 @@ func (PythonPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	if len(changedPy) > 0 {
 		v2Args = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
 	}
-	// Supports both mutmut v3 (no --paths-to-mutate; --all true) and v2, failing closed if crash yields empty output.
+	// Supports mutmut v2 (--paths-to-mutate diff-scoped) cleanly; for v3, skip automatic whole-repo
+	// in-place mutation unless commands.mutate is explicitly configured.
 	defaultCmd := fmt.Sprintf(
-		`rm -rf .mutmut-cache "%s" && rc=0; if mutmut run --help 2>&1 | grep -q -- --paths-to-mutate; then mutmut run %s|| rc=$?; mutmut results > "%s" || true; else mutmut run || rc=$?; mutmut results --all true > "%s" || true; fi; if [ ! -s "%s" ] && [ "$rc" -ne 0 ]; then exit "$rc"; fi; if [ ! -s "%s" ]; then exit 1; fi`,
+		`rm -rf .mutmut-cache "%s" && rc=0; if mutmut run --help 2>&1 | grep -q -- --paths-to-mutate; then mutmut run %s|| rc=$?; mutmut results > "%s" || true; else echo "RTAM_HINT: mutmut v3 lacks --paths-to-mutate; set commands.mutate explicitly to avoid whole-repo in-place mutation" >&2; echo "{}" > "%s"; fi; if [ ! -s "%s" ] && [ "$rc" -ne 0 ]; then exit "$rc"; fi; if [ ! -s "%s" ]; then exit 1; fi`,
 		mutReport, v2Args, mutReport, mutReport, mutReport, mutReport,
 	)
 	return runDiffMutate(ctx, sc, diffMutateSpec{

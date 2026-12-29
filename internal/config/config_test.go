@@ -24,7 +24,7 @@ func TestConfigPathsAndGlobs(t *testing.T) {
 
 	svcDir := filepath.Join(t.TempDir(), "svc")
 	pPath, err := PersonalConfigPath(svcDir)
-	if err != nil || !strings.HasPrefix(pPath, filepath.Join(customHome, "configs")) {
+	if err != nil || !strings.HasPrefix(pPath, filepath.Join(customHome, "projects")) {
 		t.Fatalf("unexpected personal path %s %v", pPath, err)
 	}
 
@@ -124,10 +124,10 @@ func TestDiscoverParseAndValidateSchemas(t *testing.T) {
 		t.Fatal("expected missing schema error")
 	}
 
-	// Cover explicit nested zero thresholds, WorktreeCopyFiles -> ProtectedPaths default, and **/** GlobMatch.
-	zeroCfg, err := ParseAndValidate([]byte("schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [\"none\"]\nworktree_copy_files: [\".env.local\"]\ntest_paths: [\"**/*_test.go\"]\nquality:\n  diff_coverage:\n    min_line_percent: 0\n  duplication:\n    max_diff_percent: 0\nmutation:\n  min_efficacy_percent: 0\n"))
-	if err != nil || len(zeroCfg.ProtectedPaths) != 1 || zeroCfg.Quality.DiffCoverage.MinLinePercent != 0 {
-		t.Fatalf("unexpected zero/copy config: %+v %v", zeroCfg, err)
+	// Cover explicit nested zero thresholds and **/** GlobMatch.
+	zeroCfg, err := ParseAndValidate([]byte("schema_version: 1\nstack: go\nservice:\n  type: cli\n  exposed_surfaces: [\"none\"]\ntest_paths: [\"**/*_test.go\"]\nquality:\n  diff_coverage:\n    min_line_percent: 0\n  duplication:\n    max_diff_percent: 0\nmutation:\n  min_efficacy_percent: 0\n"))
+	if err != nil || zeroCfg.Quality.DiffCoverage.MinLinePercent != 0 {
+		t.Fatalf("unexpected zero config: %+v %v", zeroCfg, err)
 	}
 	if !GlobMatch("a/**/**/b.go", "a/x/y/b.go") || GlobMatch("a/b/c.go", "a/b") {
 		t.Fatal("unexpected nested ** GlobMatch")

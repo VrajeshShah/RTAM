@@ -115,7 +115,12 @@ jobs:
       - name: Check whether UI runner files changed
         id: diff
         run: |
-          CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo 'containers/gate-runner/Containerfile.ui')"
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only "$BASE" HEAD)"
+          else
+            CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo 'containers/gate-runner/Containerfile.ui')"
+          fi
           if printf '%s\n' "$CHANGED" | grep -qE '^(containers/gate-runner/Containerfile\.ui|internal/gates/runtime/ui_runtime\.go|templates/ui-audit\.mjs)$'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else

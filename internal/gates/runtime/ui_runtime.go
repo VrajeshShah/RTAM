@@ -145,6 +145,9 @@ func execUIRuntimeContainer(ctx context.Context, req UIRuntimeReq, runnerImg, ba
 		if info, serr := os.Stat(jDir); serr == nil && info.IsDir() {
 			envVars = append(envVars, "UI_JOURNEYS_DIR=/ui-journeys")
 			mounts = append(mounts, gates.ContainerMount{HostPath: jDir, ContainerPath: "/ui-journeys", ReadOnly: true})
+		} else {
+			return UIRuntimeOutcome{Status: "FAIL", Reason: "ui.journeys_dir does not exist: " + req.Config.UI.JourneysDir},
+				fmt.Errorf("UI_CONFIG_INVALID: ui.journeys_dir %q does not exist or is not a directory", req.Config.UI.JourneysDir)
 		}
 	}
 	spec := gates.ContainerExecSpec{

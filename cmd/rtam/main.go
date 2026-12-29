@@ -57,28 +57,6 @@ func dispatchSubcommand(ctx context.Context, sub string, args []string) error {
 		"upgrade":   cmdUpgrade,
 		"uninstall": cmdUninstall,
 		"run":       cmdRun,
-		// Backward-compatible flat aliases (kept quiet in --help).
-		"doctor":           cmdDoctor,
-		"bootstrap":        cmdBootstrap,
-		"wiki":             cmdWiki,
-		"retro":            cmdRetro,
-		"scope-add":        cmdScopeAdd,
-		"context":          cmdContext,
-		"start":            cmdStart,
-		"check-architect":  cmdCheckArchitect,
-		"save-answers":     cmdSaveAnswers,
-		"approve-deps":     cmdApproveDeps,
-		"approve-breaking": cmdApproveBreaking,
-		"approve":          cmdApprove,
-		"verify-fast":      cmdVerifyFast,
-		"verify-full":      cmdVerifyFull,
-		"check-audit":      cmdCheckAudit,
-		"verify-commit":    cmdVerifyCommit,
-		"evidence":         cmdEvidence,
-		"clean":            cmdClean,
-		"resume":           cmdResume,
-		"capture-rule":     func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
-		"eval":             cmdEval,
 	}
 	if fn, ok := handlers[sub]; ok {
 		return fn(ctx, args)
@@ -101,35 +79,33 @@ func cmdRun(ctx context.Context, args []string) error {
 		return nil
 	}
 	steps := map[string]func(context.Context, []string) error{
-		"start":            cmdStart,
-		"architect":        cmdCheckArchitect,
-		"check-architect":  cmdCheckArchitect,
-		"answers":          cmdSaveAnswers,
-		"save-answers":     cmdSaveAnswers,
-		"confirm":          cmdConfirmIntent,
-		"confirm-intent":   cmdConfirmIntent,
-		"approve-deps":     cmdApproveDeps,
-		"approve-breaking": cmdApproveBreaking,
-		"approve":          cmdApprove,
-		"fast":             cmdVerifyFast,
-		"verify-fast":      cmdVerifyFast,
-		"full":             cmdVerifyFull,
-		"verify-full":      cmdVerifyFull,
-		"audit":            cmdCheckAudit,
-		"check-audit":      cmdCheckAudit,
-		"commit":           cmdVerifyCommit,
-		"verify-commit":    cmdVerifyCommit,
-		"evidence":         cmdEvidence,
-		"clean":            cmdClean,
-		"resume":           cmdResume,
-		"doctor":           cmdDoctor,
-		"bootstrap":        cmdBootstrap,
-		"wiki":             cmdWiki,
-		"retro":            cmdRetro,
-		"scope-add":        cmdScopeAdd,
-		"context":          cmdContext,
-		"capture-rule":     func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
-		"eval":             cmdEval,
+		"start":           cmdStart,
+		"architect":       cmdCheckArchitect,
+		"check-architect": cmdCheckArchitect,
+		"answers":         cmdSaveAnswers,
+		"save-answers":    cmdSaveAnswers,
+		"confirm":         cmdConfirmIntent,
+		"confirm-intent":  cmdConfirmIntent,
+		"approve":         cmdApprove,
+		"fast":            cmdVerifyFast,
+		"verify-fast":     cmdVerifyFast,
+		"full":            cmdVerifyFull,
+		"verify-full":     cmdVerifyFull,
+		"audit":           cmdCheckAudit,
+		"check-audit":     cmdCheckAudit,
+		"commit":          cmdVerifyCommit,
+		"verify-commit":   cmdVerifyCommit,
+		"evidence":        cmdEvidence,
+		"clean":           cmdClean,
+		"resume":          cmdResume,
+		"doctor":          cmdDoctor,
+		"bootstrap":       cmdBootstrap,
+		"wiki":            cmdWiki,
+		"retro":           cmdRetro,
+		"scope-add":       cmdScopeAdd,
+		"context":         cmdContext,
+		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
+		"eval":            cmdEval,
 	}
 	if fn, ok := steps[args[0]]; ok {
 		return fn(ctx, args[1:])
@@ -145,8 +121,6 @@ func printRunUsage() {
   answers           Save clarification answers (Stage 1.5)
   confirm           Confirm ASD-STE100 intent echo before coding (Stage 1.5)
   approve           Approve pending deps/breaking/pipeline/config card (interactive TTY)
-  approve-deps      Legacy alias for lockfile approval (interactive TTY)
-  approve-breaking  Legacy alias for breaking SQL/OpenAPI approval (interactive TTY)
   resume            Resume a non-cheating ESCALATED run (auto once if config/waiver changed, or TTY)
   scope-add         Add extra files to impact-map target_files (Stage 3 surgical diff)
   context           Print compact run context digest (goal, wiki, blast radius, timings)
@@ -285,6 +259,7 @@ func writeInitConfig(spec initConfigSpec) error {
 	if err := os.WriteFile(spec.CfgPath, raw, spec.Perm); err != nil {
 		return err
 	}
+	maybeScaffoldDesignSystem(spec)
 	modeLabel := "personal zero-footprint"
 	if spec.Team {
 		modeLabel = "team"
@@ -299,6 +274,28 @@ func writeInitConfig(spec initConfigSpec) error {
 		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\nInspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
 	}
 	return nil
+}
+
+func maybeScaffoldDesignSystem(spec initConfigSpec) {
+	caps := gates.DetectRepoCapabilities(spec.ServiceDir, ".", nil)
+	if !caps.HasUI {
+		return
+	}
+	targetDir := spec.ServiceDir
+	if !spec.Team {
+		targetDir = filepath.Dir(spec.CfgPath)
+	}
+	dsPath := filepath.Join(targetDir, "design-system.md")
+	if _, err := os.Stat(dsPath); err == nil {
+		return
+	}
+	dsBytes, err := templates.FS.ReadFile("design-system.md")
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(dsPath, dsBytes, spec.Perm); err == nil {
+		fmt.Fprintf(os.Stderr, "scaffolded UI design system contract %s\n", dsPath)
+	}
 }
 
 func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) error {
@@ -460,72 +457,6 @@ func cmdSaveAnswers(ctx context.Context, args []string) error {
 		return err
 	}
 	return printResponse(resp, *jsonOut)
-}
-
-func cmdApproveDeps(ctx context.Context, args []string) error {
-	fsFlags := flag.NewFlagSet("approve-deps", flag.ContinueOnError)
-	runID := fsFlags.String("run-id", "", "run ID")
-	reason := fsFlags.String("reason", "", "non-empty reason for approving lockfile changes")
-	root := fsFlags.String("root", "", "service root")
-	if err := fsFlags.Parse(args); err != nil {
-		return err
-	}
-	if *runID == "" {
-		return errors.New("--run-id is required")
-	}
-
-	eng, err := loadEngineForRun(ctx, *root, *runID, false)
-	if err != nil {
-		return err
-	}
-	digest, changed, err := computeRunLockfileDigest(ctx, eng, *runID)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		fmt.Fprintln(os.Stderr, "No lockfile changes detected.")
-		return nil
-	}
-	if err := confirmTTYPrefix(digest); err != nil {
-		return err
-	}
-	if strings.TrimSpace(*reason) == "" {
-		return errors.New("APPROVAL_REASON_REQUIRED: non-empty --reason is required")
-	}
-	approvalID := engine.ComputeApprovalID("deps", digest)
-	resp, err := eng.ApproveUnified(ctx, *runID, approvalID, *reason, currentActorName())
-	if err != nil {
-		return err
-	}
-	return printResponse(resp, false)
-}
-
-func computeRunLockfileDigest(ctx context.Context, eng *engine.Engine, runID string) (string, bool, error) {
-	store, err := state.OpenExistingRunStore(eng.Git.RepoRoot, runID)
-	if err != nil {
-		return "", false, err
-	}
-	unlock, err := store.Lock(false)
-	if err != nil {
-		return "", false, err
-	}
-	st, _, err := store.LoadOrRecover()
-	unlock()
-	if err != nil {
-		return "", false, err
-	}
-	cur, err := state.BuildSourceManifest(ctx, state.ManifestReq{
-		Git:               eng.Git,
-		ServiceRelDir:     st.ServiceRelDir,
-		BaseSHA:           st.BaseSHA,
-		AllowedRepoGlobs:  st.AllowedPaths,
-		ProtectedPaths:    st.ProtectedPaths,
-		ExcludedBuildDirs: eng.Loaded.Config.Manifest.ExcludedBuildDirs,
-	})
-	if err != nil {
-		return "", false, err
-	}
-	return gates.ComputeLockfileDigest(eng.Git.RepoRoot, st.ServiceRelDir, cur.Entries, eng.Loaded.Config.RiskTriggers.Lockfiles)
 }
 
 func confirmTTYPrefix(digest string) error {
@@ -969,11 +900,11 @@ func cleanRuns(repoRoot, runID string) ([]string, error) {
 		}
 		return []string{runID}, nil
 	}
-	rtamHome, err := state.RTAMHome()
+	_, projDir, err := config.ProjectDir(context.Background(), repoRoot)
 	if err != nil {
 		return nil, err
 	}
-	repoRunsDir := filepath.Join(rtamHome, "runs", state.ComputeRepoID(repoRoot))
+	repoRunsDir := filepath.Join(projDir, "runs")
 	entries, err := os.ReadDir(repoRunsDir)
 	if err != nil {
 		if os.IsNotExist(err) {

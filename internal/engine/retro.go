@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -40,14 +41,13 @@ type RetroReport struct {
 	SlowestGates            []GateTimingStat `json:"slowest_gates,omitempty"`
 }
 
-// BuildRetroReport reads state.json from recent runs for repoRoot under ~/.rtam/runs/<repo_id>/.
+// BuildRetroReport reads state.json from recent runs for repoRoot under ~/.rtam/projects/<project_id>/runs/.
 func BuildRetroReport(repoRoot string, limit int) (*RetroReport, error) {
-	home, err := state.RTAMHome()
+	repoID, projDir, err := config.ProjectDir(context.Background(), repoRoot)
 	if err != nil {
 		return nil, err
 	}
-	repoID := state.ComputeRepoID(repoRoot)
-	runsRoot := filepath.Join(home, "runs", repoID)
+	runsRoot := filepath.Join(projDir, "runs")
 	entries, err := os.ReadDir(runsRoot)
 	if os.IsNotExist(err) {
 		return &RetroReport{RepoID: repoID}, nil

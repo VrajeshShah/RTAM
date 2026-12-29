@@ -503,11 +503,11 @@ func checkReviewConfigDowngrades(ctx context.Context, vctx *verifyExecCtx) []str
 }
 
 func prepareReviewDir(repoRoot, baseSHA, headSHA string) (string, error) {
-	home, err := config.RTAMHome()
+	_, projDir, err := config.ProjectDir(context.Background(), repoRoot)
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(home, "reviews", config.ComputeRepoID(repoRoot), shortPrefix(baseSHA, 8)+".."+shortPrefix(headSHA, 8))
+	dir := filepath.Join(projDir, "reviews", shortPrefix(baseSHA, 8)+".."+shortPrefix(headSHA, 8))
 	if err := os.MkdirAll(dir, state.DirPerm); err != nil {
 		return "", err
 	}
