@@ -176,12 +176,12 @@ func checkGateImagePins(gateImgs config.GateImagesConfig) []DoctorCheck {
 		if pair.img == "" {
 			continue
 		}
-		if strings.Contains(pair.img, "@sha256:") && !strings.Contains(pair.img, "REPLACE_WITH_PINNED_DIGEST") {
+		if gates.IsPinnedGateImage(pair.img) {
 			checks = append(checks, DoctorCheck{Name: "gate_image:" + pair.role, Status: "OK", TrustBoundary: "CONTAINER", Detail: pair.img})
 		} else {
 			checks = append(checks, DoctorCheck{
 				Name: "gate_image:" + pair.role, Status: "WARN", TrustBoundary: "CONTAINER",
-				Detail: fmt.Sprintf("gate_images.%s %q lacks pinned @sha256: digest (required in --ci mode)", pair.role, pair.img),
+				Detail: fmt.Sprintf("gate_images.%s %q lacks a pinned version tag (e.g. :1.8.1) or @sha256: digest (required in --ci mode)", pair.role, pair.img),
 			})
 		}
 	}

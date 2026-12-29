@@ -97,7 +97,7 @@ type RepoConfig struct {
 	Perf           PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
 }
 
-// GateImagesConfig holds optional per-role @sha256 image pins for strict --ci reproducibility.
+// GateImagesConfig holds optional per-role pinned version tags (e.g. :1.8.1) or @sha256 digests for --ci.
 // When omitted, RTAM resolves ghcr.io/vrajeshshah/rtam-gates-<role>:<rtam version>.
 type GateImagesConfig struct {
 	Core string `yaml:"core,omitempty" json:"core,omitempty"`

@@ -229,11 +229,11 @@ func verifyLockfileAndQAOwnership(ctx context.Context, t *testing.T, eng *Engine
 	if err != nil || depResp.Status != "NEEDS_APPROVAL" || depResp.Reason != "LOCKFILE_CHANGED" || len(depResp.PendingApprovals) != 1 {
 		t.Fatalf("expected NEEDS_APPROVAL (LOCKFILE_CHANGED), got resp=%+v err=%v", depResp, err)
 	}
-	if _, err := eng.ApproveDeps(ctx, start.RunID, depResp.LockfileDigest); err != nil {
+	if _, err := eng.ApproveUnified(ctx, start.RunID, depResp.PendingApprovals[0].ApprovalID, "approved dependency bump", "dev"); err != nil {
 		t.Fatal(err)
 	}
 	if resp, err := eng.VerifyFast(ctx, start.RunID); err != nil || !resp.OK {
-		t.Fatalf("verify-fast after approve-deps failed: %+v %v", resp, err)
+		t.Fatalf("verify-fast after approve failed: %+v %v", resp, err)
 	}
 	writeTestFile(t, filepath.Join(repo, "app.go"), "package app\nfunc Add(a, b int) int { return 99 }\n")
 	ownResp1, err := eng.VerifyFull(ctx, start.RunID, nil)

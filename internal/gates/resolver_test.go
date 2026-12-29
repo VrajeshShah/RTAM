@@ -20,10 +20,18 @@ func TestMissingToolFailClosedAndCIDigestEnforcement(t *testing.T) {
 		t.Fatalf("expected MissingToolError, got %v", err)
 	}
 
-	// Unpinned tag in --ci mode must fail closed even before runtime check.
-	_, err = ResolveTool(ctx, ToolSpec{Name: "gitleaks"}, "localhost/rtam-gates:dev", true)
-	if !errors.As(err, &mErr) {
-		t.Fatalf("expected MissingToolError for unpinned CI image, got %v", err)
+	// Unpinned mutable tags in --ci mode must fail closed even before runtime check.
+	for _, bad := range []string{"localhost/rtam-gates:dev", "ghcr.io/org/rtam-gates:latest", "ghcr.io/org/rtam-gates"} {
+		_, err = ResolveTool(ctx, ToolSpec{Name: "gitleaks"}, bad, true)
+		if !errors.As(err, &mErr) {
+			t.Fatalf("expected MissingToolError for unpinned CI image %q, got %v", bad, err)
+		}
+	}
+	// Exact versioned tags and @sha256 digests are both accepted.
+	for _, good := range []string{"ghcr.io/vrajeshshah/rtam-gates-core:1.8.1", "ghcr.io/org/rtam-gates:v2.16.0", "ghcr.io/org/rtam-gates@sha256:abc123"} {
+		if !IsPinnedGateImage(good) {
+			t.Fatalf("expected IsPinnedGateImage(%q) == true", good)
+		}
 	}
 }
 

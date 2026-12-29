@@ -460,33 +460,6 @@ func hasIntentEchoGoal(im map[string]any) bool {
 	return strings.TrimSpace(goal) != ""
 }
 
-// ApproveDeps records the developer's interactive confirmation of the changed lockfile SHA-256 digest.
-func (e *Engine) ApproveDeps(ctx context.Context, runID, digest string) (*Response, error) {
-	store, _, unlock, err := e.openLockedRun(ctx, runID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
-		"approved_lockfile_digest": digest,
-		"status":                   "RUNNING",
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &Response{
-		OK:             true,
-		RunID:          st.RunID,
-		RunDir:         store.RunDir,
-		Stage:          "approve-deps",
-		Status:         "APPROVED",
-		Tier:           st.Tier,
-		LockfileDigest: digest,
-		NextStep:       "rtam run fast",
-	}, nil
-}
-
 // VerifyFast executes Stage 3 fast deterministic gates with canonical manifest invariance.
 func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, err error) {
 	rec := gates.NewTimingRecorder()

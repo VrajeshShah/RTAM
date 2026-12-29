@@ -79,10 +79,10 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 
 	// Tier B: Container fallback (`podman` preferred, `docker` automatic fallback).
 	if gateImage != "" {
-		if ciMode && !strings.Contains(gateImage, "@sha256:") {
+		if ciMode && !IsPinnedGateImage(gateImage) {
 			return nil, &MissingToolError{
 				Tool: spec.Name,
-				Hint: fmt.Sprintf("gate_images.%s %q must be pinned with @sha256: digest in --ci mode", RoleForTool(spec.Name), gateImage),
+				Hint: fmt.Sprintf("gate_images.%s %q must use a pinned version tag (e.g. :1.8.1) or @sha256: digest in --ci mode (never :latest or untagged)", RoleForTool(spec.Name), gateImage),
 			}
 		}
 		if rt, err := DetectContainerRuntimeForImage(ctx, gateImage); err == nil {
@@ -100,6 +100,35 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 		Tool: spec.Name,
 		Hint: fmt.Sprintf("install %s via `rtam run bootstrap`, add pinned %s to PATH, or configure podman/docker with gate_images.%s", spec.Name, spec.Name, RoleForTool(spec.Name)),
 	}
+}
+
+// IsPinnedGateImage reports whether ref is pinned via an immutable @sha256: digest
+// or an explicit versioned tag (rejecting empty, untagged, placeholder, and mutable tags).
+func IsPinnedGateImage(ref string) bool {
+	s := strings.TrimSpace(ref)
+	if s == "" || strings.Contains(s, "REPLACE_WITH_PINNED_DIGEST") {
+		return false
+	}
+	if strings.Contains(s, "@sha256:") {
+		return true
+	}
+	lastSlash := strings.LastIndex(s, "/")
+	colon := strings.LastIndex(s, ":")
+	if colon <= lastSlash || colon == len(s)-1 {
+		return false
+	}
+	tag := strings.ToLower(s[colon+1:])
+	switch tag {
+	case "latest", "main", "master", "dev", "edge", "nightly", "canary", "snapshot", "ci", "local":
+		return false
+	}
+	// Require at least one digit so tags like ":stable" or ":prod" aren't treated as version pins.
+	for _, r := range tag {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // DetectContainerRuntimeForImage prefers the runtime (podman or docker) that already has gateImage cached locally.

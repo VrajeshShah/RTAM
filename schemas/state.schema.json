@@ -3,6 +3,7 @@
   "$id": "https://rtam.dev/schemas/state.schema.json",
   "title": "RTAM Run State",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "schema_version",
     "run_id",
@@ -30,7 +31,6 @@
         "RUNNING",
         "NEEDS_CLARIFICATION",
         "NEEDS_INTENT_CONFIRMATION",
-        "NEEDS_DEPENDENCY_APPROVAL",
         "NEEDS_BREAKING_APPROVAL",
         "NEEDS_APPROVAL",
         "GREEN",

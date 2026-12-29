@@ -23,7 +23,7 @@ RUN set -eu; \
     unzip -q /tmp/nuclei.zip -d /opt/rtam-tools/bin nuclei && \
     rm /tmp/nuclei.zip
 
-FROM ghcr.io/zaproxy/zaproxy:2.16.0@sha256:391f66efa53b30de40d4a1c6e28146477263552fc828bc7613c9cd11a2949908
+FROM ghcr.io/zaproxy/zaproxy:2.16.0
 ARG VERSION=dev
 LABEL org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.title="rtam-gates-dast"

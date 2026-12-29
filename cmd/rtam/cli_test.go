@@ -582,7 +582,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatalf("verify tier 2 dast failed: %v", err)
 	}
 
-	// Cover craftsmanship error branches (COVERAGE_REPORT_MISSING, DIFF_COVERAGE_BELOW_THRESHOLD, DUPLICATION, COMPLEXITY) & cmdApproveDeps with changed lockfile.
+	// Cover craftsmanship error branches (COVERAGE_REPORT_MISSING, DIFF_COVERAGE_BELOW_THRESHOLD, DUPLICATION, COMPLEXITY) & unified approve with changed lockfile.
 	engHooks, err := loadEngine(ctx, repo, false)
 	if err != nil {
 		t.Fatal(err)
@@ -613,7 +613,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatal("expected COMPLEXITY_THRESHOLD_EXCEEDED")
 	}
 	writeCLIFile(t, filepath.Join(binDir, "lizard"), "#!/bin/sh\necho '4,1,10,2,5,1,Add@1-5,add.go'\n")
-	// cmdApproveDeps with changed lockfile hits confirmTTYPrefix branch cleanly.
+	// Changed lockfile triggers unified approval card and NON_INTERACTIVE_TTY guard.
 	cfgLintFail := engHooks.Loaded.Config
 	cfgLintFail.Commands.Lint = "exit 1"
 	if _, err := executeFastStack(ctx, optsH, repo, t.TempDir(), &cfgLintFail); err == nil {
@@ -645,7 +645,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatalf("executeFullStack with contracts/infra failed: %v", err)
 	}
 
-	// Cover cmdApproveDeps with changed lockfile (pipe non-TTY), cmdVerify anti-cheat failure, and cmdClean active lock error.
+	// Cover run approve with changed lockfile (pipe non-TTY), cmdVerify anti-cheat failure, and cmdClean active lock error.
 	writeCLIFile(t, filepath.Join(repo, "bad_supp.go"), "package demo\n//"+"nolint\nfunc Bad() {}\n")
 	runGitCmd(t, repo, "add", "bad_supp.go")
 	runGitCmd(t, repo, "commit", "-m", "bad supp")

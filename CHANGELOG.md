@@ -2,6 +2,24 @@
 
 All notable changes to RTAM are documented in this file.
 
+## [1.8.1] - 2026-12-29
+
+### Fixed
+- **CI TS smoke (`ci.yml`):** added missing `security-verdict.json` for Tier 1+ `rtam run audit`.
+- **Honest `has_sql` capability detection (`capabilities.go`):** require `contracts.migrations` path to exist on disk before flagging `has_sql: true` on non-SQL repos.
+
+### Changed
+- **Consistent pinned-tag image policy across the entire repo (`resolver.go`, `doctor.go`, `Containerfile.{core,dast,ui}`, `templates/`, `docs/`):** `IsPinnedGateImage` is now the single source of truth accepting exact versioned tags (e.g., `:1.8.1`) or optional `@sha256:` digests while rejecting `:latest`, untagged, placeholder, and mutable tags (`:dev`, `:main`, `:ci`, `:local`).
+- **ZAP security header visibility (`zap-rules.conf`):** upgraded `10020` (clickjacking), `10021` (`X-Content-Type-Options`), `10038` (CSP), and `10098` (CORS) from `IGNORE` → `WARN` (cookie flags stay `IGNORE` for local HTTP).
+- **Schema tightening (`schemas/state.schema.json`):** added `"additionalProperties": false` and removed dead `NEEDS_DEPENDENCY_APPROVAL` status.
+
+### Removed
+- Unused monolithic `containers/gate-runner/Containerfile`.
+- Dead test-only `Engine.ApproveDeps` helper (tests migrated to `ApproveUnified`).
+
+### Tests
+- Added `cmd/rtam/v181_cmds_test.go` covering `epic`, `wiki`, `scope-add`, `context`, `retro`, `resume`, and actor helpers.
+
 ## [1.8.0] - 2026-12-29
 
 ### Breaking (Hard Cutover — Zero Legacy Maintenance)

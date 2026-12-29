@@ -1,6 +1,6 @@
 schema_version: 1
 stack: typescript
-# gate_images:  # optional @sha256 pins for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:<rtam version>
+# gate_images:  # optional pinned version tags (e.g. :1.8.1) or @sha256 digests for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:<rtam version>
 service:
   type: http-api
   exposed_surfaces: ["http"]

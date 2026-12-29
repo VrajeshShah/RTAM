@@ -353,7 +353,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 		t.Fatal("expected unsupported rule type error")
 	}
 
-	// Fast-gate retry exhaustion (3 failures) + lockfile gate + ApproveDeps.
+	// Fast-gate retry exhaustion (3 failures) + lockfile gate + ApproveUnified.
 	failFast := false
 	repo, eng := setupTestEngine(t, gates.GateHooks{
 		RunSecretScan: func(_ context.Context, _ string) error { return nil },
@@ -380,7 +380,7 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if err != nil || vfDep.Status != "NEEDS_APPROVAL" || vfDep.Reason != "LOCKFILE_CHANGED" {
 		t.Fatalf("expected NEEDS_APPROVAL (LOCKFILE_CHANGED), got %+v %v", vfDep, err)
 	}
-	if _, err := eng.ApproveDeps(ctx, sl.RunID, vfDep.LockfileDigest); err != nil {
+	if _, err := eng.ApproveUnified(ctx, sl.RunID, vfDep.PendingApprovals[0].ApprovalID, "approved dependency bump", "dev"); err != nil {
 		t.Fatal(err)
 	}
 	failFast = true
@@ -610,8 +610,8 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	if _, err := fullEng.VerifyFull(ctx, "missing-run", nil); err == nil {
 		t.Fatal("expected VerifyFull missing run error")
 	}
-	if _, err := fullEng.ApproveDeps(ctx, "missing-run", "abc"); err == nil {
-		t.Fatal("expected ApproveDeps missing run error")
+	if _, err := fullEng.ApproveUnified(ctx, "missing-run", "apr-1", "test", "dev"); err == nil {
+		t.Fatal("expected ApproveUnified missing run error")
 	}
 	if _, err := fullEng.SaveAnswers(ctx, "missing-run", "abc"); err == nil {
 		t.Fatal("expected SaveAnswers missing run error")
