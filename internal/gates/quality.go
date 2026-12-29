@@ -621,22 +621,6 @@ func checkFunctionCeilings(cf LizardFunction, cfg config.ComplexityConfig) []str
 	return out
 }
 
-// FilterDeadCodeByDiff restricts dead-code diagnostics strictly to added/modified lines relative to BASE_SHA.
-func FilterDeadCodeByDiff(diags []DeadCodeDiagnostic, diffLines map[string]map[int]bool) []DeadCodeDiagnostic {
-	var out []DeadCodeDiagnostic
-	for _, d := range diags {
-		p := filepath.ToSlash(d.File)
-		lines := matchDiffLines(p, diffLines)
-		if lines == nil {
-			continue
-		}
-		if d.Line == 0 || lines[d.Line] {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 func functionTouched(fn LizardFunction, diffLines map[string]map[int]bool) bool {
 	if len(diffLines) == 0 {
 		return true

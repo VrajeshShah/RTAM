@@ -144,12 +144,6 @@ func readDollarTag(s string) (string, bool) {
 	return "", false
 }
 
-// RunSQLMigrationPolicy collects changed .sql migrations and pipes structured JSON to Conftest,
-// auto-detecting SQLite vs PostgreSQL when no explicit dialect is configured.
-func RunSQLMigrationPolicy(ctx context.Context, sc ScannerContext, policyDir, migrationsDir string) error {
-	return RunSQLMigrationPolicyWithDialect(ctx, sc, policyDir, migrationsDir, "")
-}
-
 // RunSQLMigrationPolicyWithDialect evaluates changed .sql migrations with an explicit or auto-detected SQL dialect.
 func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, policyDir, migrationsDir, configuredDialect string) error {
 	if strings.TrimSpace(migrationsDir) == "" {

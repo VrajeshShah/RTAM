@@ -144,14 +144,6 @@ func TestRunnerAndHostCacheResolver(t *testing.T) {
 		t.Fatal("expected SOURCE_MUTATED_MID_GATE")
 	}
 
-	out, err := RunShellCommand(ctx, repo, t.TempDir(), "HEAD", `test -n "$RTAM_REPORTS_DIR" && echo ok`)
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("RunShellCommand failed: %v %q", err, string(out))
-	}
-	if _, err := RunShellCommand(ctx, repo, t.TempDir(), "HEAD", "exit 2"); err == nil {
-		t.Fatalf("expected error from RunShellCommand exit 2")
-	}
-
 	cacheTool := filepath.Join(home, "cache", "tools", "mytool")
 	writeGatesFile(t, cacheTool, "#!/bin/sh\necho 'mytool 1.2.3'\n")
 	if err := os.Chmod(cacheTool, 0o755); err != nil {
@@ -210,7 +202,7 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 		Stack: "go", TestPaths: []string{"**/*_test.go"}, InfraPaths: []string{"infra/*.yaml"},
 		Contracts: config.ContractsConfig{OpenAPI: "api/openapi.yaml", ProtoDir: "proto", Migrations: "db/migrations"},
 	}
-	if err := RunSQLMigrationPolicy(ctx, sc, polDir, cfg.Contracts.Migrations); err != nil {
+	if err := RunSQLMigrationPolicyWithDialect(ctx, sc, polDir, cfg.Contracts.Migrations, ""); err != nil {
 		t.Fatalf("RunSQLMigrationPolicy: %v", err)
 	}
 	if err := RunInfraPolicy(ctx, sc, filepath.Join(t.TempDir(), "inf"), cfg.InfraPaths); err != nil {
@@ -281,7 +273,7 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 		t.Fatal("expected osv failure")
 	}
 	installFakeBin(t, binDir, "conftest", "cat >/dev/null; echo deny; exit 1")
-	if err := RunSQLMigrationPolicy(ctx, sc, polDir, cfg.Contracts.Migrations); err == nil {
+	if err := RunSQLMigrationPolicyWithDialect(ctx, sc, polDir, cfg.Contracts.Migrations, ""); err == nil {
 		t.Fatal("expected sql migration policy violation")
 	}
 	if err := RunInfraPolicy(ctx, sc, filepath.Join(t.TempDir(), "inff"), cfg.InfraPaths); err == nil {
@@ -367,11 +359,11 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 	if sum, err := RunOSVAndLicenses(ctx, ScannerContext{RepoRoot: repo, ServiceRelDir: ".", Entries: []state.ChangedEntry{{Path: "README.md", Status: "M"}}}, polDir, "", []string{"go.mod"}, true); err != nil || sum != "" {
 		t.Fatalf("expected empty lockfile skip, got %q %v", sum, err)
 	}
-	if err := evalSingleInfraFile(ctx, &ResolvedTool{Mode: ModeHostPATH, BinaryPath: "true"}, repo, polDir, "ignored.txt"); err != nil {
-		t.Fatal(err)
+	if hcl, df, ym := classifyInfraTargets([]string{"ignored.txt"}); len(hcl)+len(df)+len(ym) != 0 {
+		t.Fatal("expected non-infra file ignored")
 	}
 	writeGatesFile(t, filepath.Join(repo, "infra", "bad.yaml"), ":\n  - [bad\n")
-	if err := evalSingleInfraFile(ctx, &ResolvedTool{Mode: ModeHostPATH, BinaryPath: "true"}, repo, t.TempDir(), "infra/bad.yaml"); err == nil {
+	if err := evalYAMLInfraFile(ctx, &ResolvedTool{Mode: ModeHostPATH, BinaryPath: "true"}, repo, t.TempDir(), "infra/bad.yaml"); err == nil {
 		t.Fatal("expected INFRA_PARSE_ERROR")
 	}
 	if err := RunInfraPolicy(ctx, ScannerContext{Entries: []state.ChangedEntry{{Path: "a.go", Status: "M"}}}, t.TempDir(), nil); err != nil {

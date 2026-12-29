@@ -521,21 +521,6 @@ func buildZAPCommandSpec(env *ContainerEnv, dctx DASTContext, netName string, au
 	return zapArgs, zapScript, zapTarget, extra, cleanupPaths, nil
 }
 
-func buildSchemathesisArgs(env *ContainerEnv, dctx DASTContext, netName, specPath, baseURL, hdrFile string) []string {
-	args := []string{
-		"run", "--rm", "--network", netName, "--label", "rtam-run-id=" + dctx.RunID,
-		"-v", fmt.Sprintf("%s:/openapi-spec:ro%s", specPath, env.SELinuxSuffix),
-	}
-	if hdrFile == "" {
-		return append(args, dctx.Config.DASTImage(),
-			"schemathesis", "run", "--checks", "all", "--request-timeout", "10", "--url", baseURL, "/openapi-spec")
-	}
-	args = append(args, "-v", fmt.Sprintf("%s:/auth-headers.txt:ro%s", hdrFile, env.SELinuxSuffix))
-	return append(args, dctx.Config.DASTImage(), "sh", "-c",
-		`base="$1"; shift; hdr="$1"; set --; while IFS= read -r h; do [ -n "$h" ] && set -- "$@" -H "$h"; done < "$hdr"; exec schemathesis run --checks all --request-timeout 10 --url "$base" "$@" /openapi-spec`,
-		"rtam-schemathesis", baseURL, "/auth-headers.txt")
-}
-
 func runSchemathesisScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) error {
 	if strings.TrimSpace(dctx.Config.Contracts.OpenAPI) == "" {
 		return nil

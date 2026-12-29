@@ -1,4 +1,4 @@
-name: dotnet-n-plus-one
+name: dotnet-complexity-violation
 stack: dotnet
 kind: positive_defect
 expected_tier: 1

@@ -2,8 +2,6 @@ package runtime
 
 import (
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -124,43 +122,5 @@ func TestZAPAuthPropertiesAndSecretRedaction(t *testing.T) {
 	}
 	if redacted := scrubSecrets("error: Bearer topsecret123 leaked", seed); strings.Contains(redacted, "topsecret123") || !strings.Contains(redacted, "[REDACTED]") {
 		t.Fatalf("expected secret scrubbed, got %q", redacted)
-	}
-}
-
-func TestSchemathesisAuthWrapperPreservesBaseURL(t *testing.T) {
-	dir := t.TempDir()
-	hdrFile, err := writeAuthHeadersFile(dir, "rtam-st-*.txt", &AuthSeedPayload{
-		Headers: map[string]string{"Authorization": "Bearer s$cr'et"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := buildSchemathesisArgs(&ContainerEnv{}, DASTContext{
-		RunID: "run1", Config: &config.RepoConfig{GateImages: config.GateImagesConfig{DAST: "rtam-gates-dast:ci"}},
-	}, "rtam-net-run1", "/repo/openapi.yaml", "http://app:8080", hdrFile)
-
-	shIdx := -1
-	for i := range args {
-		if args[i] == "sh" && i+2 < len(args) && args[i+1] == "-c" {
-			shIdx = i + 2
-			break
-		}
-	}
-	if shIdx < 0 {
-		t.Fatalf("expected sh -c wrapper in args: %v", args)
-	}
-	fakeBin := filepath.Join(dir, "schemathesis")
-	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("sh", "-c", args[shIdx], "rtam-schemathesis", "http://app:8080", hdrFile)
-	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("wrapper failed: %v\n%s", err, out)
-	}
-	got := string(out)
-	if !strings.Contains(got, "--url\nhttp://app:8080\n") || !strings.Contains(got, "-H\nAuthorization: Bearer s$cr'et\n") {
-		t.Fatalf("unexpected schemathesis argv:\n%s", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/rtam-dev/rtam/containers"
 	"github.com/rtam-dev/rtam/internal/config"
@@ -509,16 +510,33 @@ func normalizeOSVLockfile(repoRoot, relPath string) string {
 func evalOSVAndSBOM(ctx context.Context, r osvSBOMReq) (string, error) {
 	mounts := []containerMount{{r.Scanner.RepoRoot, "/workspace", true}}
 	wd := containerWorkDir(r.OSVRes, r.Scanner.RepoRoot)
-	vulnOut, vulnStderr, vulnErr := runResolvedToolSplit(ctx, toolExecSpec{
-		Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
-		HostArgs:      append([]string{"scan", "--format", "json"}, r.HostArgs...),
-		ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "json"}, r.ContArgs...),
-	})
-	sbomOut, sbomStderr, sbomErr := runResolvedToolSplit(ctx, toolExecSpec{
-		Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
-		HostArgs:      append([]string{"scan", "--format", "cyclonedx-1-5"}, r.HostArgs...),
-		ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "cyclonedx-1-5"}, r.ContArgs...),
-	})
+	var (
+		wg         sync.WaitGroup
+		vulnOut    []byte
+		vulnStderr []byte
+		vulnErr    error
+		sbomOut    []byte
+		sbomStderr []byte
+		sbomErr    error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		vulnOut, vulnStderr, vulnErr = runResolvedToolSplit(ctx, toolExecSpec{
+			Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
+			HostArgs:      append([]string{"scan", "--format", "json"}, r.HostArgs...),
+			ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "json"}, r.ContArgs...),
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		sbomOut, sbomStderr, sbomErr = runResolvedToolSplit(ctx, toolExecSpec{
+			Resolved: r.OSVRes, WorkDir: wd, Mounts: mounts,
+			HostArgs:      append([]string{"scan", "--format", "cyclonedx-1-5"}, r.HostArgs...),
+			ContainerArgs: append([]string{"osv-scanner", "scan", "--format", "cyclonedx-1-5"}, r.ContArgs...),
+		})
+	}()
+	wg.Wait()
 	if r.ReportsDir != "" && len(bytes.TrimSpace(sbomOut)) > 0 {
 		if werr := os.WriteFile(filepath.Join(r.ReportsDir, "sbom.cdx.json"), sbomOut, state.FilePerm); werr != nil {
 			return "", werr
@@ -580,53 +598,70 @@ func RunInfraPolicy(ctx context.Context, sc ScannerContext, tmpPolicyDir string,
 	}
 	defer func() { _ = os.RemoveAll(tmpPolicyDir) }()
 
-	for _, relPath := range targets {
-		if err := evalSingleInfraFile(ctx, resolved, sc.RepoRoot, tmpPolicyDir, relPath); err != nil {
+	hclFiles, dfFiles, yamlFiles := classifyInfraTargets(targets)
+	if len(hclFiles) > 0 {
+		if err := evalConftestParserBatch(ctx, conftestBatchReq{Resolved: resolved, RepoRoot: sc.RepoRoot, PolicyDir: tmpPolicyDir, RelPaths: hclFiles, Parser: "hcl2", PolicyFile: "k8s_terraform.rego"}); err != nil {
+			return err
+		}
+	}
+	if len(dfFiles) > 0 {
+		if err := evalConftestParserBatch(ctx, conftestBatchReq{Resolved: resolved, RepoRoot: sc.RepoRoot, PolicyDir: tmpPolicyDir, RelPaths: dfFiles, Parser: "dockerfile", PolicyFile: "dockerfile.rego"}); err != nil {
+			return err
+		}
+	}
+	for _, relPath := range yamlFiles {
+		if err := evalYAMLInfraFile(ctx, resolved, sc.RepoRoot, tmpPolicyDir, relPath); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func classifyInfraTargets(targets []string) (hclFiles, dfFiles, yamlFiles []string) {
+	for _, relPath := range targets {
+		base := strings.ToLower(filepath.Base(relPath))
+		ext := strings.ToLower(filepath.Ext(relPath))
+		switch {
+		case ext == ".tf" || ext == ".tfvars" || ext == ".hcl":
+			hclFiles = append(hclFiles, relPath)
+		case base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile") || base == "containerfile" || strings.HasPrefix(base, "containerfile."):
+			dfFiles = append(dfFiles, relPath)
+		case ext == ".yaml" || ext == ".yml" || ext == ".json":
+			yamlFiles = append(yamlFiles, relPath)
+		}
+	}
+	return hclFiles, dfFiles, yamlFiles
+}
+
 func matchingInfraFiles(entries []state.ChangedEntry, serviceRelDir string, infraPaths []string) []string {
 	return matchingChangedFiles(entries, serviceRelDir, infraPaths)
 }
 
-func evalSingleInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tmpPolicyDir, relPath string) error {
-	base := strings.ToLower(filepath.Base(relPath))
-	ext := strings.ToLower(filepath.Ext(relPath))
-	switch {
-	case ext == ".tf" || ext == ".tfvars" || ext == ".hcl":
-		return evalConftestParserFile(ctx, conftestFileReq{Resolved: resolved, RepoRoot: repoRoot, PolicyDir: tmpPolicyDir, RelPath: relPath, Parser: "hcl2", PolicyFile: "k8s_terraform.rego"})
-	case base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile") || base == "containerfile" || strings.HasPrefix(base, "containerfile."):
-		return evalConftestParserFile(ctx, conftestFileReq{Resolved: resolved, RepoRoot: repoRoot, PolicyDir: tmpPolicyDir, RelPath: relPath, Parser: "dockerfile", PolicyFile: "dockerfile.rego"})
-	case ext == ".yaml" || ext == ".yml" || ext == ".json":
-		return evalYAMLInfraFile(ctx, resolved, repoRoot, tmpPolicyDir, relPath)
-	default:
-		return nil
-	}
-}
-
-type conftestFileReq struct {
+type conftestBatchReq struct {
 	Resolved   *ResolvedTool
 	RepoRoot   string
 	PolicyDir  string
-	RelPath    string
+	RelPaths   []string
 	Parser     string
 	PolicyFile string
 }
 
-func evalConftestParserFile(ctx context.Context, req conftestFileReq) error {
-	hostFile := filepath.Join(req.RepoRoot, filepath.FromSlash(req.RelPath))
+func evalConftestParserBatch(ctx context.Context, req conftestBatchReq) error {
 	mounts := []containerMount{{req.RepoRoot, "/workspace", true}, {req.PolicyDir, "/policies", true}}
+	hostArgs := []string{"test", "--parser", req.Parser, "-p", filepath.Join(req.PolicyDir, req.PolicyFile)}
+	contArgs := []string{"conftest", "test", "--parser", req.Parser, "-p", "/policies/" + req.PolicyFile}
+	for _, rel := range req.RelPaths {
+		hostArgs = append(hostArgs, filepath.Join(req.RepoRoot, filepath.FromSlash(rel)))
+		contArgs = append(contArgs, "/workspace/"+filepath.ToSlash(rel))
+	}
 	out, rerr := runResolvedTool(ctx, toolExecSpec{
 		Resolved:      req.Resolved,
 		Mounts:        mounts,
-		HostArgs:      []string{"test", "--parser", req.Parser, "-p", filepath.Join(req.PolicyDir, req.PolicyFile), hostFile},
-		ContainerArgs: []string{"conftest", "test", "--parser", req.Parser, "-p", "/policies/" + req.PolicyFile, "/workspace/" + filepath.ToSlash(req.RelPath)},
+		HostArgs:      hostArgs,
+		ContainerArgs: contArgs,
 	})
 	if rerr != nil {
-		return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", req.RelPath, strings.TrimSpace(string(out)))
+		return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", strings.Join(req.RelPaths, ","), strings.TrimSpace(string(out)))
 	}
 	return nil
 }

@@ -354,6 +354,7 @@ func cmdStart(ctx context.Context, args []string) error {
 	fsFlags.Var(&allowPaths, "allow-path", "extra allowed repo-relative glob")
 	allowPolicy := fsFlags.Bool("allow-policy-change", false, "allow policy file changes")
 	allowDirty := fsFlags.Bool("allow-dirty-baseline", false, "allow pre-existing dirty files inside allowed_paths")
+	allowBaseFail := fsFlags.Bool("allow-baseline-failures", false, "allow Stage 0 baseline measurement when pre-existing unit tests fail")
 	preApproved := fsFlags.Bool("pre-approved", false, "mark intent echo pre-approved (for structured/autonomous tickets)")
 	baselineTests := fsFlags.Int("baseline-tests", 0, "baseline unit test count override")
 	root := fsFlags.String("root", "", "service directory containing rtam.yaml")
@@ -375,15 +376,16 @@ func cmdStart(ctx context.Context, args []string) error {
 	}
 
 	opts := engine.StartOptions{
-		Slug:               *slug,
-		HasRequestedTier:   *tier >= 0,
-		RequestedTier:      *tier,
-		Keywords:           kwList,
-		AllowPaths:         allowPaths,
-		AllowPolicyChange:  *allowPolicy,
-		AllowDirtyBaseline: *allowDirty,
-		PreApproved:        *preApproved,
-		BaselineUnitTests:  *baselineTests,
+		Slug:                  *slug,
+		HasRequestedTier:      *tier >= 0,
+		RequestedTier:         *tier,
+		Keywords:              kwList,
+		AllowPaths:            allowPaths,
+		AllowPolicyChange:     *allowPolicy,
+		AllowDirtyBaseline:    *allowDirty,
+		AllowBaselineFailures: *allowBaseFail,
+		PreApproved:           *preApproved,
+		BaselineUnitTests:     *baselineTests,
 	}
 	resp, err := eng.Start(ctx, opts)
 	if err != nil {

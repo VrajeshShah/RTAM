@@ -1,14 +1,16 @@
 # RTAM Operator Runbook
 
 ## Prerequisites & Diagnostics
-1. Run `rtam doctor --json` in a service repository to verify `git`, container runtime (`podman` preferred, `docker` fallback), pinned `gate_image` (`@sha256:` required in `--ci`), per-tool resolution (`[HOST]` vs `[CONTAINER]`), stale labeled containers, and language SDKs.
-2. Optional native speedup: `rtam bootstrap --manifest <pinned-manifest.json>` caches SHA-256-verified binaries under `~/.rtam/cache/tools/`.
+1. Run `rtam run doctor --json` in a service repository to verify `git`, container runtime (`podman` preferred, `docker` fallback), pinned `gate_images.{core,dast,ui}` (`@sha256:` required in `--ci`), per-tool resolution (`[HOST]` vs `[CONTAINER]`), stale labeled containers, config resolution/shadow warnings, legacy `~/.rtam/` directory cleanup warnings, and language SDKs.
+2. Optional native speedup: `rtam run bootstrap --manifest <pinned-manifest.json>` caches SHA-256-verified binaries under `~/.rtam/cache/tools/`.
 
-## Building the Pinned Gate Image
+## Building the Pinned Role Images
 ```bash
-docker build -f containers/gate-runner/Containerfile -t ghcr.io/vrajeshshah/rtam-gates:1.0.0 containers/gate-runner
+docker build -f containers/gate-runner/Containerfile.core -t ghcr.io/vrajeshshah/rtam-gates-core:1.8.0 containers/gate-runner
+docker build -f containers/gate-runner/Containerfile.dast -t ghcr.io/vrajeshshah/rtam-gates-dast:1.8.0 containers/gate-runner
+docker build -f containers/gate-runner/Containerfile.ui   -t ghcr.io/vrajeshshah/rtam-gates-ui:1.8.0   containers/gate-runner
 ```
-Pin the resulting `@sha256:...` digest into `rtam.yaml` (`gate_image`) and `templates/ci/github-actions.yaml`.
+Pin the resulting `@sha256:...` digests into `rtam.yaml` (`gate_images.{core,dast,ui}`) and `templates/ci/github-actions.yaml`.
 
 ## Break-Glass SLA (P0 Hotfixes)
 1. Engineers commit normally with Git trailers:
@@ -20,4 +22,4 @@ Pin the resulting `@sha256:...` digest into `rtam.yaml` (`gate_image`) and `temp
 3. Follow up with a full governed PR within 48 hours.
 
 ## Cleanup
-Run `rtam clean --run-id <id>` or `rtam clean --all` to remove completed `~/.rtam/runs/<repo_id>/<run_id>/` directories. Active runs holding `run.lock` are protected from deletion.
+Run `rtam run clean --run-id <id>` or `rtam run clean --all` to remove completed `~/.rtam/projects/<project_id>/runs/<run_id>/` directories. Active runs holding `run.lock` are protected from deletion.

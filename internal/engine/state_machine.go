@@ -54,15 +54,16 @@ type Response struct {
 
 // StartOptions configures Stage 0 `rtam start`.
 type StartOptions struct {
-	Slug               string
-	RequestedTier      int
-	HasRequestedTier   bool
-	Keywords           []string
-	AllowPaths         []string
-	AllowPolicyChange  bool
-	AllowDirtyBaseline bool
-	PreApproved        bool
-	BaselineUnitTests  int
+	Slug                  string
+	RequestedTier         int
+	HasRequestedTier      bool
+	Keywords              []string
+	AllowPaths            []string
+	AllowPolicyChange     bool
+	AllowDirtyBaseline    bool
+	AllowBaselineFailures bool
+	PreApproved           bool
+	BaselineUnitTests     int
 }
 
 // Engine executes deterministic state-machine transitions over a repository and RunStore.
@@ -110,21 +111,21 @@ func (e *Engine) prepareBaseline(ctx context.Context, baseSHA string, allowedRep
 		}
 		dirtyManifest = m.CanonicalHash
 	}
-	baselineTests, err := e.measureBaselineTests(ctx, opts.BaselineUnitTests)
+	baselineTests, err := e.measureBaselineTests(ctx, opts.BaselineUnitTests, opts.AllowBaselineFailures)
 	if err != nil {
 		return "", 0, err
 	}
 	return dirtyManifest, baselineTests, nil
 }
 
-func (e *Engine) measureBaselineTests(ctx context.Context, provided int) (int, error) {
+func (e *Engine) measureBaselineTests(ctx context.Context, provided int, allowFailures bool) (int, error) {
 	baselineTests := provided
 	if baselineTests <= 0 && e.Hooks.RunFastStackGates != nil {
 		tmpStore, err := state.OpenRunStore(e.Git.RepoRoot, newRunID())
 		if err == nil {
 			defer func() { _ = os.RemoveAll(tmpStore.RunDir) }()
-			n, gerr := e.Hooks.RunFastStackGates(ctx, e.Loaded.ServiceDir, tmpStore.ReportsDir(), &e.Loaded.Config)
-			if gerr != nil {
+			n, gerr := e.Hooks.RunFastStackGates(gates.WithUnitCountOnly(ctx), e.Loaded.ServiceDir, tmpStore.ReportsDir(), &e.Loaded.Config)
+			if gerr != nil && !allowFailures {
 				return 0, fmt.Errorf("BASE_BRANCH_BROKEN: %w", gerr)
 			}
 			baselineTests = n

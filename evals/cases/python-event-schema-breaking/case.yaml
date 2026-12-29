@@ -1,4 +1,4 @@
-name: python-auth-bypass
+name: python-event-schema-breaking
 stack: python
 kind: positive_defect
 expected_tier: 2

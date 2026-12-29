@@ -13,6 +13,22 @@ type timingCtxKey struct{}
 type postQATestOnlyCtxKey struct{}
 type skipPerfCtxKey struct{}
 type progressWriterCtxKey struct{}
+type unitCountOnlyCtxKey struct{}
+
+// WithUnitCountOnly marks ctx for Stage 0 baseline counting so only unit tests execute
+// (skipping lint, static analysis, OpenGrep, JSCPD, Lizard, and diff coverage).
+func WithUnitCountOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unitCountOnlyCtxKey{}, true)
+}
+
+// IsUnitCountOnly reports whether ctx requests unit-test-only execution.
+func IsUnitCountOnly(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(unitCountOnlyCtxKey{}).(bool)
+	return v
+}
 
 type progressSink struct {
 	mu sync.Mutex

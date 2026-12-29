@@ -230,10 +230,10 @@ channels:
 	if !HasContractOrPolicyTargets(ScannerContext{ServiceRelDir: ".", Entries: []state.ChangedEntry{{Path: "infra/k8s.yaml", Status: "M"}}}, &config.RepoConfig{InfraPaths: []string{"infra/*.yaml"}}) {
 		t.Fatal("expected InfraPaths target match")
 	}
-	if err := RunSQLMigrationPolicy(t.Context(), ScannerContext{}, "", ""); err != nil {
+	if err := RunSQLMigrationPolicyWithDialect(t.Context(), ScannerContext{}, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunSQLMigrationPolicy(t.Context(), ScannerContext{Entries: []state.ChangedEntry{{Path: "README.md", Status: "M"}}}, "", "db/migrations"); err != nil {
+	if err := RunSQLMigrationPolicyWithDialect(t.Context(), ScannerContext{Entries: []state.ChangedEntry{{Path: "README.md", Status: "M"}}}, "", "db/migrations", ""); err != nil {
 		t.Fatal(err)
 	}
 	if d := detectSQLDialect("", ".", nil, "MySQL"); d != "mysql" {

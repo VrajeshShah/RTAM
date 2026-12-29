@@ -207,21 +207,3 @@ func VerifyManifestInvariance(ctx context.Context, req InvarianceReq) (*state.Ma
 	}
 	return cur, nil
 }
-
-// RunShellCommand executes a configured commands.* override with RTAM_REPORTS_DIR exported.
-func RunShellCommand(ctx context.Context, workDir, reportsDir, baseSHA, command string) ([]byte, error) {
-	if strings.TrimSpace(command) == "" {
-		return nil, nil
-	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir = workDir
-	cmd.Env = append(os.Environ(),
-		"RTAM_REPORTS_DIR="+reportsDir,
-		"BASE_SHA="+baseSHA,
-	)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	return out.Bytes(), err
-}

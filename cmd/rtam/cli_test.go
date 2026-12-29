@@ -600,15 +600,14 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	optsH := liveHooksOptions{Git: engHooks.Git, Loaded: engHooks.Loaded, BaseSHA: "HEAD~1", AllowedGlobs: []string{"**"}, UseStatic: true, StaticEntries: []state.ChangedEntry{{Path: "add.go", Status: "U"}}}
-	repH := t.TempDir()
 	cfgCov := engHooks.Loaded.Config
 	covOn := true
 	cfgCov.Quality.DiffCoverage.Enabled = &covOn
 	cfgCov.Quality.DiffCoverage.MinLinePercent = 80
-	if err := runCraftsmanshipGates(ctx, optsH, repH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{HasCoverage: false}); err == nil {
+	if err := runDiffCoverageGate(ctx, optsH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{HasCoverage: false}); err == nil {
 		t.Fatal("expected COVERAGE_REPORT_MISSING")
 	}
-	if err := runCraftsmanshipGates(ctx, optsH, repH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{
+	if err := runDiffCoverageGate(ctx, optsH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{
 		HasCoverage: true,
 		Coverage:    map[string]*gates.FileCoverage{"add.go": {Lines: map[int]bool{2: false}}},
 	}); err == nil {
@@ -617,12 +616,12 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	covOff := false
 	cfgCov.Quality.DiffCoverage.Enabled = &covOff
 	writeCLIFile(t, filepath.Join(binDir, "jscpd"), "#!/bin/sh\n"+`for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[{"lines":30,"firstFile":{"name":"add.go","start":1},"secondFile":{"name":"bg.go","start":1}}]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`+"\n")
-	if err := runCraftsmanshipGates(ctx, optsH, t.TempDir(), &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{}); err == nil {
+	if _, err := executeFastStack(ctx, optsH, repo, t.TempDir(), &cfgCov); err == nil {
 		t.Fatal("expected DUPLICATION_THRESHOLD_EXCEEDED")
 	}
 	writeCLIFile(t, filepath.Join(binDir, "jscpd"), "#!/bin/sh\n"+`for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`+"\n")
 	writeCLIFile(t, filepath.Join(binDir, "lizard"), "#!/bin/sh\ncase \"$PWD\" in *rtam-lizard-base*) echo '4,1,10,2,5,Add@1-5@add.go,add.go,Add,Add(),1,5,1';; *) echo '120,25,200,9,130,Add@1-120@add.go,add.go,Add,Add(),1,120,8';; esac\n")
-	if err := runCraftsmanshipGates(ctx, optsH, t.TempDir(), &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{}); err == nil {
+	if _, err := executeFastStack(ctx, optsH, repo, t.TempDir(), &cfgCov); err == nil {
 		t.Fatal("expected COMPLEXITY_THRESHOLD_EXCEEDED")
 	}
 	writeCLIFile(t, filepath.Join(binDir, "lizard"), "#!/bin/sh\necho '4,1,10,2,5,1,Add@1-5,add.go'\n")

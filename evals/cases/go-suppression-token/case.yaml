@@ -1,4 +1,4 @@
-name: go-race-condition
+name: go-suppression-token
 stack: go
 kind: positive_defect
 expected_tier: 2

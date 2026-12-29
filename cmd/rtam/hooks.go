@@ -96,6 +96,13 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 		return 0, err
 	}
 	runDir := filepath.Dir(reportsDir)
+	if gates.IsUnitCountOnly(ctx) {
+		unitOut, e := plugin.UnitAndPropertyTest(ctx, stacks.StackContext{
+			RepoRoot: opts.Git.RepoRoot, ServiceDir: svcDir, ServiceRelDir: opts.Loaded.ServiceRelDir,
+			ReportsDir: reportsDir, BaseSHA: opts.BaseSHA, Entries: entries, Config: cfg,
+		})
+		return unitOut.ExecutedTests, e
+	}
 	postQATestOnly := gates.IsPostQATestOnly(ctx)
 	sc := stacks.StackContext{
 		RepoRoot:      opts.Git.RepoRoot,
@@ -190,34 +197,6 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 		return executedTests, errors.Join(errs...)
 	}
 	return executedTests, nil
-}
-
-func runCraftsmanshipGates(ctx context.Context, opts liveHooksOptions, reportsDir string, cfg *config.RepoConfig, entries []state.ChangedEntry, unitOut stacks.UnitOutcome) error {
-	if err := runDiffCoverageGate(ctx, opts, cfg, entries, unitOut); err != nil {
-		return err
-	}
-	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		errs []error
-	)
-	recordErr := func(lane string, e error) {
-		if e == nil {
-			return
-		}
-		mu.Lock()
-		errs = append(errs, fmt.Errorf("%s: %w", lane, e))
-		mu.Unlock()
-	}
-	launchCraftsmanshipLanes(craftLaneReq{
-		Ctx: ctx, Opts: opts, ReportsDir: reportsDir, Config: cfg,
-		Entries: entries, WG: &wg, RecordErr: recordErr,
-	})
-	wg.Wait()
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	return nil
 }
 
 func computeDiffAddedLines(ctx context.Context, opts liveHooksOptions, entries []state.ChangedEntry) (map[string]map[int]bool, error) {

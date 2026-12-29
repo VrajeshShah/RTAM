@@ -124,15 +124,6 @@ func TestLizardLegacyNonRegressionRenameAndJSCPD(t *testing.T) {
 		t.Fatalf("expected JSCPD failure on 30-line clone, got %+v %v", dupRes, err)
 	}
 
-	// Dead-code filtering to diff lines only.
-	diags := FilterDeadCodeByDiff([]DeadCodeDiagnostic{
-		{File: "svc.go", Line: 5, Message: "old unused"},
-		{File: "svc.go", Line: 10, Message: "new unused"},
-	}, added)
-	if len(diags) != 1 || diags[0].Line != 10 {
-		t.Fatalf("expected only line 10 dead-code diag, got %+v", diags)
-	}
-
 	// Legacy regression across all 4 metrics + ceiling checks + suffix matchers.
 	baseLegacy := LizardFunction{File: "svc.go", Function: "Old", StartLine: 1, EndLine: 100, CCN: 20, NLOC: 90, Params: 7, Nesting: 5, HasNesting: true}
 	regLegacy := LizardFunction{File: "svc.go", Function: "Old", StartLine: 1, EndLine: 120, CCN: 22, NLOC: 95, Params: 8, Nesting: 6, HasNesting: true}

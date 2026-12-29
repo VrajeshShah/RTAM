@@ -570,8 +570,12 @@ test_%s_denies_violation if {
 	if err := os.MkdirAll(afterDir, 0o755); err != nil {
 		return nil, err
 	}
-	caseYAML := fmt.Sprintf("name: incident-%s\nstack: go\nkind: positive_defect\nexpected_tier: 1\nexpected_outcome: FAIL\nexpected_reason: SUPPRESSION_TOKEN_DETECTED\nincident_id: %s\n",
-		cleanSlug, strconv.Quote(incidentID))
+	expectedReason := "SUPPRESSION_TOKEN_DETECTED"
+	if ruleType == "rego" {
+		expectedReason = "OPA_POLICY_VIOLATION"
+	}
+	caseYAML := fmt.Sprintf("name: incident-%s\nstack: go\nkind: positive_defect\nexpected_tier: 1\nexpected_outcome: FAIL\nexpected_reason: %s\nincident_id: %s\n",
+		cleanSlug, expectedReason, strconv.Quote(incidentID))
 	if err := os.WriteFile(filepath.Join(evalDir, "case.yaml"), []byte(caseYAML), 0o644); err != nil {
 		return nil, err
 	}

@@ -1,4 +1,7 @@
-# RTAM (ऋतम् · R̥tam) — Unified Requirements & Architecture Specification (v1.3.2)
+# RTAM (ऋतम् · R̥tam) — Unified Requirements & Architecture Specification (v1.3.2 Historical Baseline)
+
+> [!NOTE]
+> **Historical baseline:** This document captures the frozen `v1.3.2` Milestone 1 specification. Current `v1.8.0` behavior (5 stacks including TypeScript/JS, 3 role images `rtam-gates-{core,dast,ui}`, unified `~/.rtam/projects/<project_id>/`, canonical `rtam run <step>`, unified `approve` cards, UI design flow, `rtam epic`, and `rtam scan --debt`) is documented in `README.md`, `CHANGELOG.md`, and `templates/skills/rtam/SKILL.md`.
 
 > **Deterministic Governance for AI-Generated Software.**
 >
