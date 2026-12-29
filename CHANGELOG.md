@@ -4,6 +4,9 @@ All notable changes to RTAM are documented in this file.
 
 ## [1.8.1] - 2026-12-29
 
+### Added
+- **Expanded curated MIT OpenGrep ruleset (47 → 67 rules)** across Go (`http.ListenAndServe`, `template.HTML`), Python (`yaml.load`, `httpx` timeout, `marshal`, `jwt` `verify_signature=False`, `tempfile.mktemp`), TypeScript/JS (`spawn`/`execFile` `shell: true`, `NODE_TLS_REJECT_UNAUTHORIZED = "0"`, `insertAdjacentHTML`, `postMessage(..., "*")`, `httpOnly: false`), Java (`ObjectInputStream`, `ScriptEngine.eval`, empty `checkServerTrusted`, MD5/SHA-1), and C# (`UseShellExecute = true`, MD5/SHA-1, `ExecuteSqlRaw`/`FromSqlRaw` concat, `XmlUrlResolver`), with paired `bad`/`good` fixtures in `evals/opengrep-fixtures/` verified at 0 false positives.
+
 ### Fixed
 - **CI TS smoke (`ci.yml`):** added missing `security-verdict.json` for Tier 1+ `rtam run audit`.
 - **Honest `has_sql` capability detection (`capabilities.go`):** require `contracts.migrations` path to exist on disk before flagging `has_sql: true` on non-SQL repos.

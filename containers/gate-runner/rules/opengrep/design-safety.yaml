@@ -144,3 +144,120 @@ rules:
     pattern-either:
       - pattern: xml.etree.ElementTree.parse(...)
       - pattern: xml.etree.ElementTree.fromstring(...)
+
+  - id: rtam-go-http-listenandserve-no-timeout
+    languages: [go]
+    severity: WARNING
+    message: "http.ListenAndServe omits ReadHeaderTimeout/ReadTimeout (Slowloris DoS); use http.Server with explicit timeouts."
+    pattern-either:
+      - pattern: http.ListenAndServe(...)
+      - pattern: http.ListenAndServeTLS(...)
+
+  - id: rtam-go-template-unescaped-html
+    languages: [go]
+    severity: WARNING
+    message: "template.HTML bypasses html/template auto-escaping; ensure content is strictly trusted or sanitized."
+    patterns:
+      - pattern: template.HTML($X)
+      - pattern-not: template.HTML("...")
+
+  - id: rtam-python-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: "yaml.load without SafeLoader enables arbitrary code execution; use yaml.safe_load."
+    patterns:
+      - pattern-either:
+          - pattern: yaml.load($DATA)
+          - pattern: yaml.load($DATA, Loader=yaml.Loader)
+          - pattern: yaml.load($DATA, Loader=yaml.FullLoader)
+          - pattern: yaml.load($DATA, Loader=yaml.UnsafeLoader)
+          - pattern: yaml.unsafe_load(...)
+
+  - id: rtam-python-httpx-no-timeout
+    languages: [python]
+    severity: WARNING
+    message: "Outbound httpx call should specify an explicit timeout."
+    patterns:
+      - pattern-either:
+          - pattern: httpx.get($URL, ...)
+          - pattern: httpx.post($URL, ...)
+      - pattern-not: "httpx.$METHOD($URL, ..., timeout=$T, ...)"
+
+  - id: rtam-python-marshal-unsafe
+    languages: [python]
+    severity: ERROR
+    message: "Avoid marshal.load/loads on untrusted data (not safe against malicious payloads)."
+    pattern-either:
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+
+  - id: rtam-python-jwt-no-verify
+    languages: [python]
+    severity: ERROR
+    message: "Do not disable JWT signature verification via verify_signature=False."
+    pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+
+  - id: rtam-python-tempfile-mktemp
+    languages: [python]
+    severity: WARNING
+    message: "tempfile.mktemp has a TOCTOU race condition; use tempfile.mkstemp or NamedTemporaryFile."
+    pattern: tempfile.mktemp(...)
+
+  - id: rtam-java-object-input-stream
+    languages: [java]
+    severity: WARNING
+    message: "ObjectInputStream deserialization is unsafe on untrusted input; use an allowlist ObjectInputFilter or JSON."
+    pattern: new ObjectInputStream(...)
+
+  - id: rtam-java-script-engine-eval
+    languages: [java]
+    severity: WARNING
+    message: "Avoid dynamic script evaluation via ScriptEngine.eval on untrusted input."
+    pattern: (ScriptEngine $E).eval(...)
+
+  - id: rtam-java-empty-trust-manager
+    languages: [java]
+    severity: ERROR
+    message: "Empty checkServerTrusted disables TLS certificate validation (MITM risk)."
+    pattern: |
+      public void checkServerTrusted($A $X, $B $Y) {
+      }
+
+  - id: rtam-java-weak-crypto
+    languages: [java]
+    severity: WARNING
+    message: "Avoid MD5/SHA-1 for security-sensitive hashing; use SHA-256 or stronger."
+    pattern-either:
+      - pattern: MessageDigest.getInstance("MD5")
+      - pattern: MessageDigest.getInstance("SHA-1")
+      - pattern: MessageDigest.getInstance("SHA1")
+
+  - id: rtam-csharp-process-shell-execute
+    languages: [csharp]
+    severity: WARNING
+    message: "Avoid UseShellExecute = true when starting processes; disable shell execution and pass explicit arguments."
+    pattern: "UseShellExecute = true"
+
+  - id: rtam-csharp-weak-crypto
+    languages: [csharp]
+    severity: WARNING
+    message: "Avoid MD5/SHA-1 for security-sensitive hashing; use SHA256.Create() or stronger."
+    pattern-either:
+      - pattern: MD5.Create()
+      - pattern: SHA1.Create()
+      - pattern: new MD5CryptoServiceProvider()
+      - pattern: new SHA1CryptoServiceProvider()
+
+  - id: rtam-csharp-ef-raw-sql-concat
+    languages: [csharp]
+    severity: ERROR
+    message: "Do not concatenate strings into raw SQL APIs; use FromSqlInterpolated or parameterized commands."
+    pattern-either:
+      - pattern: $DB.ExecuteSqlRaw($A + $B, ...)
+      - pattern: $DB.FromSqlRaw($A + $B, ...)
+
+  - id: rtam-csharp-xml-resolver-xxe
+    languages: [csharp]
+    severity: ERROR
+    message: "Setting XmlResolver = new XmlUrlResolver() enables XXE; set XmlResolver = null."
+    pattern: "XmlResolver = new XmlUrlResolver()"

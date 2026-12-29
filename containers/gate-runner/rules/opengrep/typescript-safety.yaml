@@ -78,3 +78,38 @@ rules:
         - "*.vue"
     message: "Avoid raw HTML injection via v-html in Vue templates unless strictly sanitized."
     pattern-regex: "\\bv-html\\s*="
+
+  - id: rtam-ts-spawn-shell-true
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Avoid shell: true in spawn/spawnSync/execFile; pass an explicit argument array without a shell."
+    pattern-either:
+      - pattern: "spawn($CMD, $ARGS, { ..., shell: true, ... })"
+      - pattern: "spawnSync($CMD, $ARGS, { ..., shell: true, ... })"
+      - pattern: "execFile($CMD, $ARGS, { ..., shell: true, ... })"
+
+  - id: rtam-ts-node-tls-env-disabled
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not disable TLS verification via process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'."
+    pattern-either:
+      - pattern: 'process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"'
+      - pattern: "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'"
+
+  - id: rtam-ts-insert-adjacent-html
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Avoid insertAdjacentHTML with untrusted strings (XSS risk); use safe DOM APIs."
+    pattern: $EL.insertAdjacentHTML(...)
+
+  - id: rtam-ts-postmessage-wildcard
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "Avoid postMessage with wildcard targetOrigin '*'; specify an explicit origin."
+    pattern: $WIN.postMessage($DATA, "*")
+
+  - id: rtam-ts-insecure-cookie
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "Avoid setting httpOnly: false on cookies (exposes session cookies to XSS)."
+    pattern: "{ ..., httpOnly: false, ... }"

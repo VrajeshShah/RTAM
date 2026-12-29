@@ -106,8 +106,28 @@ jobs:
           assert all(not f.startswith("good.") for f, _ in hits), f"false positive on good fixture: {hits}"
           want = {
               ("bad.go", "rtam-go-http-client-no-timeout"),
+              ("bad.go", "rtam-go-http-listenandserve-no-timeout"),
+              ("bad.go", "rtam-go-template-unescaped-html"),
               ("bad.py", "rtam-python-bare-except-pass"),
+              ("bad.py", "rtam-python-yaml-unsafe-load"),
+              ("bad.py", "rtam-python-httpx-no-timeout"),
+              ("bad.py", "rtam-python-marshal-unsafe"),
+              ("bad.py", "rtam-python-jwt-no-verify"),
+              ("bad.py", "rtam-python-tempfile-mktemp"),
               ("bad.ts", "rtam-ts-insecure-tls"),
+              ("bad.ts", "rtam-ts-spawn-shell-true"),
+              ("bad.ts", "rtam-ts-node-tls-env-disabled"),
+              ("bad.ts", "rtam-ts-insert-adjacent-html"),
+              ("bad.ts", "rtam-ts-postmessage-wildcard"),
+              ("bad.ts", "rtam-ts-insecure-cookie"),
+              ("bad.java", "rtam-java-object-input-stream"),
+              ("bad.java", "rtam-java-script-engine-eval"),
+              ("bad.java", "rtam-java-empty-trust-manager"),
+              ("bad.java", "rtam-java-weak-crypto"),
+              ("bad.cs", "rtam-csharp-process-shell-execute"),
+              ("bad.cs", "rtam-csharp-weak-crypto"),
+              ("bad.cs", "rtam-csharp-ef-raw-sql-concat"),
+              ("bad.cs", "rtam-csharp-xml-resolver-xxe"),
               ("bad.sql", "rtam-sql-select-star-multiline"),
           }
           missing = want - hits
