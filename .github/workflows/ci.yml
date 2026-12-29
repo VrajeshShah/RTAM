@@ -21,10 +21,24 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run vet, race tests, and build
+      - name: Run vet, lint, race tests with coverage floor, and build
         run: |
           make vet
-          make test-race
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          golangci-lint run ./...
+          go test -race -count=1 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+          python3 -c '
+          import re, subprocess, sys
+          out = subprocess.check_output(["go", "tool", "cover", "-func=coverage.out"], text=True)
+          m = re.search(r"total:\s+\(statements\)\s+([0-9.]+)%", out)
+          pct = float(m.group(1))
+          print(f"Total statement coverage: {pct:.1f}%")
+          if pct < 75.0:
+              print(f"ERROR: total coverage {pct:.1f}% < 75.0% floor", file=sys.stderr)
+              sys.exit(1)
+          '
+          rm -f coverage.out
           make build
 
       - name: Run deterministic golden evals
@@ -68,8 +82,37 @@ jobs:
           docker run --rm rtam-gates-core:ci sh -c "lizard --version && jscpd --version"
           docker run --rm rtam-gates-dast:ci sh -c "schemathesis --version && nuclei -version"
 
-      - name: Run OPA / Conftest policy unit tests
-        run: docker run --rm -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates-core:ci conftest verify -p /policies
+      - name: Run OPA / Conftest policy unit tests and overlay smoke
+        run: |
+          docker run --rm -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates-core:ci conftest verify -p /policies
+          TMPP="$(mktemp -d)"
+          trap 'rm -rf "$TMPP"' EXIT
+          cp "${{ github.workspace }}/policies/"*.rego "$TMPP/"
+          rm -f "$TMPP/"*_test.rego
+          printf 'package main\nimport rego.v1\ndeny contains msg if { input.kind == "SmokeIncidentBlocked"; msg := "incident overlay active" }\n' > "$TMPP/incident-smoke.rego"
+          printf '{"kind":"SmokeIncidentBlocked"}\n' > "$TMPP/sample.json"
+          if docker run --rm -v "$TMPP:/policies:ro" rtam-gates-core:ci conftest test --parser json -p /policies /policies/sample.json; then
+            echo "ERROR: incident overlay rego did not fail as expected" >&2
+            exit 1
+          fi
+
+      - name: Run OpenGrep fixture suite (positive & negative cases)
+        run: |
+          docker run --rm -v "${{ github.workspace }}/evals/opengrep-fixtures:/fx:ro" -v "${{ github.workspace }}/containers/gate-runner/rules/opengrep:/rules:ro" rtam-gates-core:ci opengrep scan --config /rules --json --quiet /fx | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          hits = {(r["path"].split("/")[-1], r["check_id"].split(".")[-1]) for r in d["results"]}
+          print("Fixture hits:", sorted(hits))
+          assert all(not f.startswith("good.") for f, _ in hits), f"false positive on good fixture: {hits}"
+          want = {
+              ("bad.go", "rtam-go-http-client-no-timeout"),
+              ("bad.py", "rtam-python-bare-except-pass"),
+              ("bad.ts", "rtam-ts-insecure-tls"),
+              ("bad.sql", "rtam-sql-select-star-multiline"),
+          }
+          missing = want - hits
+          assert not missing, f"missing expected hits: {missing} (got {hits})"
+          '
 
       - name: Run OpenGrep, Gitleaks, JSCPD & OSV across entire repo
         run: |
@@ -202,20 +245,16 @@ jobs:
           cat > tsconfig.json <<'EOF'
           {"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","strict":true,"noEmit":true},"include":["src"]}
           EOF
-          cat > rtam.yaml <<'EOF'
-          schema_version: 1
-          stack: typescript
-          gate_images:
-            core: "rtam-gates-core:ci"
-          service:
-            type: library
-            exposed_surfaces: ["none"]
-          test_paths: ["src/**/*.test.ts"]
-          manifest:
-            excluded_build_dirs: ["node_modules"]
-          commands:
-            lint: "true"
-          EOF
+          "$RTAM_BIN" init --team --type library --root "$TS_DIR"
+          python3 -c '
+          import sys
+          p = sys.argv[1]
+          txt = open(p).read()
+          assert "commands:" in txt
+          txt = txt.replace("commands:\n", "commands:\n  lint: \"true\"\n", 1)
+          txt += "\ngate_images:\n  core: \"rtam-gates-core:ci\"\n"
+          open(p, "w").write(txt)
+          ' "$TS_DIR/rtam.yaml"
           mkdir -p src
           printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\n' > src/add.ts
           printf 'import { describe, expect, it } from "vitest";\nimport { add } from "./add";\ndescribe("add", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); });\n' > src/add.test.ts
@@ -226,8 +265,16 @@ jobs:
           printf '{"schema_version":1,"proposed_tier":0,"target_files":["src/add.ts"],"contracts_touched":[],"downstream_callers":[],"n1_deploy_invariants":["n/a"],"non_functional_budgets":{"timeout_ms":1000},"behavioral_acceptance_criteria":[{"given":"a","when":"b","then":"c"},{"given":"d","when":"e","then":"f"},{"given":"g","when":"h","then":"i"}],"blocking_ambiguities":[]}\n' > "$RUN_DIR/impact-map.json"
           "$RTAM_BIN" run architect --run-id "$RUN_ID" --root "$TS_DIR" --json
           printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function mul(a: number, b: number): number {\n  return a * b;\n}\n' > src/add.ts
-          printf 'import { describe, expect, it } from "vitest";\nimport { add, mul } from "./add";\ndescribe("math", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); it("muls", () => { expect(mul(2, 3)).toBe(6); }); });\n' > src/add.test.ts
+          printf 'export const extra = 1;\n' > src/extra.ts
+          printf 'import { describe, expect, it } from "vitest";\nimport { add, mul } from "./add";\nimport { extra } from "./extra";\ndescribe("math", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); it("muls", () => { expect(mul(2, 3)).toBe(6); }); it("extra", () => { expect(extra).toBe(1); }); });\n' > src/add.test.ts
+          "$RTAM_BIN" run scope-add --run-id "$RUN_ID" --files "src/extra.ts" --reason "smoke test scope expansion" --root "$TS_DIR" --json
           "$RTAM_BIN" run fast --run-id "$RUN_ID" --root "$TS_DIR" --json
+          "$RTAM_BIN" run full --run-id "$RUN_ID" --root "$TS_DIR" --json
+          printf '{"schema_version":1,"auditor":"spec-auditor","status":"APPROVED","findings":[]}\n' > "$RUN_DIR/spec-verdict.json"
+          "$RTAM_BIN" run audit --run-id "$RUN_ID" --root "$TS_DIR" --json
+          git add -A && git commit -qm "feat: add mul and extra"
+          "$RTAM_BIN" run commit --run-id "$RUN_ID" --root "$TS_DIR" --json
+          python3 -c 'import json,sys; ev=json.load(open(sys.argv[1])); assert len(ev.get("expanded_scope",[]))==1, ev' "$RUN_DIR/evidence.json"
 
       - name: Smoke test real Dockerfile.dast on Core + DAST images (zero orphans)
         run: |

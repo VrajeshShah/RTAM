@@ -276,7 +276,7 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 	}
 	return &Response{
 		OK: true, RunID: updated.RunID, RunDir: store.RunDir,
-		Stage: "approve-breaking", Status: "APPROVED", Tier: updated.Tier,
+		Stage: "approve", Status: "APPROVED", Tier: updated.Tier,
 		NextStep: "rtam run full --run-id " + updated.RunID,
 	}, nil
 }

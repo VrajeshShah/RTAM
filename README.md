@@ -153,6 +153,7 @@ RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` ven
 Deterministic gates eliminate high-frequency mechanical defects (secrets, CVEs, license violations, common OWASP/CWE patterns, complexity regressions, copy-paste duplication, contract breaks, destructive SQL/IaC/Dockerfile flaws, weak tests via mutation, and basic DAST issues). They **do not** prove absence of domain/business-logic bugs, subtle object-level authorization flaws, cross-service distributed race conditions, or production config/IAM mistakes — keep human PR review, strong integration tests, and runtime observability active.
 
 ## Documentation
+* [FAQ (Executive, Director & Engineering Guide)](docs/faq.md)
 * [Full Requirements & Architecture Specification](requirements.md)
 * [Architecture & Threat Model](docs/architecture.md)
 * [Security Policy](SECURITY.md)

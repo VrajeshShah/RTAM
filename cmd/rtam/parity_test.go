@@ -61,3 +61,52 @@ func TestRunUsageAndSkillParity(t *testing.T) {
 		}
 	}
 }
+
+func TestNoLegacyPathsOrRemovedFlags(t *testing.T) {
+	forbidden := []struct {
+		needle string
+		reason string
+	}{
+		{"~/.rtam/configs", "legacy pre-v1.8.0 config path"},
+		{"~/.rtam/runs", "legacy pre-v1.8.0 runs path"},
+		{"~/.rtam/wiki", "legacy pre-v1.8.0 wiki path"},
+		{"approve-breaking", "removed v1.8.0 alias (use `rtam run approve`)"},
+		{"--with-skill", "removed flag (skills install at user level only)"},
+		{"rtam verify-commit", "removed flat alias (use `rtam run commit`)"},
+		{"rtam approve-deps", "removed flat alias (use `rtam run approve`)"},
+		{"rtam run eval [--full]", "non-existent eval --full flag"},
+		{"rtam run evidence --run-id", "invalid evidence command (use `rtam run evidence export --output`)"},
+	}
+	roots := []string{
+		filepath.Join("..", "..", "templates", "skills"),
+		filepath.Join("..", "..", "cmd"),
+		filepath.Join("..", "..", "internal"),
+	}
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return werr
+			}
+			if strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			if !strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, ".md") {
+				return nil
+			}
+			raw, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			text := string(raw)
+			for _, f := range forbidden {
+				if strings.Contains(text, f.needle) {
+					t.Errorf("%s contains forbidden %q (%s)", p, f.needle, f.reason)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
