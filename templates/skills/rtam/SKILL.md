@@ -72,7 +72,7 @@ All per-project state lives under a single directory: `~/.rtam/projects/<project
   3. `rtam epic check --epic-id <eid>`
   4. Loop `rtam epic next --epic-id <eid> --json` → run normal single-repo `rtam run` → `rtam epic complete --epic-id <eid> --id <mid> --run-id <rid> --commit <sha> --evidence <path>` (verified against real `COMPLETED` run; pass `--force` only if explicitly requested)
   5. `rtam epic evidence --epic-id <eid> --output <path>`
-* **Diagnostics & maintenance:** `rtam run context --run-id <id> --json` (goal, targets, capabilities, wiki index, blast radius, slowest gates), `rtam run retro`, `rtam run wiki show|add|lint`, `rtam run evidence --run-id <id> --format json|md`, `rtam run doctor`, `rtam run clean`, `rtam run bootstrap`, `rtam run capture-rule`, `rtam run eval [--full] [--compare baseline.json]`, `rtam upgrade [--sync-skills-only]`, `rtam uninstall`.
+* **Diagnostics & maintenance:** `rtam run context --run-id <id> --json` (goal, targets, capabilities, wiki index, blast radius, slowest gates), `rtam run retro`, `rtam run wiki show|add|lint`, `rtam run evidence export --run-id <id> --output <path> [--format json|md]`, `rtam run doctor`, `rtam run clean`, `rtam run bootstrap`, `rtam run capture-rule`, `rtam run eval [--cases <dir>] [--compare baseline.json] [--json]`, `rtam upgrade [--sync-skills-only]`, `rtam uninstall`.
 
 ## Optional Runtime Checks (auto-skip when N/A or disabled)
 * `contracts.sql_fixture_db`: replays ordered SQLite table rebuilds against a temp fixture copy (asserts row-count parity + empty `PRAGMA foreign_key_check`; 0 ms when unset).

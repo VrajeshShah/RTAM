@@ -138,23 +138,30 @@ func fileSHA256Hex(dir, name string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func escapeMDCell(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return s
+}
+
 func renderGovernanceTables(b *strings.Builder, ev *EvidenceDoc) {
 	if len(ev.ApprovedApprovals) > 0 {
 		b.WriteString("\n## Human Approvals\n\n| ID | Scope | Risk | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
 		for _, a := range ev.ApprovedApprovals {
-			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", a.ApprovalID, a.Scope, a.Risk, a.Reason, a.Actor)
+			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", escapeMDCell(a.ApprovalID), escapeMDCell(a.Scope), escapeMDCell(a.Risk), escapeMDCell(a.Reason), escapeMDCell(a.Actor))
 		}
 	}
 	if len(ev.ApprovedBreakingWaivers) > 0 {
 		b.WriteString("\n## Approved Breaking Changes\n\n| Scope | File | Fingerprint | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
 		for _, w := range ev.ApprovedBreakingWaivers {
-			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", w.Scope, w.FilePath, w.Fingerprint, w.Reason, w.Actor)
+			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", escapeMDCell(w.Scope), escapeMDCell(w.FilePath), escapeMDCell(w.Fingerprint), escapeMDCell(w.Reason), escapeMDCell(w.Actor))
 		}
 	}
 	if len(ev.ExpandedScope) > 0 {
 		b.WriteString("\n## Expanded Scope\n\n| Files | Reason | Added At |\n| :--- | :--- | :--- |\n")
 		for _, sc := range ev.ExpandedScope {
-			fmt.Fprintf(b, "| `%s` | %s | `%s` |\n", strings.Join(sc.Files, ", "), sc.Reason, sc.AddedAt)
+			fmt.Fprintf(b, "| `%s` | %s | `%s` |\n", escapeMDCell(strings.Join(sc.Files, ", ")), escapeMDCell(sc.Reason), escapeMDCell(sc.AddedAt))
 		}
 	}
 }

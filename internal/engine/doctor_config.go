@@ -40,7 +40,7 @@ func checkConfigResolution(repoRoot string) []DoctorCheck {
 	if !hasTeam && !hasPersonal {
 		return []DoctorCheck{{
 			Name: "config_resolution", Status: "WARN", TrustBoundary: "HOST",
-			Detail: "no rtam.yaml or personal ~/.rtam/configs/<repo_id>/rtam.yaml found (run `rtam init`)",
+			Detail: "no rtam.yaml or personal ~/.rtam/projects/<project_id>/config/rtam.yaml found (run `rtam init`)",
 		}}
 	}
 	if hasTeam && !hasPersonal {

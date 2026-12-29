@@ -30,10 +30,11 @@ func (DotnetPlugin) NativeSCA(ctx context.Context, sc StackContext) (GateStatus,
 
 func (DotnetPlugin) UnitAndPropertyTest(ctx context.Context, sc StackContext) (UnitOutcome, error) {
 	unitReport := filepath.Join(sc.ReportsDir, "unit.trx")
+	cleanStaleDotnetReports(sc.ReportsDir)
 
 	cmd := strings.TrimSpace(sc.Config.Commands.Unit)
 	if cmd == "" {
-		// Use --no-build when StaticAnalyze already built; omit fixed LogFileName collision via timestamped TRX glob.
+		// Use --results-directory with timestamped TRX glob; stale reports are purged above before each attempt.
 		cmd = fmt.Sprintf(`dotnet test --filter "Category!=Integration" --logger "trx" --results-directory "%s" --collect:"XPlat Code Coverage"`, sc.ReportsDir)
 	}
 	res, err := execOrDefault(sc).Run(ctx, sc.ServiceDir, sc.ReportsDir, sc.BaseSHA, 0, cmd)
@@ -101,6 +102,18 @@ func (DotnetPlugin) ArchFitness(ctx context.Context, sc StackContext) (GateStatu
 		return GateStatus{Status: "SKIPPED", Output: "no arch rules configured"}, nil
 	}
 	return runSimpleGate(ctx, sc, sc.Config.Commands.ArchFitness, "")
+}
+
+func cleanStaleDotnetReports(reportsDir string) {
+	for _, pattern := range []string{"*.trx", filepath.Join("*", "coverage.cobertura.xml")} {
+		matches, err := filepath.Glob(filepath.Join(reportsDir, pattern))
+		if err != nil {
+			continue
+		}
+		for _, p := range matches {
+			_ = os.Remove(p)
+		}
+	}
 }
 
 func collectDotnetTRXFiles(sc StackContext, fallback string) []string {

@@ -49,7 +49,7 @@ func CheckUIConsistencyDiff(repoRoot, serviceRelDir string, entries []state.Chan
 		warnings = append(warnings, checkSingleUIFile(uiCheckReq{
 			RepoRoot: repoRoot, ServiceRelDir: serviceRelDir,
 			TokensRel: tokensRel, PrimRel: primRel,
-			Entry: e, AddedLines: diffLines[norm], UI: cfg.UI,
+			Entry: e, AddedLines: diffLines[norm], Scoped: diffLines != nil, UI: cfg.UI,
 		})...)
 	}
 	return warnings, nil
@@ -62,6 +62,7 @@ type uiCheckReq struct {
 	PrimRel       string
 	Entry         state.ChangedEntry
 	AddedLines    map[int]bool
+	Scoped        bool
 	UI            config.UIConfig
 }
 
@@ -84,16 +85,19 @@ func checkSingleUIFile(req uiCheckReq) []string {
 	if err != nil {
 		return nil
 	}
-	content := filterAddedLinesContent(string(raw), req.AddedLines)
+	content := filterAddedLinesContent(string(raw), req.AddedLines, req.Scoped)
 	if content == "" {
 		return nil
 	}
 	return inspectUIContent(norm, rel, req.PrimRel, content, req.UI)
 }
 
-func filterAddedLinesContent(full string, added map[int]bool) string {
-	if len(added) == 0 {
+func filterAddedLinesContent(full string, added map[int]bool, scoped bool) string {
+	if !scoped {
 		return full
+	}
+	if len(added) == 0 {
+		return ""
 	}
 	lines := strings.Split(full, "\n")
 	var kept []string

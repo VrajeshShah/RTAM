@@ -221,3 +221,22 @@ func TestStackDefaultCommandsUnitReportsAndMutations(t *testing.T) {
 		t.Fatalf("expected lcov fallback coverage for src/bun.ts, got ok=%v cov=%+v", ok, cov)
 	}
 }
+
+func TestCleanStaleDotnetReports(t *testing.T) {
+	rep := t.TempDir()
+	staleTRX := filepath.Join(rep, "old-run.trx")
+	covSub := filepath.Join(rep, "guid-old")
+	if err := os.MkdirAll(covSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleCov := filepath.Join(covSub, "coverage.cobertura.xml")
+	_ = os.WriteFile(staleTRX, []byte("<TestRun/>"), 0o600)
+	_ = os.WriteFile(staleCov, []byte("<coverage/>"), 0o600)
+	cleanStaleDotnetReports(rep)
+	if _, err := os.Stat(staleTRX); !os.IsNotExist(err) {
+		t.Fatalf("expected stale trx removed, err=%v", err)
+	}
+	if _, err := os.Stat(staleCov); !os.IsNotExist(err) {
+		t.Fatalf("expected stale cobertura removed, err=%v", err)
+	}
+}

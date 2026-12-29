@@ -28,9 +28,11 @@ Download from [GitHub Releases](https://github.com/VrajeshShah/RTAM/releases) an
 - **Linux:** `rtam_linux_amd64` / `rtam_linux_arm64` (`sha256sum -c -`)
 - **Windows:** `rtam_windows_amd64.exe` (`Get-FileHash -Algorithm SHA256`)
 
-Optional — pull the multi-arch scanner container image from GHCR:
+Optional — pull the role-split scanner container images from GHCR:
 ```bash
-docker pull ghcr.io/vrajeshshah/rtam-gates:latest
+docker pull ghcr.io/vrajeshshah/rtam-gates-core:latest
+docker pull ghcr.io/vrajeshshah/rtam-gates-dast:latest
+docker pull ghcr.io/vrajeshshah/rtam-gates-ui:latest   # only if ui.runtime_enabled: true
 ```
 </details>
 
@@ -50,7 +52,7 @@ rtam run doctor
 rtam version
 
 # Initialize in a target repo (auto-detects http-api/grpc-api/cli; fails closed with NEEDS_SERVICE_PROFILE if unknown):
-# - Default: local-only config under ~/.rtam/configs/<repo_id>/rtam.yaml (zero files added to git)
+# - Default: local-only config under ~/.rtam/projects/<project_id>/config/rtam.yaml (zero files added to git)
 rtam init --root /path/to/service
 # - Team / CI mode: commit rtam.yaml inside the repository
 rtam init --team --root /path/to/service
@@ -68,22 +70,23 @@ rtam uninstall --remove-image
 ```
 
 ## Command Overview (`rtam --help`)
-Only **8 top-level commands** + one **`rtam run <step>`** namespace for AI agents & diagnostics:
+**9 top-level commands** + one **`rtam run <step>`** namespace for AI agents & diagnostics:
 - **Setup & maintenance:** `setup`, `init`, `upgrade`, `uninstall`, `version`
-- **Daily checks (human / CI):** `scan` (whole repo, no diff), `review` (PR diff + anti-downgrade check), `verify` (CI authoritative gate)
-- **AI agent & diagnostics:** `rtam run <step>` (`start`, `architect`, `answers`, `approve-deps`, `fast`, `full`, `audit`, `commit`, `evidence`, `clean`, `doctor`, `bootstrap`, `capture-rule`, `eval` — previous flat names remain quiet backward-compatible aliases)
+- **Daily checks (human / CI):** `scan` (whole repo, no diff; `--debt` for TODO/FIXME/HACK), `review` (PR diff + anti-downgrade check), `verify` (CI authoritative gate), `epic` (cross-repo milestone queue)
+- **AI agent & diagnostics:** `rtam run <step>` (`start`, `architect`, `answers`, `confirm`, `approve`, `scope-add`, `resume`, `fast`, `full`, `audit`, `commit`, `context`, `retro`, `wiki`, `evidence`, `clean`, `doctor`, `bootstrap`, `capture-rule`, `eval`)
 
 ## Three Core Workflows
 
 ### 1. Build a New Feature End-to-End (With Your AI Coding Agent)
-After `rtam setup` and `rtam init`, invoke the installed `rtam` skill in Claude, Antigravity, Copilot, or Codex. Under the hood, the agent orchestrates RTAM's durable, file-locked state machine stored outside the repo in `~/.rtam/runs/<repo_id>/<run_id>/`:
+After `rtam setup` and `rtam init`, invoke the installed `rtam` skill in Claude, Antigravity, Copilot, or Codex. Under the hood, the agent orchestrates RTAM's durable, file-locked state machine stored outside the repo in `~/.rtam/projects/<project_id>/runs/<run_id>/`:
 
 ```bash
 rtam run start --slug add-idempotency --keywords "payment,idempotency" --json
 rtam run architect --run-id <id> --json          # validates impact-map.json (read-only)
 rtam run answers --run-id <id> --file <path>     # only if NEEDS_CLARIFICATION
-rtam run fast --run-id <id> --json               # anti-cheat, gitleaks, lint, static, opengrep, unit, cov, jscpd, lizard
-rtam run approve-deps --run-id <id>              # only if NEEDS_DEPENDENCY_APPROVAL (lockfile changed)
+rtam run confirm --run-id <id>                   # Tier 1-2 intent confirmation (or --pre-approved on start)
+rtam run fast --run-id <id> --json               # anti-cheat, gitleaks, lint, static, opengrep, unit, cov, jscpd, lizard, ui_static
+rtam run approve --run-id <id> --approval-id <aid> --reason "..."  # only if NEEDS_APPROVAL / NEEDS_BREAKING_APPROVAL
 rtam run full --run-id <id> --json               # QA ownership, SCA/licenses, contracts/OPA, mutation, integration, DAST
 rtam run audit --run-id <id> --json              # validates blind spec + security audit verdicts
 git add -- <verified_files> && git commit -m "feat: add idempotency"
@@ -123,7 +126,7 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience, design-safety & concurre
 
 ## Stack Support & Prerequisites Matrix
 
-`rtam-gates` bundles language-agnostic scanners (`gitleaks`, `opengrep`, `osv-scanner`, `oasdiff`, `buf`, `conftest`, `nuclei`, `zap`, `lizard`, `schemathesis`, `jscpd`). Language SDKs and stack analyzers run on the host/CI:
+`rtam-gates-{core,dast,ui}` split language-agnostic scanners across minimal role images (`core`: `gitleaks`, `opengrep`, `osv-scanner`, `oasdiff`, `buf`, `conftest`, `lizard`, `jscpd`; `dast`: `nuclei`, `zap`, `schemathesis`; `ui`: Playwright + `@axe-core/playwright`). Language SDKs and stack analyzers run on the host/CI:
 
 | Stack | Lint & Format | Static Analysis | Native SCA | Unit / Coverage | Diff Mutation | Race / Concurrency | Host / Repo Requirements |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -135,8 +138,9 @@ Runs `gitleaks` (redacted), `opengrep` (MIT resilience, design-safety & concurre
 
 ## Built-In OpenGrep Rules (MIT) & OPA Policies
 RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` vendored):
-- `resilience.yaml`: outbound HTTP timeouts, swallowed errors/empty catches, C# sync-over-async, unbounded `SELECT *`.
-- `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{}` without `Timeout`), SQL injection (Python/Go/Java/C#), TLS verification bypass (Go/Python/C#), `subprocess(..., shell=True)`, weak hashes (`md5`/`sha1`), and XML/XXE factories.
+- `resilience.yaml`: outbound HTTP timeouts, swallowed errors/empty catches, C# sync-over-async.
+- `sql-safety.yaml`: `SELECT *`, `UPDATE`/`DELETE` without `WHERE`, leading-wildcard `LIKE '%...'`, and `ORDER BY RAND()/RANDOM()` on `*.sql` files.
+- `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{...}` without `Timeout`), SQL injection (Python/Go/Java/C#), TLS verification bypass (Go/Python/C#), `subprocess(..., shell=True)`, weak hashes (`md5`/`sha1`), and XML/XXE factories.
 - `concurrency-safety.yaml`: mutable `static` / module-global shared state warnings (Java non-`final` `static` + mutable `static final` collections/`SimpleDateFormat`, C# non-`readonly` `static` + mutable `static readonly` collections, Python `global`).
 - `typescript-safety.yaml`: `eval`/`new Function`, `child_process` `exec`/`execSync`, SQL template-literal interpolation, `innerHTML`/`outerHTML`/`document.write`/`dangerouslySetInnerHTML`, Svelte `{@html ...}`, Vue `v-html`, MD5/SHA-1 weak crypto, and `rejectUnauthorized: false`.
 - **OPA/Conftest Policies** ([policies/](policies/)):

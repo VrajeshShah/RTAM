@@ -271,7 +271,7 @@ channels:
 	cArgs := assembleContainerArgs(ContainerExecSpec{
 		Tool: "conftest", Image: "img:1", Stdin: []byte("{}"),
 		Mounts: []ContainerMount{{HostPath: "/tmp/pol", ContainerPath: "/policies", ReadOnly: true}},
-		Args:   []string{"conftest", "test", "--parser", "json", "-p", "/policies/sql_migrations.rego", "-"},
+		Args:   []string{"conftest", "test", "--parser", "json", "-p", "/policies", "-"},
 	}, "rtam-conftest-test")
 	if len(cArgs) == 0 {
 		t.Fatal("expected container conftest args")

@@ -1,6 +1,5 @@
 schema_version: 1
 stack: go
-owners: ["@platform-team"]
 # gate_images:  # optional @sha256 pins for --ci; omitted uses ghcr.io/vrajeshshah/rtam-gates-{core,dast,ui}:<rtam version>
 service:
   type: http-api

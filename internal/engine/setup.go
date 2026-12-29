@@ -274,16 +274,17 @@ func Uninstall(ctx context.Context, removeImage, removeBinary bool) (*UninstallR
 }
 
 func ensureNoActiveRunLocks(rtamHome string) error {
-	runsRoot := filepath.Join(rtamHome, "runs")
-	repoDirs, err := os.ReadDir(runsRoot)
+	projectsRoot := filepath.Join(rtamHome, "projects")
+	projDirs, err := os.ReadDir(projectsRoot)
 	if err != nil {
 		return nil
 	}
-	for _, rd := range repoDirs {
-		if !rd.IsDir() {
+	for _, pd := range projDirs {
+		if !pd.IsDir() {
 			continue
 		}
-		if err := checkRepoRunLocks(rtamHome, runsRoot, rd.Name()); err != nil {
+		runsRoot := filepath.Join(projectsRoot, pd.Name(), "runs")
+		if err := checkRepoRunLocks(rtamHome, runsRoot, pd.Name()); err != nil {
 			return err
 		}
 	}
@@ -291,8 +292,7 @@ func ensureNoActiveRunLocks(rtamHome string) error {
 }
 
 func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
-	repoPath := filepath.Join(runsRoot, repoID)
-	runDirs, err := os.ReadDir(repoPath)
+	runDirs, err := os.ReadDir(runsRoot)
 	if err != nil {
 		return nil
 	}
@@ -300,7 +300,7 @@ func checkRepoRunLocks(rtamHome, runsRoot, repoID string) error {
 		if !runEntry.IsDir() {
 			continue
 		}
-		runDir := filepath.Join(repoPath, runEntry.Name())
+		runDir := filepath.Join(runsRoot, runEntry.Name())
 		if _, err := os.Stat(filepath.Join(runDir, "run.lock")); os.IsNotExist(err) {
 			continue
 		}

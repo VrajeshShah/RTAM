@@ -11,6 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/rtam-dev/rtam/internal/config"
+	"github.com/rtam-dev/rtam/internal/state"
 )
 
 func TestPerformUpgradeLifecycleAndSkillSync(t *testing.T) {
@@ -153,5 +156,54 @@ func TestInstallStateSelfHealsMissingSkillsAndDoctorDetectsDrift(t *testing.T) {
 	checks = checkInstallStateAndSkills()
 	if checks[1].Status != "WARN" || !strings.Contains(checks[1].Detail, "claude:outdated") {
 		t.Fatalf("expected doctor skills WARN for outdated SKILL.md, got %+v", checks)
+	}
+}
+
+func TestEnsureNoActiveRunLocksProjectsLayout(t *testing.T) {
+	home := t.TempDir()
+	runDir := filepath.Join(home, "projects", "proj-abc", "runs", "run-1")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := &state.Store{RootDir: home, RepoID: "proj-abc", RunID: "run-1", RunDir: runDir}
+	unlock, err := store.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureNoActiveRunLocks(home); err == nil {
+		unlock()
+		t.Fatal("expected ensureNoActiveRunLocks to block active lock under projects/*/runs/")
+	}
+	unlock()
+	if err := ensureNoActiveRunLocks(home); err != nil {
+		t.Fatalf("expected unlocked run to pass, got %v", err)
+	}
+}
+
+func TestEvidenceSchemaAcceptsExpandedScopeAndEscapesMarkdown(t *testing.T) {
+	runDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(runDir, "spec-verdict.json"), []byte(`{"status":"PASS"}`), 0o600)
+	st := &state.RunState{
+		RunID: "run-ev-1", BaseSHA: "1111111", CommitSHA: "2222222", Tier: 2,
+		Audit:         "GREEN",
+		GateResults:   map[string]string{"unit": "PASS"},
+		ExpandedScope: []state.ExpandedScopeEntry{{Files: []string{"pkg/a.go"}, Reason: "need | helper\nline2", AddedAt: "2026-12-29T00:00:00Z"}},
+	}
+	ev, err := BuildEvidence(EvidenceInput{
+		State: st, Authority: "LOCAL_INFORMATIVE", CommitSHA: "2222222",
+		RTAMVersion: "1.8.0", RunDir: runDir,
+	})
+	if err != nil {
+		t.Fatalf("BuildEvidence with expanded_scope failed: %v", err)
+	}
+	if len(ev.AIAttestations) != 1 {
+		t.Fatalf("expected 1 AI attestation, got %v", ev.AIAttestations)
+	}
+	if err := config.ValidateValue("evidence.schema.json", ev); err != nil {
+		t.Fatalf("evidence with expanded_scope failed schema validation: %v", err)
+	}
+	md := RenderPREvidenceMarkdown(ev, nil)
+	if !strings.Contains(md, "## Expanded Scope") || !strings.Contains(md, `need \| helper line2`) {
+		t.Fatalf("expected escaped Expanded Scope table, got:\n%s", md)
 	}
 }

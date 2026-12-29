@@ -222,7 +222,7 @@ func verifyEpicMilestoneCompletion(ep *epic.Epic, mID, runID, commitSHA, evidenc
 		}
 	}
 	if runID == "" {
-		return nil
+		return errors.New("EPIC_RUN_REQUIRED: --run-id is required (pass --force to complete without verifying a run)")
 	}
 	repoPath := ""
 	for _, m := range ep.Milestones {
@@ -245,8 +245,18 @@ func verifyEpicMilestoneCompletion(ep *epic.Epic, mID, runID, commitSHA, evidenc
 	if st.Status != "COMPLETED" {
 		return fmt.Errorf("EPIC_RUN_NOT_COMPLETED: run %s status is %s (expected COMPLETED)", runID, st.Status)
 	}
-	if commitSHA != "" && st.CommitSHA != "" && !strings.HasPrefix(st.CommitSHA, commitSHA) && !strings.HasPrefix(commitSHA, st.CommitSHA) {
-		return fmt.Errorf("EPIC_COMMIT_MISMATCH: run %s recorded %s, got %s", runID, st.CommitSHA, commitSHA)
+	return checkEpicCommitMatch(runID, st.CommitSHA, commitSHA)
+}
+
+func checkEpicCommitMatch(runID, recorded, got string) error {
+	if got == "" || recorded == "" {
+		return nil
+	}
+	if len(got) < 7 {
+		return fmt.Errorf("EPIC_COMMIT_TOO_SHORT: commit SHA %q must be at least 7 chars", got)
+	}
+	if !strings.HasPrefix(recorded, got) && !strings.HasPrefix(got, recorded) {
+		return fmt.Errorf("EPIC_COMMIT_MISMATCH: run %s recorded %s, got %s", runID, recorded, got)
 	}
 	return nil
 }

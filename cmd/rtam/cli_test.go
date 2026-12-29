@@ -10,10 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/engine"
+	"github.com/rtam-dev/rtam/internal/epic"
 	"github.com/rtam-dev/rtam/internal/gates"
 	gateStacks "github.com/rtam-dev/rtam/internal/gates/stacks"
 	"github.com/rtam-dev/rtam/internal/state"
+	"github.com/rtam-dev/rtam/templates"
 )
 
 func setupFakeCLITools(t *testing.T, dir string) {
@@ -378,23 +381,8 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatalf("uninstall text mode failed: %v", err)
 	}
 
-	// Cover confirmTTYPrefix (char device mismatch + non-TTY pipe), resolveSetupInputs, cleanRuns, flag errors, and RunDependencyScan.
-	if err := confirmTTYPrefix("abcdef123456"); err == nil {
-		t.Fatal("expected confirmTTYPrefix error on test stdin")
-	}
+	// Cover resolveSetupInputs, cleanRuns, flag errors, and RunDependencyScan.
 	origStdin := os.Stdin
-	rPipeTTY, wPipeTTY, perr := os.Pipe()
-	if perr != nil {
-		t.Fatal(perr)
-	}
-	_ = wPipeTTY.Close()
-	os.Stdin = rPipeTTY
-	ttyErr := confirmTTYPrefix("abcdef123456")
-	os.Stdin = origStdin
-	_ = rPipeTTY.Close()
-	if ttyErr == nil || !strings.Contains(ttyErr.Error(), "NON_INTERACTIVE_TTY") {
-		t.Fatalf("expected NON_INTERACTIVE_TTY on pipe, got %v", ttyErr)
-	}
 	rPipe, wPipe, perr := os.Pipe()
 	if perr != nil {
 		t.Fatal(perr)
@@ -696,4 +684,32 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatal("expected clean error on active locked run")
 	}
 	unlockRun()
+}
+
+func TestEmbeddedTemplatesAndRepoConfigValidate(t *testing.T) {
+	for _, stack := range []string{"go", "python", "typescript", "dotnet", "java"} {
+		name := "rtam-" + stack + ".yaml"
+		raw, err := templates.FS.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if _, err := config.ParseAndValidate(raw); err != nil {
+			t.Fatalf("template %s failed schema validation: %v", name, err)
+		}
+	}
+	repoCfgPath := filepath.Join("..", "..", "rtam.yaml")
+	raw, err := os.ReadFile(repoCfgPath)
+	if err != nil {
+		t.Fatalf("read repo rtam.yaml: %v", err)
+	}
+	if _, err := config.ParseAndValidate(raw); err != nil {
+		t.Fatalf("repo rtam.yaml failed schema validation: %v", err)
+	}
+}
+
+func TestVerifyEpicMilestoneCompletionGuards(t *testing.T) {
+	ep := &epic.Epic{}
+	if err := verifyEpicMilestoneCompletion(ep, "M1", "", "abcdef1", ""); err == nil || !strings.Contains(err.Error(), "EPIC_RUN_REQUIRED") {
+		t.Fatalf("expected EPIC_RUN_REQUIRED for empty runID, got %v", err)
+	}
 }

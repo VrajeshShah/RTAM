@@ -13,9 +13,9 @@ RTAM does **not** vendor or redistribute `semgrep/semgrep-rules` (Semgrep Rules 
 | `golang.org/x/text` | BSD-3-Clause |
 | `gopkg.in/yaml.v3` | MIT / Apache-2.0 |
 
-## External Gate-Runner Tools (`containers/gate-runner/Containerfile`)
+## External Gate-Runner Tools (`containers/gate-runner/Containerfile.{core,dast,ui}`)
 
-When building or distributing the optional `rtam-gates` container image, the image downloads and packages the following upstream open-source tools as standalone CLI executables:
+When building or distributing the optional `rtam-gates-{core,dast,ui}` container images, the images download and package the following upstream open-source tools as standalone CLI executables:
 
 | Tool | Upstream Repository / Image | License |
 | :--- | :--- | :--- |

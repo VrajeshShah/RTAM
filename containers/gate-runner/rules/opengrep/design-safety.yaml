@@ -41,7 +41,8 @@ rules:
     severity: WARNING
     message: "http.Client literal omits Timeout (set an explicit Timeout to bound outbound I/O)."
     patterns:
-      - pattern: http.Client{}
+      - pattern: "http.Client{...}"
+      - pattern-not: "http.Client{..., Timeout: $T, ...}"
 
   - id: rtam-python-sql-fstring
     languages: [python]

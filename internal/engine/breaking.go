@@ -32,13 +32,13 @@ func ApprovedBreakingWaiversFromContext(ctx context.Context) []state.BreakingWai
 }
 
 // BreakingApprovalError signals that verify-full hit breaking SQL/OpenAPI changes
-// requiring explicit interactive approval via `rtam run approve-breaking`.
+// requiring explicit interactive approval via `rtam run approve`.
 type BreakingApprovalError struct {
 	Findings []state.BreakingWaiver
 }
 
 func (e *BreakingApprovalError) Error() string {
-	return fmt.Sprintf("NEEDS_BREAKING_APPROVAL: %d breaking change(s) require interactive approval via `rtam run approve-breaking`", len(e.Findings))
+	return fmt.Sprintf("NEEDS_BREAKING_APPROVAL: %d breaking change(s) require interactive approval via `rtam run approve`", len(e.Findings))
 }
 
 // ComputeBreakingFingerprint hashes (scope, file_path, normalized summary).
@@ -235,7 +235,7 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 		if policy == "" {
 			policy = "deny"
 		}
-		return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (default \"deny\"). Set contracts.breaking_policy: \"approve\" in rtam.yaml (or ~/.rtam/configs/<repo_id>/rtam.yaml) to allow interactive breaking-change waivers, then re-run `rtam run full --run-id %s`", policy, runID)
+		return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (default \"deny\"). Set contracts.breaking_policy: \"approve\" in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) to allow interactive breaking-change waivers, then re-run `rtam run full --run-id %s`", policy, runID)
 	}
 	if len(st.PendingBreakingFindings) == 0 {
 		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval (run `rtam run full` first)")
@@ -296,7 +296,7 @@ func (e *Engine) breakingPolicyDenyHint(ferr error) string {
 	if policy == "" {
 		policy = "deny"
 	}
-	return fmt.Sprintf("Hint: contracts.breaking_policy is %q (default). To allow interactive human waivers via `rtam run approve` / `rtam run approve-breaking`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/configs/<repo_id>/rtam.yaml) and re-run `rtam run full`.", policy)
+	return fmt.Sprintf("Hint: contracts.breaking_policy is %q (default). To allow interactive human waivers via `rtam run approve`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) and re-run `rtam run full`.", policy)
 }
 
 func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int, ferr error, fullCache *state.FullGateCache) (*Response, error) {

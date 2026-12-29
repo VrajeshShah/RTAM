@@ -59,7 +59,7 @@ rules:
     languages: [typescript, javascript]
     severity: ERROR
     message: "Do not disable TLS certificate verification with rejectUnauthorized: false."
-    pattern: "{ rejectUnauthorized: false }"
+    pattern: "{ ..., rejectUnauthorized: false, ... }"
 
   - id: rtam-svelte-raw-html
     languages: [generic]

@@ -180,7 +180,7 @@ func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, po
 	if resolved.Mode == ModeContainer {
 		cSpec := ContainerExecSpec{
 			Tool: "conftest", Runtime: resolved.ContainerRuntime, Image: resolved.GateImage,
-			Args:          []string{"test", "--parser", "json", "-p", "/policies/sql_migrations.rego", "-"},
+			Args:          []string{"test", "--parser", "json", "-p", "/policies", "-"},
 			Mounts:        []ContainerMount{{HostPath: policyDir, ContainerPath: "/policies", ReadOnly: true}},
 			SELinuxSuffix: resolved.SELinuxSuffix,
 			Stdin:         jsonBytes,
@@ -195,7 +195,7 @@ func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, po
 		}
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", filepath.Join(policyDir, "sql_migrations.rego"), "-")
+	cmd := exec.CommandContext(ctx, resolved.BinaryPath, "test", "--parser", "json", "-p", policyDir, "-")
 	cmd.Stdin = bytes.NewReader(jsonBytes)
 	var out bytes.Buffer
 	cmd.Stdout = &out

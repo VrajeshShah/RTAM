@@ -46,7 +46,7 @@ func ReadWikiIndex(ctx context.Context, repoRoot string) (string, string, error)
 	return id, string(raw), nil
 }
 
-// AddWikiEntry appends a concise, cited note to ~/.rtam/wiki/<wiki_id>/ while enforcing
+// AddWikiEntry appends a concise, cited note to ~/.rtam/projects/<project_id>/wiki/ while enforcing
 // strict index byte/line caps and entry word caps so wiki context never bloats future runs.
 func AddWikiEntry(ctx context.Context, repoRoot, topic, title, body string, citations []string) (string, error) {
 	title = strings.TrimSpace(title)

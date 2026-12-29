@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -157,7 +156,7 @@ Commands:
 
 func cmdInit(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
-	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/configs/")
+	team := fsFlags.Bool("team", false, "write rtam.yaml inside the repository (committed to Git for team/CI mode) instead of personal ~/.rtam/projects/<project_id>/config/rtam.yaml")
 	svcType := fsFlags.String("type", "auto", "service profile override: auto|http-api|grpc-api|cli|worker|library")
 	pinImage := fsFlags.Bool("pin-image", false, "pin gate_images.{core,dast,ui} to locally cached @sha256 digests (for strict --ci reproducibility)")
 	force := fsFlags.Bool("force", false, "update service.type/exposed_surfaces in place on an existing config while preserving custom fields")
@@ -248,13 +247,17 @@ func writeInitConfig(spec initConfigSpec) error {
 	}
 	raw = config.ApplyServiceProfileToTemplate(raw, spec.Profile)
 	raw = config.ApplyGateImagesToTemplate(raw, spec.GateImages)
-	if merged, _, merr := config.MergeExistingConfigYAML(raw, detectedExcluded); merr == nil {
-		raw = merged
+	merged, _, merr := config.MergeExistingConfigYAML(raw, detectedExcluded)
+	if merr != nil {
+		return fmt.Errorf("merge init config template: %w", merr)
 	}
+	raw = merged
 	if uiCfg, hasUI := config.DetectUIGovernance(spec.ServiceDir); hasUI {
-		if withUI, _, uerr := mergeUIGovernanceYAML(raw, uiCfg); uerr == nil {
-			raw = withUI
+		withUI, _, uerr := mergeUIGovernanceYAML(raw, uiCfg)
+		if uerr != nil {
+			return fmt.Errorf("merge UI governance template: %w", uerr)
 		}
+		raw = withUI
 	}
 	if err := os.WriteFile(spec.CfgPath, raw, spec.Perm); err != nil {
 		return err
@@ -461,20 +464,6 @@ func cmdSaveAnswers(ctx context.Context, args []string) error {
 	return printResponse(resp, *jsonOut)
 }
 
-func confirmTTYPrefix(digest string) error {
-	prefix := shortPrefix(digest, 8)
-	fi, err := os.Stdin.Stat()
-	if err != nil || (fi.Mode()&os.ModeCharDevice) == 0 {
-		return fmt.Errorf("NON_INTERACTIVE_TTY: `rtam approve-deps` requires an interactive terminal to confirm digest prefix %s", prefix)
-	}
-	fmt.Fprintf(os.Stderr, "Lockfile SHA-256 digest: %s\nType prefix %q to approve dependency changes: ", digest, prefix)
-	sc := bufio.NewScanner(os.Stdin)
-	if !sc.Scan() || strings.TrimSpace(sc.Text()) != prefix {
-		return errors.New("DEPENDENCY_APPROVAL_REJECTED: confirmation prefix did not match")
-	}
-	return nil
-}
-
 func cmdVerifyFast(ctx context.Context, args []string) error {
 	runID, root, jsonOut, err := parseRunArgs("verify-fast", args)
 	if err != nil {
@@ -618,7 +607,7 @@ func cmdEvidence(ctx context.Context, args []string) error {
 	}
 	data, err := store.ReadRunFile(srcName)
 	if err != nil {
-		return fmt.Errorf("read %s (run `rtam verify-commit` first): %w", srcName, err)
+		return fmt.Errorf("read %s (run `rtam run commit` first): %w", srcName, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(*output), 0o755); err != nil {
 		return err

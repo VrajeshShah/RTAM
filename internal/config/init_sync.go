@@ -223,7 +223,7 @@ func cleanLegacyPlaceholderGateImage(root *yaml.Node) bool {
 }
 
 // UpdateServiceProfileInYAML updates only service.type and service.exposed_surfaces in place,
-// preserving all user-configured sections (dast, contracts, commands, ui, perf, quality, owners) and comments.
+// preserving all user-configured sections (dast, contracts, commands, ui, perf, quality) and comments.
 func UpdateServiceProfileInYAML(existingRaw []byte, profile ServiceProfile) ([]byte, bool, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(existingRaw, &doc); err != nil {

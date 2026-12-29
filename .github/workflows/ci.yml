@@ -77,7 +77,7 @@ jobs:
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci gitleaks dir /workspace --no-banner
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci jscpd --min-lines 25 --reporters console --threshold 5 --ignore "**/*_test.go" /workspace/cmd /workspace/internal
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" rtam-gates-core:ci osv-scanner scan -L /workspace/go.mod
-          docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates-core:ci sh -c "osv-scanner scan --format cyclonedx-1-5 -L /workspace/go.mod | conftest test --parser json -p /policies/licenses.rego -"
+          docker run --rm -v "${{ github.workspace }}:/workspace:ro" -v "${{ github.workspace }}/policies:/policies:ro" rtam-gates-core:ci sh -eu -c "tmp=\$(mktemp); trap 'rm -f \"\$tmp\"' EXIT; osv-scanner scan --format cyclonedx-1-5 -L /workspace/go.mod > \"\$tmp\"; conftest test --parser json -p /policies \"\$tmp\""
 
       - name: Enforce Lizard complexity ceilings across all Go functions
         run: |

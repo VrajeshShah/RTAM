@@ -570,8 +570,8 @@ func verifySBOMLicenses(ctx context.Context, confRes *ResolvedTool, tmpPolicyDir
 	cOut, cerr := runResolvedTool(ctx, toolExecSpec{
 		Resolved:      confRes,
 		Mounts:        []containerMount{{tmpPolicyDir, "/policies", true}},
-		HostArgs:      []string{"test", "--parser", "json", "-p", filepath.Join(tmpPolicyDir, "licenses.rego"), "-"},
-		ContainerArgs: []string{"conftest", "test", "--parser", "json", "-p", "/policies/licenses.rego", "-"},
+		HostArgs:      []string{"test", "--parser", "json", "-p", tmpPolicyDir, "-"},
+		ContainerArgs: []string{"conftest", "test", "--parser", "json", "-p", "/policies", "-"},
 		Stdin:         sbomOut,
 	})
 	if cerr != nil {
@@ -580,7 +580,8 @@ func verifySBOMLicenses(ctx context.Context, confRes *ResolvedTool, tmpPolicyDir
 	return nil
 }
 
-// RunInfraPolicy checks changed YAML/JSON files matching infra_paths against k8s_terraform.rego via Conftest.
+// RunInfraPolicy checks changed files matching infra_paths against materialized OPA/Conftest policies
+// (k8s_terraform.rego, dockerfile.rego, and any repo policies/incident-rules/*.rego overlays).
 func RunInfraPolicy(ctx context.Context, sc ScannerContext, tmpPolicyDir string, infraPaths []string) error {
 	if len(infraPaths) == 0 {
 		return nil
@@ -648,8 +649,8 @@ type conftestBatchReq struct {
 
 func evalConftestParserBatch(ctx context.Context, req conftestBatchReq) error {
 	mounts := []containerMount{{req.RepoRoot, "/workspace", true}, {req.PolicyDir, "/policies", true}}
-	hostArgs := []string{"test", "--parser", req.Parser, "-p", filepath.Join(req.PolicyDir, req.PolicyFile)}
-	contArgs := []string{"conftest", "test", "--parser", req.Parser, "-p", "/policies/" + req.PolicyFile}
+	hostArgs := []string{"test", "--parser", req.Parser, "-p", req.PolicyDir}
+	contArgs := []string{"conftest", "test", "--parser", req.Parser, "-p", "/policies"}
 	for _, rel := range req.RelPaths {
 		hostArgs = append(hostArgs, filepath.Join(req.RepoRoot, filepath.FromSlash(rel)))
 		contArgs = append(contArgs, "/workspace/"+filepath.ToSlash(rel))
@@ -684,8 +685,8 @@ func evalYAMLInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tm
 		out, rerr := runResolvedTool(ctx, toolExecSpec{
 			Resolved:      resolved,
 			Mounts:        mounts,
-			HostArgs:      []string{"test", "--parser", "json", "-p", filepath.Join(tmpPolicyDir, "k8s_terraform.rego"), "-"},
-			ContainerArgs: []string{"conftest", "test", "--parser", "json", "-p", "/policies/k8s_terraform.rego", "-"},
+			HostArgs:      []string{"test", "--parser", "json", "-p", tmpPolicyDir, "-"},
+			ContainerArgs: []string{"conftest", "test", "--parser", "json", "-p", "/policies", "-"},
 			Stdin:         jsonBytes,
 		})
 		if rerr != nil {
