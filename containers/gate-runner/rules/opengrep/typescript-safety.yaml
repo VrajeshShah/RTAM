@@ -113,3 +113,17 @@ rules:
     severity: WARNING
     message: "Avoid setting httpOnly: false on cookies (exposes session cookies to XSS)."
     pattern: "{ ..., httpOnly: false, ... }"
+
+  - id: rtam-ts-jwt-none-alg
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not allow the 'none' algorithm in JWT verification."
+    pattern: 'jwt.verify($TOK, $KEY, { ..., algorithms: [..., "none", ...], ... })'
+
+  - id: rtam-ts-cors-wildcard-credentials
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "Do not combine CORS origin '*' with credentials: true."
+    pattern-either:
+      - pattern: '{ ..., origin: "*", ..., credentials: true, ... }'
+      - pattern: '{ ..., credentials: true, ..., origin: "*", ... }'

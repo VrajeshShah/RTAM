@@ -54,3 +54,15 @@ rules:
           ...
       } catch ($EX $E) {
       }
+
+  - id: rtam-ts-axios-no-timeout
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "Outbound axios call should specify an explicit timeout."
+    patterns:
+      - pattern-either:
+          - pattern: axios.get($URL)
+          - pattern: axios.post($URL, $DATA)
+          - pattern: axios.get($URL, $CFG)
+          - pattern: axios.post($URL, $DATA, $CFG)
+      - pattern-not: "axios.$METHOD($URL, ..., { ..., timeout: $T, ... })"

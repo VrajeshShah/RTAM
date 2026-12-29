@@ -64,6 +64,18 @@ rules:
       - pattern: $DB.Exec(fmt.Sprintf(...), ...)
       - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
 
+  - id: rtam-go-sql-concat
+    languages: [go]
+    severity: ERROR
+    message: "Do not concatenate dynamic strings into SQL calls; use parameterized placeholders ($1 / ?)."
+    pattern-either:
+      - pattern: $DB.Query($A + $B, ...)
+      - pattern: $DB.QueryContext($CTX, $A + $B, ...)
+      - pattern: $DB.QueryRow($A + $B, ...)
+      - pattern: $DB.QueryRowContext($CTX, $A + $B, ...)
+      - pattern: $DB.Exec($A + $B, ...)
+      - pattern: $DB.ExecContext($CTX, $A + $B, ...)
+
   - id: rtam-java-sql-concat
     languages: [java]
     severity: ERROR
@@ -261,3 +273,70 @@ rules:
     severity: ERROR
     message: "Setting XmlResolver = new XmlUrlResolver() enables XXE; set XmlResolver = null."
     pattern: "XmlResolver = new XmlUrlResolver()"
+
+  - id: rtam-python-sql-format
+    languages: [python]
+    severity: ERROR
+    message: "Do not format strings with % or .format() directly into SQL execute calls; use parameterized queries."
+    pattern-either:
+      - pattern: $CUR.execute($Q % $X, ...)
+      - pattern: $CUR.executemany($Q % $X, ...)
+      - pattern: $CUR.execute($Q.format(...), ...)
+      - pattern: $CUR.executemany($Q.format(...), ...)
+
+  - id: rtam-python-tarfile-extractall
+    languages: [python]
+    severity: WARNING
+    message: "tarfile.extractall without filter= risks path traversal (Zip Slip); pass filter='data'."
+    patterns:
+      - pattern: $TAR.extractall(...)
+      - pattern-not: $TAR.extractall(..., filter=$F, ...)
+
+  - id: rtam-python-cookie-insecure
+    languages: [python]
+    severity: WARNING
+    message: "Do not set httponly=False on cookies (exposes session cookies to XSS)."
+    pattern: $RESP.set_cookie(..., httponly=False, ...)
+
+  - id: rtam-java-sql-format
+    languages: [java]
+    severity: ERROR
+    message: "Do not format SQL with String.format in JDBC Statement calls; use PreparedStatement."
+    pattern-either:
+      - pattern: $STMT.executeQuery(String.format(...))
+      - pattern: $STMT.executeUpdate(String.format(...))
+      - pattern: $STMT.execute(String.format(...))
+
+  - id: rtam-java-hostname-verifier-true
+    languages: [java]
+    severity: ERROR
+    message: "Do not bypass TLS hostname verification by returning true unconditionally."
+    pattern: $OBJ.setHostnameVerifier(($H, $S) -> true)
+
+  - id: rtam-java-xml-transformer-xxe
+    languages: [java]
+    severity: WARNING
+    message: "Configure TransformerFactory/SAXParserFactory to disable external entities (XXE)."
+    pattern-either:
+      - pattern: TransformerFactory.newInstance()
+      - pattern: SAXParserFactory.newInstance()
+
+  - id: rtam-csharp-jwt-no-validate
+    languages: [csharp]
+    severity: ERROR
+    message: "Do not disable JWT signing key or lifetime validation."
+    pattern-regex: "\\b(ValidateIssuerSigningKey|ValidateLifetime)\\s*=\\s*false\\b"
+
+  - id: rtam-csharp-cors-allow-any
+    languages: [csharp]
+    severity: WARNING
+    message: "Avoid AllowAnyOrigin() in CORS policies; restrict to explicit trusted origins."
+    pattern: $P.AllowAnyOrigin()
+
+  - id: rtam-csharp-razor-raw
+    languages: [csharp]
+    severity: WARNING
+    message: "Avoid Html.Raw with dynamic input (XSS risk); HTML-encode or sanitize before rendering."
+    patterns:
+      - pattern: Html.Raw($X)
+      - pattern-not: Html.Raw("...")
