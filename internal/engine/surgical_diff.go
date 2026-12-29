@@ -147,10 +147,11 @@ func (e *Engine) ScopeAddWithReason(ctx context.Context, runID string, files []s
 		expanded = append(expanded, state.ExpandedScopeEntry{
 			Files: added, Reason: trimmedReason, AddedAt: time.Now().UTC().Format(time.RFC3339),
 		})
-		if _, err := store.AppendEvent("SCOPE_EXPANDED", map[string]any{"added_files": added, "reason": trimmedReason}); err != nil {
-			return nil, err
-		}
-		if _, err := store.AppendEvent("STATE_PATCH", map[string]any{"expanded_scope": expanded}); err != nil {
+		if _, err := store.AppendEvent("SCOPE_EXPANDED", map[string]any{
+			"added_files":    added,
+			"reason":         trimmedReason,
+			"expanded_scope": expanded,
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -185,18 +186,18 @@ func assertArchitectAndIntent(store *state.Store, st *state.RunState) error {
 }
 
 func verifyIntentConfirmationHash(store *state.Store, st *state.RunState) error {
-	if !st.IntentConfirmed {
+	if !st.IntentConfirmed || st.IntentConfirmedBy == "pre_approved" {
 		return nil
 	}
 	icRaw, err := store.ReadRunFile("intent-confirmation.json")
 	if err != nil {
-		return nil
+		return fmt.Errorf("INTENT_DRIFT_DETECTED: cannot read intent-confirmation.json: %w", err)
 	}
 	var rec struct {
 		ImpactMapHash string `json:"impact_map_hash"`
 	}
-	if json.Unmarshal(icRaw, &rec) != nil || rec.ImpactMapHash == "" {
-		return nil
+	if err := json.Unmarshal(icRaw, &rec); err != nil || rec.ImpactMapHash == "" {
+		return errors.New("INTENT_DRIFT_DETECTED: invalid or missing impact_map_hash in intent-confirmation.json; re-run `rtam run architect` and `rtam run confirm`")
 	}
 	imRaw, err := store.ReadRunFile("impact-map.json")
 	if err != nil {
@@ -235,13 +236,16 @@ func mergeUniqueTargetFiles(rawExisting any, newFiles []string) (targets, added 
 func (e *Engine) checkSurgicalDiff(store *state.Store, st *state.RunState, entries []state.ChangedEntry, tier int) (warnings []string, errMsg string) {
 	imRaw, err := os.ReadFile(filepath.Join(store.RunDir, "impact-map.json"))
 	if err != nil {
-		return nil, ""
+		if tier >= 2 {
+			return nil, fmt.Sprintf("SURGICAL_DIFF_ERROR: cannot read impact-map.json: %v", err)
+		}
+		return []string{fmt.Sprintf("SURGICAL_DIFF_ERROR: cannot read impact-map.json: %v", err)}, ""
 	}
 	extra := FindOutOfScopeFiles(imRaw, entries, &e.Loaded.Config, e.Loaded.ServiceRelDir)
 	if len(extra) == 0 {
 		return nil, ""
 	}
-	msg := fmt.Sprintf("SURGICAL_DIFF_OUT_OF_SCOPE: file(s) outside impact-map target_files: %s (revert them or run `rtam run scope-add --run-id %s --files %s`)",
+	msg := fmt.Sprintf("SURGICAL_DIFF_OUT_OF_SCOPE: file(s) outside impact-map target_files: %s (revert them or run `rtam run scope-add --run-id %s --files %s --reason \"<why>\"`)",
 		strings.Join(extra, ", "), st.RunID, strings.Join(extra, ","))
 	if tier >= 2 {
 		return nil, msg

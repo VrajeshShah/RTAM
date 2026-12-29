@@ -161,6 +161,11 @@ func RunSQLMigrationPolicyWithDialect(ctx context.Context, sc ScannerContext, po
 		return err
 	}
 	dialect := detectSQLDialect(sc.RepoRoot, sc.ServiceRelDir, files, configuredDialect)
+	for i := range files {
+		for j := range files[i].Statements {
+			files[i].Statements[j] = StripSQLComments(files[i].Statements[j])
+		}
+	}
 	if dialect == "sqlite" {
 		for i := range files {
 			files[i].RebuiltTables = DetectSQLiteTableRebuilds(files[i].Statements)
@@ -231,7 +236,6 @@ func filesHaveSQLiteSyntax(files []SQLMigrationFile) bool {
 		upper := strings.ToUpper(f.Raw)
 		if strings.Contains(upper, "AUTOINCREMENT") ||
 			strings.Contains(upper, "WITHOUT ROWID") ||
-			strings.Contains(upper, "INTEGER PRIMARY KEY") ||
 			strings.Contains(upper, "PRAGMA ") ||
 			strings.Contains(upper, ") STRICT") {
 			return true

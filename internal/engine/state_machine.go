@@ -121,10 +121,10 @@ func (e *Engine) prepareBaseline(ctx context.Context, baseSHA string, allowedRep
 func (e *Engine) measureBaselineTests(ctx context.Context, provided int, allowFailures bool) (int, error) {
 	baselineTests := provided
 	if baselineTests <= 0 && e.Hooks.RunFastStackGates != nil {
-		tmpStore, err := state.OpenRunStore(e.Git.RepoRoot, newRunID())
+		tmpDir, err := state.MkdirTemp("rtam-baseline-*")
 		if err == nil {
-			defer func() { _ = os.RemoveAll(tmpStore.RunDir) }()
-			n, gerr := e.Hooks.RunFastStackGates(gates.WithUnitCountOnly(ctx), e.Loaded.ServiceDir, tmpStore.ReportsDir(), &e.Loaded.Config)
+			defer func() { _ = os.RemoveAll(tmpDir) }()
+			n, gerr := e.Hooks.RunFastStackGates(gates.WithUnitCountOnly(ctx), e.Loaded.ServiceDir, tmpDir, &e.Loaded.Config)
 			if gerr != nil && !allowFailures {
 				return 0, fmt.Errorf("BASE_BRANCH_BROKEN: %w", gerr)
 			}
@@ -383,6 +383,13 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 	if err := config.ValidateJSON("answers.schema.json", ansRaw); err != nil {
 		return nil, err
 	}
+	stCur, _, err := store.LoadOrRecover()
+	if err != nil {
+		return nil, err
+	}
+	if stCur.Architect != "NEEDS_CLARIFICATION" {
+		return nil, fmt.Errorf("ANSWERS_NOT_EXPECTED: architect status is %s (expected NEEDS_CLARIFICATION)", stCur.Architect)
+	}
 	if err := store.WriteRunFile("answers.json", ansRaw); err != nil {
 		return nil, err
 	}
@@ -398,7 +405,9 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 	var ans struct {
 		Answers []any `json:"answers"`
 	}
-	_ = json.Unmarshal(ansRaw, &ans)
+	if err := json.Unmarshal(ansRaw, &ans); err != nil {
+		return nil, err
+	}
 	im["resolved_answers"] = ans.Answers
 	mergedIM, err := json.MarshalIndent(im, "", "  ")
 	if err != nil {
@@ -411,10 +420,6 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 		return nil, err
 	}
 
-	stCur, _, err := store.LoadOrRecover()
-	if err != nil {
-		return nil, err
-	}
 	nextArch, nextStatus, nextRespStatus, nextStep, pendingFile := resolvePostAnswersArchitectState(store.RunDir, stCur, im, e.CIMode)
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"architect": nextArch,
@@ -747,11 +752,14 @@ func resolveQARouting(tier, convergenceRound int, needsQARerun bool) (bool, stri
 	if convergenceRound == 0 || needsQARerun {
 		return true, "steps/03-qa.md"
 	}
-	return false, "rtam verify-full"
+	return false, "rtam run full"
 }
 
 func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState, tier int, treeHash, code string, errs []string) (*Response, error) {
 	attempts := st.FastGateAttempts + 1
+	// Allow bounded retries so accidental mistakes can be fixed, while preserving the exact
+	// non-resumable security code in escalation_reason if retries are exhausted.
+	preserveSecurityCode := isNonResumableEscalation(code)
 	if attempts < 3 {
 		st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 			"fast_gate_attempts": attempts,
@@ -779,12 +787,18 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 
 	// Failure 3 (attempts >= 3): Round 0 escalates; Stage 5 fires Trigger A.
 	if st.ConvergenceRound == 0 {
+		escReason := "MAX_RETRIES_EXCEEDED"
+		if preserveSecurityCode {
+			escReason = code
+		}
 		st, err := store.AppendEvent("STATE_PATCH", map[string]any{
-			"fast_gate_attempts": attempts,
-			"verify_fast":        "FAILED",
-			"tier":               tier,
-			"status":             "ESCALATED",
-			"escalation_reason":  "MAX_RETRIES_EXCEEDED",
+			"fast_gate_attempts":       attempts,
+			"verify_fast":              "FAILED",
+			"tier":                     tier,
+			"status":                   "ESCALATED",
+			"escalation_reason":        escReason,
+			"escalation_config_digest": ConfigDigest(&e.Loaded.Config),
+			"escalation_waiver_count":  len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals),
 		})
 		if err != nil {
 			return nil, err
@@ -795,7 +809,7 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 			RunDir:          store.RunDir,
 			Stage:           "verify-fast",
 			Status:          "ESCALATED",
-			Reason:          "MAX_RETRIES_EXCEEDED",
+			Reason:          escReason,
 			Tier:            tier,
 			Attempt:         attempts,
 			MaxAttempts:     3,
@@ -1360,14 +1374,19 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 	}
 	snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
 	_ = store.AppendLedger(fmt.Sprintf("## Round %d — AUDIT_REGRESSION\n- Reason: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, regReason, snapPath))
+	patch := map[string]any{
+		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
+		"convergence_round": nextRound, "fast_gate_attempts": 0, "stage5_full_repairs": 0,
+		"qa_retries": 0, "schema_retries": 0, "needs_qa_rerun": needsQA,
+		"status": runStatus, "escalation_reason": escReason,
+	}
+	if runStatus == "ESCALATED" {
+		patch["escalation_config_digest"] = ConfigDigest(&e.Loaded.Config)
+		patch["escalation_waiver_count"] = len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals)
+	}
 	st, err := store.AppendEvent("AUDIT_REGRESSION", map[string]any{
-		"reason": regReason,
-		"state_patch": map[string]any{
-			"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
-			"convergence_round": nextRound, "fast_gate_attempts": 0, "stage5_full_repairs": 0,
-			"qa_retries": 0, "schema_retries": 0, "needs_qa_rerun": needsQA,
-			"status": runStatus, "escalation_reason": escReason,
-		},
+		"reason":      regReason,
+		"state_patch": patch,
 	})
 	if err != nil {
 		return nil, err
@@ -1381,9 +1400,16 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 }
 
 func (e *Engine) recordAuditRoundExhausted(store *state.Store, blockers, nits []state.FingerprintedFinding) (*Response, error) {
+	stCur, _, _ := store.LoadOrRecover()
+	waiverCnt := 0
+	if stCur != nil {
+		waiverCnt = len(stCur.ApprovedBreakingWaivers) + len(stCur.ApprovedApprovals)
+	}
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
 		"status": "ESCALATED", "escalation_reason": "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
+		"escalation_config_digest": ConfigDigest(&e.Loaded.Config),
+		"escalation_waiver_count":  waiverCnt,
 	})
 	if err != nil {
 		return nil, err
@@ -1402,16 +1428,7 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		return nil, err
 	}
 	defer unlock()
-	if err := assertArchitectAndIntent(store, st); err != nil {
-		return nil, err
-	}
-	if st.VerifyFast != "GREEN" || st.VerifyFull != "GREEN" || st.Audit != "GREEN" || st.GreenManifest == "" {
-		return nil, errors.New("GATES_NOT_GREEN: all gates must be GREEN before verify-commit")
-	}
-	if commitRef == "" {
-		commitRef = "HEAD"
-	}
-	commitSHA, err := e.Git.RevParse(ctx, commitRef)
+	commitSHA, err := e.validateCommitPreconditions(ctx, store, st, commitRef)
 	if err != nil {
 		return nil, err
 	}
@@ -1463,6 +1480,26 @@ func (e *Engine) buildCommitMetrics(ctx context.Context, st *state.RunState, com
 	}
 	metrics["lockfiles_changed"] = countMatchingLockfiles(verifiedFiles, e.Loaded.Config.RiskTriggers.Lockfiles)
 	return metrics
+}
+
+func (e *Engine) validateCommitPreconditions(ctx context.Context, store *state.Store, st *state.RunState, commitRef string) (string, error) {
+	if err := assertArchitectAndIntent(store, st); err != nil {
+		return "", err
+	}
+	if st.VerifyFast != "GREEN" || st.VerifyFull != "GREEN" || st.Audit != "GREEN" || st.GreenManifest == "" {
+		return "", errors.New("GATES_NOT_GREEN: all gates must be GREEN before verify-commit")
+	}
+	if commitRef == "" {
+		commitRef = "HEAD"
+	}
+	commitSHA, err := e.Git.RevParse(ctx, commitRef)
+	if err != nil {
+		return "", err
+	}
+	if st.Status == "COMPLETED" && st.CommitSHA != "" && st.CommitSHA != commitSHA {
+		return "", fmt.Errorf("RUN_ALREADY_COMPLETED: run %s already completed for commit %s (cannot re-verify %s)", st.RunID, st.CommitSHA, commitSHA)
+	}
+	return commitSHA, nil
 }
 
 func (e *Engine) persistCommitEvidence(store *state.Store, st *state.RunState, commitSHA string) error {
@@ -1520,21 +1557,26 @@ func (e *Engine) triggerStage5Exhaustion(store *state.Store, st *state.RunState,
 	snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
 	_ = store.AppendLedger(fmt.Sprintf("## Round %d — STAGE5_GATE_EXHAUSTED\n- Detail: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, detail, snapPath))
 
+	patch := map[string]any{
+		"verify_fast":         "STALE",
+		"verify_full":         "STALE",
+		"audit":               "FAILED",
+		"green_manifest":      "",
+		"tier":                tier,
+		"convergence_round":   nextRound,
+		"fast_gate_attempts":  0,
+		"stage5_full_repairs": 0,
+		"qa_retries":          0,
+		"status":              runStatus,
+		"escalation_reason":   map[bool]string{true: "STAGE5_GATE_EXHAUSTED", false: ""}[runStatus == "ESCALATED"],
+	}
+	if runStatus == "ESCALATED" {
+		patch["escalation_config_digest"] = ConfigDigest(&e.Loaded.Config)
+		patch["escalation_waiver_count"] = len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals)
+	}
 	st, err := store.AppendEvent("STAGE5_GATE_EXHAUSTED", map[string]any{
-		"detail": detail,
-		"state_patch": map[string]any{
-			"verify_fast":         "STALE",
-			"verify_full":         "STALE",
-			"audit":               "FAILED",
-			"green_manifest":      "",
-			"tier":                tier,
-			"convergence_round":   nextRound,
-			"fast_gate_attempts":  0,
-			"stage5_full_repairs": 0,
-			"qa_retries":          0,
-			"status":              runStatus,
-			"escalation_reason":   map[bool]string{true: "STAGE5_GATE_EXHAUSTED", false: ""}[runStatus == "ESCALATED"],
-		},
+		"detail":      detail,
+		"state_patch": patch,
 	})
 	if err != nil {
 		return nil, err
@@ -1655,8 +1697,10 @@ func copyMap(src map[string]string) map[string]string {
 }
 
 func newRunID() string {
-	var b [2]byte
-	_, _ = rand.Read(b[:])
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
 	return time.Now().UTC().Format("20060102") + "-" + hex.EncodeToString(b[:])
 }
 

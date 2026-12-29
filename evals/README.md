@@ -1,6 +1,6 @@
 # RTAM Golden Eval Suite (`evals/cases/`)
 
-Zero-LLM deterministic benchmark cases measuring **Recall**, **False-Positive Rate**, and **Per-Gate Latency** via `rtam eval`.
+Zero-LLM deterministic benchmark cases measuring **Recall**, **False-Positive Rate**, and **Per-Gate Latency** via `rtam run eval`.
 
 ## Case Layout
 

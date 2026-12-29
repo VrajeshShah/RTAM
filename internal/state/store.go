@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
@@ -193,6 +194,19 @@ func ComputeRepoID(repoRoot string) string {
 	return config.ComputeWikiID(context.Background(), repoRoot)
 }
 
+func validateRunID(runsRoot, runID string) (string, error) {
+	id := strings.TrimSpace(runID)
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) || filepath.Base(id) != id {
+		return "", fmt.Errorf("INVALID_RUN_ID: %q", runID)
+	}
+	runDir := filepath.Join(runsRoot, id)
+	rel, err := filepath.Rel(runsRoot, runDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("INVALID_RUN_ID: %q escapes %s", runID, runsRoot)
+	}
+	return runDir, nil
+}
+
 // OpenRunStore creates or opens a run directory under ~/.rtam/projects/<project_id>/runs/<run_id>/.
 func OpenRunStore(repoRoot, runID string) (*Store, error) {
 	rtamHome, err := RTAMHome()
@@ -204,7 +218,10 @@ func OpenRunStore(repoRoot, runID string) (*Store, error) {
 		return nil, err
 	}
 	runsRoot := filepath.Join(projDir, "runs")
-	runDir := filepath.Join(runsRoot, runID)
+	runDir, err := validateRunID(runsRoot, runID)
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range []string{
 		rtamHome,
 		filepath.Join(rtamHome, "projects"),
@@ -238,7 +255,10 @@ func OpenExistingRunStore(repoRoot, runID string) (*Store, error) {
 		return nil, err
 	}
 	runsRoot := filepath.Join(projDir, "runs")
-	runDir := filepath.Join(runsRoot, runID)
+	runDir, err := validateRunID(runsRoot, runID)
+	if err != nil {
+		return nil, err
+	}
 	info, err := os.Stat(runDir)
 	if err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("run %s not found under %s", runID, runsRoot)
@@ -614,6 +634,11 @@ func applyEvent(st *RunState, ev LedgerEvent) error {
 		return json.Unmarshal(b, st)
 	case "STATE_PATCH":
 		return patchRunStateFields(st, p)
+	case "SCOPE_EXPANDED":
+		if _, ok := p["expanded_scope"]; ok {
+			return patchRunStateFields(st, map[string]any{"expanded_scope": p["expanded_scope"]})
+		}
+		return nil
 	default:
 		if patch, ok := p["state_patch"].(map[string]any); ok {
 			return patchRunStateFields(st, patch)

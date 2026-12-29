@@ -190,3 +190,21 @@ func TestParseLCOV(t *testing.T) {
 		t.Fatalf("unexpected branch stats: %+v", fc)
 	}
 }
+
+func TestDiffCoverageFailsWhenNewFileMissingFromReport(t *testing.T) {
+	en := true
+	res, err := EvaluateDiffCoverage(DiffCoverageInput{
+		Stack: "go", ServiceRelDir: ".",
+		Entries:        []state.ChangedEntry{{Path: "pkg/untested.go", Status: "A"}},
+		DiffLines:      map[string]map[int]bool{"pkg/untested.go": {1: true, 2: true, 3: true}},
+		CoverageByFile: map[string]*FileCoverage{"pkg/other.go": {Lines: map[int]bool{1: true}}},
+		HasReport:      true,
+		Config:         &config.RepoConfig{Quality: config.QualityConfig{DiffCoverage: config.DiffCoverageConfig{Enabled: &en, MinLinePercent: 80}}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Status != "FAIL" || res.LinePercent != 0 {
+		t.Fatalf("expected FAIL 0%% for brand-new untested file absent from report, got %+v", res)
+	}
+}

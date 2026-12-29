@@ -2,10 +2,9 @@ package main
 
 import rego.v1
 
-strip_sql_comments(stmt) := out if {
-	no_block := regex.replace(stmt, `/\*[\s\S]*?\*/`, " ")
-	out := regex.replace(no_block, `--[^\n]*`, " ")
-}
+# Note: Go caller strips SQL comments using a quote-aware lexer (StripSQLComments)
+# before invoking Conftest so string literals containing '--' or '/*' cannot hide DROP TABLE.
+strip_sql_comments(stmt) := trim_space(stmt)
 
 is_sqlite_dialect if {
 	lower(input.dialect) == "sqlite"
@@ -24,7 +23,8 @@ deny contains msg if {
 	some f in input.files
 	some stmt in f.statements
 	lower_stmt := lower(strip_sql_comments(stmt))
-	regex.match(`\bdrop\s+(table|column)\b`, lower_stmt)
+	regex.match(`\bdrop\s+(?:table|column)\b|\balter\s+table\b[\s\S]*\bdrop\s+[a-z0-9_."]+`, lower_stmt)
+	not regex.match(`\bdrop\s+(?:constraint|index|trigger|foreign\s+key|primary\s+key)\b`, lower_stmt)
 	not is_sqlite_table_rebuild_drop(f, lower_stmt)
 	msg := sprintf("%s: destructive DROP TABLE/COLUMN breaks N-1 rolling deploys; use expand-contract", [f.path])
 }
@@ -67,7 +67,7 @@ deny contains msg if {
 	some f in input.files
 	some stmt in f.statements
 	lower_stmt := lower(strip_sql_comments(stmt))
-	regex.match(`\balter\s+table\b[\s\S]*\balter\s+column\b[\s\S]*\btype\b`, lower_stmt)
+	regex.match(`\balter\s+table\b[\s\S]*\balter\s+(?:column\s+)?[a-z0-9_."]+\s+type\b`, lower_stmt)
 	msg := sprintf("%s: ALTER COLUMN TYPE may rewrite the table and block traffic; use expand-contract", [f.path])
 }
 

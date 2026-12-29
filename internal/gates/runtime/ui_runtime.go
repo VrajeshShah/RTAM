@@ -134,21 +134,12 @@ func execUIRuntimeContainer(ctx context.Context, req UIRuntimeReq, runnerImg, ba
 		{HostPath: evidenceDir, ContainerPath: "/ui-evidence", EnsureDir: true},
 	}
 	if req.Config.UI.JourneysEnabled && strings.TrimSpace(req.Config.UI.JourneysDir) != "" {
-		jDir := req.Config.UI.JourneysDir
-		if !filepath.IsAbs(jDir) {
-			base := req.ServiceDir
-			if strings.TrimSpace(base) == "" {
-				base = filepath.Dir(req.RunDir)
-			}
-			jDir = filepath.Join(base, filepath.FromSlash(jDir))
+		jDir, jerr := resolveUIJourneysDir(req)
+		if jerr != nil {
+			return UIRuntimeOutcome{Status: "FAIL", Reason: jerr.Error()}, jerr
 		}
-		if info, serr := os.Stat(jDir); serr == nil && info.IsDir() {
-			envVars = append(envVars, "UI_JOURNEYS_DIR=/ui-journeys")
-			mounts = append(mounts, gates.ContainerMount{HostPath: jDir, ContainerPath: "/ui-journeys", ReadOnly: true})
-		} else {
-			return UIRuntimeOutcome{Status: "FAIL", Reason: "ui.journeys_dir does not exist: " + req.Config.UI.JourneysDir},
-				fmt.Errorf("UI_CONFIG_INVALID: ui.journeys_dir %q does not exist or is not a directory", req.Config.UI.JourneysDir)
-		}
+		envVars = append(envVars, "UI_JOURNEYS_DIR=/ui-journeys")
+		mounts = append(mounts, gates.ContainerMount{HostPath: jDir, ContainerPath: "/ui-journeys", ReadOnly: true})
 	}
 	spec := gates.ContainerExecSpec{
 		Tool: "ui-audit", Runtime: req.Env.Binary, Env: req.Env.SubprocessEnv(),
@@ -173,4 +164,24 @@ func execUIRuntimeContainer(ctx context.Context, req UIRuntimeReq, runnerImg, ba
 		repRaw = res.Stdout
 	}
 	return ParseUIRuntimeReport(repRaw)
+}
+
+func resolveUIJourneysDir(req UIRuntimeReq) (string, error) {
+	jDir := req.Config.UI.JourneysDir
+	if !filepath.IsAbs(jDir) {
+		base := req.ServiceDir
+		if strings.TrimSpace(base) == "" {
+			base = filepath.Dir(req.RunDir)
+		}
+		cleanBase := filepath.Clean(base)
+		jDir = filepath.Join(cleanBase, filepath.FromSlash(jDir))
+		if rel, rerr := filepath.Rel(cleanBase, jDir); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("UI_CONFIG_INVALID: ui.journeys_dir %q escapes %s", req.Config.UI.JourneysDir, cleanBase)
+		}
+	}
+	info, serr := os.Stat(jDir)
+	if serr != nil || !info.IsDir() {
+		return "", fmt.Errorf("UI_CONFIG_INVALID: ui.journeys_dir %q does not exist or is not a directory", req.Config.UI.JourneysDir)
+	}
+	return jDir, nil
 }

@@ -112,7 +112,7 @@ RTAM dramatically raises the baseline quality floor and shrinks reviewer toil â€
 
 ## 8. Security, Privacy & Licensing
 
-- **Zero telemetry leaves your machine.** All state lives locally in `~/.rtam/projects/<project_id>/`.
+- **Zero RTAM telemetry leaves your machine.** All RTAM state lives locally in `~/.rtam/projects/<project_id>/`. *(Note: upstream vulnerability scanners such as `osv-scanner`, `govulncheck`, `pip-audit`, `npm audit`, and `nuclei` query their public advisory/update feeds when enabled.)*
 - **No source code leaves your machine** (except whatever AI coding tool *you* choose to invoke).
 - **MIT licensed.** RTAM ships its own MIT-licensed OpenGrep rules and OPA/Conftest policies; it does not vendor `semgrep-rules` or `opengrep-rules`.
 - **SHA-256 verified installs/upgrades** and pinned role-split gate images (`rtam-gates-{core,dast,ui}`).

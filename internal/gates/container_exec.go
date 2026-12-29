@@ -276,7 +276,9 @@ func containerExitCode(err error) int {
 }
 
 func inspectContainerExit(runtime string, env []string, cname string) (bool, int) {
-	cmd := exec.Command(runtime, "inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}}", cname)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, runtime, "inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}}", cname)
 	if len(env) > 0 {
 		cmd.Env = env
 	}

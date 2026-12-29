@@ -388,6 +388,11 @@ func scoreFileDiffCoverage(acc *coverageAccum, repoRel string, in DiffCoverageIn
 	}
 	fc := matchFileCoverage(repoRel, in.ServiceRelDir, in.CoverageByFile)
 	if fc == nil {
+		// If a non-test file is completely absent from coverage reports (e.g., never imported by any test),
+		// count its added lines as uncovered so brand-new untested files cannot silently pass at 100%.
+		if len(in.CoverageByFile) > 0 {
+			acc.coverable += len(added)
+		}
 		return
 	}
 	if fc.HasBranchStats {

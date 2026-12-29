@@ -39,7 +39,7 @@ type SQLExplainResult struct {
 var (
 	reSQLiteScan = regexp.MustCompile(`(?i)\bSCAN\s+([A-Za-z0-9_."` + "`" + `]+)`)
 	rePGSeqScan  = regexp.MustCompile(`(?i)\bSeq Scan on\s+([A-Za-z0-9_."]+)`)
-	reMySQLAll   = regexp.MustCompile(`(?i)(?:^|\|\s*)ALL(?:\s*\||$)|"access_type"\s*:\s*"ALL"`)
+	reMySQLAll   = regexp.MustCompile(`(?i)(?:^|[\|\t]\s*)ALL(?:\s*[\|\t]|$)|"access_type"\s*:\s*"ALL"`)
 )
 
 // ParseExplainOutput inspects EXPLAIN output across SQLite, PostgreSQL, and MySQL for full-table scans.
@@ -80,7 +80,8 @@ func sqliteExplainFinding(line string) string {
 	}
 	up := strings.ToUpper(line)
 	if strings.Contains(up, "USING INDEX") || strings.Contains(up, "USING COVERING INDEX") ||
-		strings.Contains(up, "USING INTEGER PRIMARY KEY") || strings.Contains(up, "CONSTANT SUBQUERY") {
+		strings.Contains(up, "USING INTEGER PRIMARY KEY") || strings.Contains(up, "CONSTANT SUBQUERY") ||
+		strings.Contains(up, "CONSTANT ROW") {
 		return ""
 	}
 	m := reSQLiteScan.FindStringSubmatch(line)
@@ -239,15 +240,7 @@ func runDSNExplain(ctx context.Context, req SQLExplainReq, dialect, bin string, 
 
 func buildExplainInvocation(dialect, dsn, q string) (env, args []string, stdin string) {
 	if dialect == "mysql" {
-		sql := "SET TRANSACTION READ ONLY; EXPLAIN " + q + ";"
-		if u, err := url.Parse(dsn); err == nil && u.User != nil {
-			if pw, ok := u.User.Password(); ok && pw != "" {
-				env = append(env, "MYSQL_PWD="+pw)
-				u.User = url.User(u.User.Username())
-				dsn = u.String()
-			}
-		}
-		return env, []string{"-e", sql, dsn}, ""
+		return buildMySQLExplainInvocation(dsn, q)
 	}
 	env = append(env, "PGOPTIONS=-c default_transaction_read_only=on")
 	if u, err := url.Parse(dsn); err == nil && u.User != nil {
@@ -258,6 +251,35 @@ func buildExplainInvocation(dialect, dsn, q string) (env, args []string, stdin s
 		}
 	}
 	return env, []string{dsn, "-t", "-A", "-c", "EXPLAIN " + q + ";"}, ""
+}
+
+func buildMySQLExplainInvocation(dsn, q string) (env, args []string, stdin string) {
+	sql := "START TRANSACTION READ ONLY; EXPLAIN " + q + "; ROLLBACK;"
+	u, err := url.Parse(dsn)
+	if err != nil || !strings.HasPrefix(strings.ToLower(u.Scheme), "mysql") {
+		return nil, []string{"-t", "-e", sql, dsn}, ""
+	}
+	if u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			env = append(env, "MYSQL_PWD="+pw)
+		}
+	}
+	args = append(args, "-t")
+	if host := u.Hostname(); host != "" {
+		args = append(args, "--host="+host)
+	}
+	if port := u.Port(); port != "" {
+		args = append(args, "--port="+port)
+	}
+	if u.User != nil {
+		if user := u.User.Username(); user != "" {
+			args = append(args, "--user="+user)
+		}
+	}
+	if db := strings.TrimPrefix(u.Path, "/"); db != "" {
+		args = append(args, "--database="+db)
+	}
+	return env, append(args, "-e", sql), ""
 }
 
 type explainExecReq struct {

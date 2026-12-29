@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -138,6 +139,10 @@ func RunOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage string, c
 		ContainerArgs: containerArgs,
 	})
 	if err != nil {
+		var infraErr *InfraError
+		if errors.As(err, &infraErr) {
+			return infraErr
+		}
 		return fmt.Errorf("OPENGREP_FINDING: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -162,6 +167,10 @@ func RunWholeTreeOpenGrep(ctx context.Context, repoRoot, tmpRulesDir, gateImage 
 		ContainerArgs: []string{"opengrep", "scan", "--config", "/rules", "--error", "--exclude", "evals/cases", "/workspace"},
 	})
 	if err != nil {
+		var infraErr *InfraError
+		if errors.As(err, &infraErr) {
+			return infraErr
+		}
 		return fmt.Errorf("OPENGREP_FINDING: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -548,6 +557,10 @@ func evalOSVAndSBOM(ctx context.Context, r osvSBOMReq) (string, error) {
 	licErr := verifySBOMLicenses(ctx, r.ConfRes, r.PolicyDir, sbomOut, sbomErr)
 	summary := fmt.Sprintf("osv_ok=%v license_ok=%v", vulnErr == nil, licErr == nil)
 	if vulnErr != nil {
+		var infraErr *InfraError
+		if errors.As(vulnErr, &infraErr) {
+			return summary, infraErr
+		}
 		msg := strings.TrimSpace(string(append(bytes.Clone(vulnOut), vulnStderr...)))
 		if msg == "" {
 			msg = vulnErr.Error()
@@ -563,6 +576,10 @@ func evalOSVAndSBOM(ctx context.Context, r osvSBOMReq) (string, error) {
 func verifySBOMLicenses(ctx context.Context, confRes *ResolvedTool, tmpPolicyDir string, sbomOut []byte, sbomErr error) error {
 	if len(bytes.TrimSpace(sbomOut)) == 0 {
 		if sbomErr != nil {
+			var infraErr *InfraError
+			if errors.As(sbomErr, &infraErr) {
+				return infraErr
+			}
 			return fmt.Errorf("osv-scanner SBOM failed: %w", sbomErr)
 		}
 		return nil
@@ -575,6 +592,10 @@ func verifySBOMLicenses(ctx context.Context, confRes *ResolvedTool, tmpPolicyDir
 		Stdin:         sbomOut,
 	})
 	if cerr != nil {
+		var infraErr *InfraError
+		if errors.As(cerr, &infraErr) {
+			return infraErr
+		}
 		return fmt.Errorf("OPA_POLICY_VIOLATION (licenses): %s", strings.TrimSpace(string(cOut)))
 	}
 	return nil
@@ -662,6 +683,10 @@ func evalConftestParserBatch(ctx context.Context, req conftestBatchReq) error {
 		ContainerArgs: contArgs,
 	})
 	if rerr != nil {
+		var infraErr *InfraError
+		if errors.As(rerr, &infraErr) {
+			return infraErr
+		}
 		return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", strings.Join(req.RelPaths, ","), strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -690,6 +715,10 @@ func evalYAMLInfraFile(ctx context.Context, resolved *ResolvedTool, repoRoot, tm
 			Stdin:         jsonBytes,
 		})
 		if rerr != nil {
+			var infraErr *InfraError
+			if errors.As(rerr, &infraErr) {
+				return infraErr
+			}
 			return fmt.Errorf("OPA_POLICY_VIOLATION (%s): %s", relPath, strings.TrimSpace(string(out)))
 		}
 	}

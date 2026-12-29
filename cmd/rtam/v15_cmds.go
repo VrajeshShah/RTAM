@@ -112,6 +112,7 @@ func cmdScopeAdd(ctx context.Context, args []string) error {
 	filesFlag := fsFlags.String("files", "", "comma-separated file paths to add to target_files")
 	reason := fsFlags.String("reason", "", "non-empty reason logged in SCOPE_EXPANDED and pr-evidence.md")
 	root := fsFlags.String("root", "", "service directory override")
+	_ = fsFlags.Bool("json", true, "emit JSON (default true)")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}

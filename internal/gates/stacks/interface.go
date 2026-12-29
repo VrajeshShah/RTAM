@@ -235,6 +235,9 @@ type diffMutateSpec struct {
 }
 
 func runDiffMutate(ctx context.Context, sc StackContext, spec diffMutateSpec) (gates.MutationResult, error) {
+	if stale := spec.FindReport(); stale != "" {
+		_ = os.Remove(stale)
+	}
 	cmd := strings.TrimSpace(sc.Config.Commands.Mutate)
 	if cmd == "" {
 		cmd = spec.DefaultCmd

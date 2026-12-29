@@ -39,7 +39,8 @@ jobs:
           if [ "${RTAM_VERSION}" = "latest" ]; then
             DL_URL="https://github.com/VrajeshShah/RTAM/releases/latest/download/rtam_linux_amd64"
           else
-            DL_URL="https://github.com/VrajeshShah/RTAM/releases/download/v${RTAM_VERSION}/rtam_linux_amd64"
+            TAG="${RTAM_VERSION#v}"
+            DL_URL="https://github.com/VrajeshShah/RTAM/releases/download/v${TAG}/rtam_linux_amd64"
           fi
           curl -fsSL "${DL_URL}" -o /usr/local/bin/rtam
           echo "${RTAM_SHA256}  /usr/local/bin/rtam" | sha256sum -c -

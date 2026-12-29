@@ -125,3 +125,31 @@ func TestEndToEndConfigApprovalSurvivesPostQA(t *testing.T) {
 		t.Fatalf("expected VerifyFull PASS after post-QA with approved config digest, got %+v %v", vfFull, err)
 	}
 }
+
+func TestAdversarialSecurityGuardsV180(t *testing.T) {
+	// 1. FingerprintFinding must ignore spoofed caller-supplied fingerprints.
+	f1 := state.FingerprintedFinding{Category: "Security / Data Integrity", Severity: "BLOCKER", File: "a.go", InvariantOrExploit: "SQLi", Fingerprint: "spoofed123"}
+	f2 := state.FingerprintedFinding{Category: "Security / Data Integrity", Severity: "BLOCKER", File: "a.go", InvariantOrExploit: "SQLi"}
+	FingerprintFinding(&f1)
+	FingerprintFinding(&f2)
+	if f1.Fingerprint == "spoofed123" || f1.Fingerprint != f2.Fingerprint {
+		t.Fatalf("expected canonical fingerprint overriding spoof, got f1=%q f2=%q", f1.Fingerprint, f2.Fingerprint)
+	}
+	// 2. Expanded non-resumable security escalation tokens.
+	for _, tok := range []string{"SYMLINK_ESCAPE", "OUT_OF_SCOPE_EDIT", "SUPPRESSION_TOKEN", "INTENT_DRIFT"} {
+		if !isNonResumableEscalation(tok) {
+			t.Fatalf("expected %s to be non-resumable", tok)
+		}
+	}
+	// 3. SetupPlan must reject shell metacharacters in gate_images.core.
+	plan := BuildSetupPlan(context.Background(), []string{"go"}, "container", config.GateImagesConfig{Core: "alpine; evil"}, "")
+	if strings.Contains(plan.ContainerCmd, "evil") {
+		t.Fatalf("BuildSetupPlan allowed injected image ref: %q", plan.ContainerCmd)
+	}
+	// 4. newRunID uses >= 12 hex chars of randomness.
+	id := newRunID()
+	parts := strings.Split(id, "-")
+	if len(parts) != 2 || len(parts[1]) < 12 {
+		t.Fatalf("expected >= 12 hex chars in newRunID, got %q", id)
+	}
+}

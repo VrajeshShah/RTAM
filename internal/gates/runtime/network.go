@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/rtam-dev/rtam/internal/state"
 	"gopkg.in/yaml.v3"
@@ -92,12 +93,29 @@ func rejectExternalComposeResources(doc map[string]any) error {
 			continue
 		}
 		for name, raw := range items {
-			if m, ok := raw.(map[string]any); ok {
-				if ext, _ := m["external"].(bool); ext {
-					return fmt.Errorf("COMPOSE_REJECTED: external %s %q is disallowed", pair.kind, name)
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if ext, _ := m["external"].(bool); ext {
+				return fmt.Errorf("COMPOSE_REJECTED: external %s %q is disallowed", pair.kind, name)
+			}
+			if pair.key == "volumes" {
+				if err := validateComposeVolumeDef(name, m); err != nil {
+					return err
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func validateComposeVolumeDef(name string, m map[string]any) error {
+	if drv, _ := m["driver"].(string); drv != "" && drv != "local" {
+		return fmt.Errorf("COMPOSE_REJECTED: volume %q uses disallowed driver %q", name, drv)
+	}
+	if opts, ok := m["driver_opts"]; ok && opts != nil {
+		return fmt.Errorf("COMPOSE_REJECTED: volume %q driver_opts bind/custom mounts are disallowed", name)
 	}
 	return nil
 }
@@ -399,14 +417,19 @@ func RegisterSignalCleanup(env *ContainerEnv, runID string, resolvedComposePath 
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		select {
-		case <-sigCh:
+		case sig := <-sigCh:
 			resolved := ""
 			if resolvedComposePath != nil {
 				if p := resolvedComposePath.Load(); p != nil {
 					resolved = *p
 				}
 			}
-			CleanupRunResources(context.Background(), env, runID, resolved)
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			CleanupRunResources(cleanCtx, env, runID, resolved)
+			cancel()
+			if sig == syscall.SIGTERM {
+				os.Exit(143)
+			}
 			os.Exit(130)
 		case <-done:
 			return

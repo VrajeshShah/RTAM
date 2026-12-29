@@ -98,7 +98,7 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 
 	return nil, &MissingToolError{
 		Tool: spec.Name,
-		Hint: fmt.Sprintf("install %s via `rtam bootstrap`, add pinned %s to PATH, or configure podman/docker with gate_images.%s", spec.Name, spec.Name, RoleForTool(spec.Name)),
+		Hint: fmt.Sprintf("install %s via `rtam run bootstrap`, add pinned %s to PATH, or configure podman/docker with gate_images.%s", spec.Name, spec.Name, RoleForTool(spec.Name)),
 	}
 }
 

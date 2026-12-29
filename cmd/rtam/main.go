@@ -577,7 +577,7 @@ func cmdVerifyCommit(ctx context.Context, args []string) error {
 
 func cmdEvidence(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "export" {
-		return errors.New("usage: rtam evidence export --run-id <id> --output <path> [--format json|md]")
+		return errors.New("usage: rtam run evidence export --run-id <id> --output <path> [--format json|md]")
 	}
 	fsFlags := flag.NewFlagSet("evidence export", flag.ContinueOnError)
 	runID := fsFlags.String("run-id", "", "run ID")
@@ -709,10 +709,13 @@ func resolveVerifyConfig(ctx context.Context, eng *engine.Engine, baseSHA string
 		if eng.Loaded.ServiceRelDir != "." && eng.Loaded.ServiceRelDir != "" {
 			cfgRel = eng.Loaded.ServiceRelDir + "/rtam.yaml"
 		}
-		if baseCfgRaw, showErr := eng.Git.ShowFile(ctx, baseSHA, cfgRel); showErr == nil {
-			if parsed, perr := config.ParseAndValidate(baseCfgRaw); perr == nil {
-				cfg = *parsed
+		baseCfgRaw, showErr := eng.Git.ShowFile(ctx, baseSHA, cfgRel)
+		if showErr == nil {
+			parsed, perr := config.ParseAndValidate(baseCfgRaw)
+			if perr != nil {
+				return config.RepoConfig{}, fmt.Errorf("BASE_CONFIG_INVALID (%s at %s): %w", cfgRel, baseSHA, perr)
 			}
+			cfg = *parsed
 		}
 	}
 	return cfg, nil
@@ -1072,8 +1075,8 @@ func cmdSetup(ctx context.Context, args []string) error {
 		fmt.Fprintf(os.Stderr, "warning: could not save ~/.rtam/install.json: %v\n", err)
 	}
 	pendingCmds := printSetupPrereqs(plan)
-	if len(pendingCmds) > 0 {
-		if err := runSetupCommands(ctx, pendingCmds, plan.ContainerCmd, platformRoot, *autoYes); err != nil {
+	if len(pendingCmds) > 0 || len(plan.ContainerArgv) > 0 {
+		if err := runSetupCommands(ctx, pendingCmds, plan.ContainerArgv, plan.ContainerCmd, platformRoot, *autoYes); err != nil {
 			return err
 		}
 	}
@@ -1123,7 +1126,7 @@ func printSetupSummary(plan *engine.SetupPlan) {
 	if plan.ScannerMode == "container" {
 		fmt.Printf("  Shared Scanners (Container): %s\n", plan.ContainerCmd)
 	} else {
-		fmt.Println("  Shared Scanners (Host fallback): Provide checksum manifest to `rtam bootstrap --manifest <path>` (installs into ~/.rtam/cache/tools/).")
+		fmt.Println("  Shared Scanners (Host fallback): Provide checksum manifest to `rtam run bootstrap --manifest <path>` (installs into ~/.rtam/cache/tools/).")
 	}
 }
 
@@ -1196,22 +1199,38 @@ func printSetupPrereqs(plan *engine.SetupPlan) []string {
 	return pending
 }
 
-func runSetupCommands(ctx context.Context, pendingCmds []string, containerCmd, platformRoot string, autoYes bool) error {
+func runSetupCommands(ctx context.Context, pendingCmds []string, containerArgv [][]string, containerCmd, platformRoot string, autoYes bool) error {
 	runNow := autoYes
 	if !runNow {
 		ans := engine.PromptChoice(os.Stdin, os.Stderr, "\nRun missing setup/install commands now? (y/N)", "n")
 		runNow = strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes")
 	}
 	if !runNow {
-		fmt.Println("\nSkipped tool execution. Re-run `rtam setup --yes` or run the commands above manually, then run `rtam doctor`.")
+		fmt.Println("\nSkipped tool execution. Re-run `rtam setup --yes` or run the commands above manually, then run `rtam run doctor`.")
 		return nil
 	}
-	for _, cmdStr := range pendingCmds {
-		fmt.Printf("==> %s\n", cmdStr)
-		c := exec.CommandContext(ctx, "sh", "-c", cmdStr)
-		if platformRoot != "" && cmdStr == containerCmd {
+	for _, argv := range containerArgv {
+		if len(argv) == 0 {
+			continue
+		}
+		fmt.Printf("==> %s\n", strings.Join(argv, " "))
+		c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		if platformRoot != "" {
 			c.Dir = platformRoot
 		}
+		c.Stdout = os.Stdout
+		c.Stderr = os.Stderr
+		c.Stdin = os.Stdin
+		if err := c.Run(); err != nil {
+			return fmt.Errorf("setup step failed (%s): %w", strings.Join(argv, " "), err)
+		}
+	}
+	for _, cmdStr := range pendingCmds {
+		if containerCmd != "" && cmdStr == containerCmd && len(containerArgv) > 0 {
+			continue
+		}
+		fmt.Printf("==> %s\n", cmdStr)
+		c := exec.CommandContext(ctx, "sh", "-c", cmdStr)
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		c.Stdin = os.Stdin

@@ -23,7 +23,9 @@ http:
         words:
           - "propertySources"
           - "activeProfiles"
-          - "goroutine"
-          - "secret"
-          - "password"
+          - "goroutine profile"
+          - "DATABASE_URL="
+          - "AWS_ACCESS_KEY_ID="
+          - "JWT_SECRET="
+          - "SECRET_KEY="
         condition: or

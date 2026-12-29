@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,5 +42,22 @@ ALTER TABLE users_new RENAME TO users;`
 	}
 	if res.BeforeRows["users"] != 2 || res.AfterRows["users"] != 2 {
 		t.Fatalf("expected 2 rows before and after, got %+v", res)
+	}
+	// Broken statement must fail loudly because sqlite3 runs with -bail.
+	if err := execSQLiteScript(ctx, dbPath, "SELECT * FROM nonexistent_table;\nSELECT 1;"); err == nil {
+		t.Fatal("expected sqlite3 -bail to fail on broken statement")
+	}
+}
+
+func TestStripSQLCommentsPreservesStringLiterals(t *testing.T) {
+	sql := "INSERT INTO t VALUES ('http://x--y'); DROP TABLE users;"
+	cleaned := StripSQLComments(sql)
+	if !strings.Contains(cleaned, "DROP TABLE users") {
+		t.Fatalf("string literal '--' swallowed DROP TABLE: %q", cleaned)
+	}
+	sql2 := "INSERT INTO t VALUES ('/*'); DROP TABLE secrets; SELECT '*/';"
+	cleaned2 := StripSQLComments(sql2)
+	if !strings.Contains(cleaned2, "DROP TABLE secrets") {
+		t.Fatalf("string literal '/*' swallowed DROP TABLE: %q", cleaned2)
 	}
 }

@@ -54,6 +54,7 @@ var harnessRootPatterns = []string{
 	".github/workflows/**",
 	".gitlab-ci.yml",
 	"policies/**",
+	".rtam/**",
 }
 
 var harnessServicePatterns = []string{

@@ -6,7 +6,7 @@ All notable changes to RTAM are documented in this file.
 
 ### Breaking (Hard Cutover — Zero Legacy Maintenance)
 - **Unified per-project storage layout (`~/.rtam/projects/<project_id>/`)** ([wiki_id.go](internal/config/wiki_id.go), [repo_config.go](internal/config/repo_config.go), [store.go](internal/state/store.go), [wiki.go](internal/engine/wiki.go), [retro.go](internal/engine/retro.go), [state_machine.go](internal/engine/state_machine.go)):
-  - All per-project state now lives under one folder keyed by stable `ComputeWikiID` (`remote.origin.url` → root commit SHA → canonical path): `config/rtam.yaml`, `config/design-system.md`, `wiki/`, `runs/<run_id>/`, `reviews/`, and `telemetry/metrics.jsonl`.
+  - All per-project state now lives under one folder keyed by stable `ComputeWikiID` (`remote.origin.url` → root commit SHA → canonical path): `config/rtam.yaml`, `config/design-system.md`, `wiki/`, `runs/<run_id>/`, `reviews/`, and `telemetry/telemetry.jsonl`.
   - No legacy `~/.rtam/{configs,runs,wiki}` fallback is maintained; `rtam doctor` prints a `WARN` (`legacy_layout`) if old directories exist.
 - **Removed legacy flat CLI aliases** (`rtam start`, `rtam verify-fast`, `rtam verify-full`, `rtam approve-deps`, `rtam approve-breaking`, etc.) in favor of canonical `rtam run <step>` (`approve` handles all 4 scopes: `deps`, `breaking`, `pipeline`, `config`).
 - **Removed unused zero-read config fields** from `repo_config.go` & `schemas/rtam.schema.json`: `owners`, `worktree_copy_files`, and `dast.port`.

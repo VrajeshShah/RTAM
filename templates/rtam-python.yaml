@@ -10,6 +10,7 @@ protected_paths:
   - ".env.test"
 test_paths:
   - "tests/**"
+  - "**/test_*.py"
 infra_paths:
   - "infra/**/*.tf"
   - "deploy/k8s/**/*.yaml"

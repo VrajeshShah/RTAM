@@ -115,16 +115,29 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 		return nil, fmt.Errorf("APPROVAL_NOT_FOUND: %q is not in pending_approvals", approvalID)
 	}
 	card := st.PendingApprovals[idx]
+	if card.Scope == "breaking" {
+		policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+		if policy != "approve" {
+			if policy == "" {
+				policy = "deny"
+			}
+			return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (set \"approve\" in rtam.yaml to allow breaking-change waivers)", policy)
+		}
+	}
 	card.Reason = reason
 	card.Actor = actor
 	card.ApprovedAt = time.Now().UTC().Format(time.RFC3339)
 
 	remaining := append(append([]state.ApprovalRequest(nil), st.PendingApprovals[:idx]...), st.PendingApprovals[idx+1:]...)
 	approved := append(append([]state.ApprovalRequest(nil), st.ApprovedApprovals...), card)
+	nextStatus := "RUNNING"
+	if len(remaining) > 0 {
+		nextStatus = st.Status
+	}
 	patch := map[string]any{
 		"pending_approvals":  remaining,
 		"approved_approvals": approved,
-		"status":             "RUNNING",
+		"status":             nextStatus,
 	}
 	if card.Scope == "deps" {
 		patch["approved_lockfile_digest"] = card.Digest

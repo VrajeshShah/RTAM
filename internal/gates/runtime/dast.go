@@ -446,7 +446,8 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 	if execErr != nil && gates.IsContainerInfraFailure(res) {
 		return gates.FormatContainerInfraError(spec, res, scrubSecrets(string(res.Combined()), authSeed))
 	}
-	zStatus, zMappedErr := MapZAPExitCode(res.ExitCode, string(res.Combined()))
+	scrubbed := scrubSecrets(string(res.Combined()), authSeed)
+	zStatus, zMappedErr := MapZAPExitCode(res.ExitCode, scrubbed)
 	if zMappedErr != nil {
 		return zMappedErr
 	}
@@ -598,23 +599,18 @@ func exitCodeFromErr(err error) int {
 }
 
 func runNucleiScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netName string, authSeed *AuthSeedPayload) error {
-	hdrFile, err := writeAuthHeadersFile(dctx.RunDir, "rtam-nuc-headers-*.txt", authSeed)
-	if err != nil {
-		return err
+	baseTarget := dctx.Config.DAST.HealthURL
+	if u, perr := url.Parse(baseTarget); perr == nil && u.Scheme != "" && u.Host != "" {
+		baseTarget = u.Scheme + "://" + u.Host
 	}
-	var mounts []gates.ContainerMount
-	toolArgs := []string{"nuclei", "-u", dctx.Config.DAST.HealthURL, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
-	if hdrFile != "" {
-		defer func() { _ = os.Remove(hdrFile) }()
-		mounts = append(mounts, gates.ContainerMount{HostPath: hdrFile, ContainerPath: "/nuclei-headers.txt", ReadOnly: true})
-		toolArgs = append(toolArgs, "-H", "/nuclei-headers.txt")
-	}
+	// Unauthenticated exposure templates must probe the root origin without auth headers.
+	toolArgs := []string{"nuclei", "-u", baseTarget, "-t", "/opt/rtam/nuclei-templates/", "-jsonl", "-silent"}
 	spec := gates.ContainerExecSpec{
 		Tool: "nuclei", Runtime: env.Binary, Env: env.SubprocessEnv(),
 		Image: dctx.Config.DASTImage(), Args: toolArgs,
 		Network: netName, Labels: []string{"rtam-run-id=" + dctx.RunID},
-		Mounts: mounts, SELinuxSuffix: env.SELinuxSuffix,
-		Timeout: scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
+		SELinuxSuffix: env.SELinuxSuffix,
+		Timeout:       scannerTimeout(dctx.Config), Memory: scannerMemory(dctx.Config),
 	}
 	res, nerr := gates.ExecContainer(ctx, spec)
 	out := res.Combined()

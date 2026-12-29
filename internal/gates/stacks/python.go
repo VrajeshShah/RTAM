@@ -95,7 +95,7 @@ func (PythonPlugin) DiffMutate(ctx context.Context, sc StackContext) (gates.Muta
 	mutReport := filepath.Join(sc.ReportsDir, "mutmut.json")
 	v2Args := ""
 	if len(changedPy) > 0 {
-		v2Args = fmt.Sprintf(`--paths-to-mutate=%q `, strings.Join(changedPy, ","))
+		v2Args = fmt.Sprintf(`--paths-to-mutate='%s' `, strings.ReplaceAll(strings.Join(changedPy, ","), `'`, `'\''`))
 	}
 	// Supports mutmut v2 (--paths-to-mutate diff-scoped) cleanly; for v3, skip automatic whole-repo
 	// in-place mutation unless commands.mutate is explicitly configured.

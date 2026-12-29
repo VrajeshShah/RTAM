@@ -99,7 +99,7 @@ Bounded retry caps prevent infinite loops (3 schema retries, 3 fast-gate attempt
 Check out the PR branch and run:
 
 ```bash
-# Deterministic PR diff checks + review bundle in ~/.rtam/reviews/
+# Deterministic PR diff checks + review bundle in ~/.rtam/projects/<project_id>/reviews/
 rtam review --base origin/main --head HEAD --full --output pr-review.md
 
 # Optional: fold in read-only AI audit verdicts (spec-verdict.json + security-verdict.json)
@@ -143,6 +143,7 @@ RTAM ships its own MIT-licensed rules (no `semgrep-rules` / `opengrep-rules` ven
 - `design-safety.yaml`: NASA-inspired control-flow/safety rules (`goto`, Python `eval`/`exec`/`pickle.load*`, C# `BinaryFormatter`, Java `Runtime.getRuntime().exec`, `http.Client{...}` without `Timeout`), SQL injection (Python/Go/Java/C#), TLS verification bypass (Go/Python/C#), `subprocess(..., shell=True)`, weak hashes (`md5`/`sha1`), and XML/XXE factories.
 - `concurrency-safety.yaml`: mutable `static` / module-global shared state warnings (Java non-`final` `static` + mutable `static final` collections/`SimpleDateFormat`, C# non-`readonly` `static` + mutable `static readonly` collections, Python `global`).
 - `typescript-safety.yaml`: `eval`/`new Function`, `child_process` `exec`/`execSync`, SQL template-literal interpolation, `innerHTML`/`outerHTML`/`document.write`/`dangerouslySetInnerHTML`, Svelte `{@html ...}`, Vue `v-html`, MD5/SHA-1 weak crypto, and `rejectUnauthorized: false`.
+- `ui-safety.yaml`: inline styles, missing `img` `alt`, clickable `<div>`/`<span>` without keyboard/role handlers, and arbitrary UI styling drift on frontend files.
 - **OPA/Conftest Policies** ([policies/](policies/)):
   - `k8s_terraform.rego`: K8s workload hardening (`resources.limits.memory`, no `privileged`, `runAsNonRoot`) **and** Terraform HCL2 checks (public SSH/RDP SGs, public S3 ACLs, public/unencrypted RDS).
   - `dockerfile.rego`: blocks `:latest` tags, unverified `curl`/`wget | sh`, and embedded secret `ENV` keys.

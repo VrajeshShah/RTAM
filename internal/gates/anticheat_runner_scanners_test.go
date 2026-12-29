@@ -168,7 +168,7 @@ func TestScannersAndContractsWithFakeTools(t *testing.T) {
 	installFakeBin(t, binDir, "oasdiff", "exit 0")
 	installFakeBin(t, binDir, "buf", "exit 0")
 	installFakeBin(t, binDir, "jscpd", `for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`)
-	installFakeBin(t, binDir, "lizard", `echo '10,2,20,1,12,1,Foo@1-10,pkg/main.go'`)
+	installFakeBin(t, binDir, "lizard", `echo '10,2,20,1,12,pkg/main.go,Foo@1-10@pkg/main.go,Foo,Foo,1,10,1'`)
 
 	repo, gc, baseSHA := initGatesGitRepo(t)
 	writeGatesFile(t, filepath.Join(repo, "pkg", "main.go"), "package pkg\nfunc Foo() int { return 1 }\n")

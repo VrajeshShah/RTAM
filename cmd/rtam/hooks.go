@@ -543,7 +543,7 @@ func runOptInSQLiteFixtureReplay(ctx context.Context, r *runtimeGateRun, entries
 	if !filepath.IsAbs(fixture) {
 		fixture = filepath.Join(r.ServiceDir, filepath.FromSlash(fixture))
 	}
-	migPrefix := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(r.Config.Contracts.Migrations)), "/")
+	migPrefix := resolveMigrationPrefix(r.Config.Contracts.Migrations, r.Opts.Loaded.ServiceRelDir)
 	for _, e := range entries {
 		if e.Status == "D" || !strings.HasSuffix(strings.ToLower(e.Path), ".sql") {
 			continue
@@ -551,23 +551,37 @@ func runOptInSQLiteFixtureReplay(ctx context.Context, r *runtimeGateRun, entries
 		if migPrefix != "" && !strings.HasPrefix(filepath.ToSlash(e.Path), migPrefix+"/") {
 			continue
 		}
-		sqlBytes, err := os.ReadFile(filepath.Join(r.Opts.Git.RepoRoot, filepath.FromSlash(e.Path)))
-		if err != nil {
-			continue
+		if err := replaySQLiteMigrationFile(ctx, r.Opts.Git.RepoRoot, fixture, e.Path); err != nil {
+			return err
 		}
-		sqlText := string(sqlBytes)
-		stmts := strings.Split(sqlText, ";")
-		tables := gates.DetectSQLiteTableRebuilds(stmts)
-		if len(tables) == 0 {
-			continue
-		}
-		res, rerr := gates.ReplaySQLiteRebuild(ctx, fixture, sqlText, tables)
-		if rerr != nil {
-			return fmt.Errorf("SQLITE_FIXTURE_REPLAY_ERROR (%s): %w", e.Path, rerr)
-		}
-		if len(res.Mismatches) > 0 || res.FKViolations != "" {
-			return fmt.Errorf("SQLITE_FIXTURE_REPLAY_FAILED (%s): mismatches=%v fk=%q", e.Path, res.Mismatches, res.FKViolations)
-		}
+	}
+	return nil
+}
+
+func resolveMigrationPrefix(configured, serviceRelDir string) string {
+	p := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(configured)), "/")
+	if p != "" && serviceRelDir != "" && serviceRelDir != "." {
+		return strings.TrimSuffix(filepath.ToSlash(serviceRelDir), "/") + "/" + strings.TrimPrefix(p, "/")
+	}
+	return p
+}
+
+func replaySQLiteMigrationFile(ctx context.Context, repoRoot, fixture, relPath string) error {
+	sqlBytes, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
+	if err != nil {
+		return fmt.Errorf("SQLITE_FIXTURE_READ_ERROR (%s): %w", relPath, err)
+	}
+	sqlText := string(sqlBytes)
+	tables := gates.DetectSQLiteTableRebuilds(gates.SplitSQLStatements(sqlText))
+	if len(tables) == 0 {
+		return nil
+	}
+	res, rerr := gates.ReplaySQLiteRebuild(ctx, fixture, sqlText, tables)
+	if rerr != nil {
+		return fmt.Errorf("SQLITE_FIXTURE_REPLAY_ERROR (%s): %w", relPath, rerr)
+	}
+	if len(res.Mismatches) > 0 || res.FKViolations != "" {
+		return fmt.Errorf("SQLITE_FIXTURE_REPLAY_FAILED (%s): mismatches=%v fk=%q", relPath, res.Mismatches, res.FKViolations)
 	}
 	return nil
 }
@@ -582,7 +596,7 @@ func allowIfBreakingWaived(ctx context.Context, r *runtimeGateRun, err error) er
 	}
 	waivers := engine.ApprovedBreakingWaiversFromContext(ctx)
 	if r.Opts.CIMode {
-		waivers = engine.LoadCommittedWaivers(r.Opts.Git.RepoRoot)
+		waivers = engine.LoadCommittedWaiversFromRef(ctx, r.Opts.Git, r.Opts.BaseSHA)
 	}
 	if len(waivers) > 0 && engine.WaiverCoversFindings(waivers, findings) {
 		return nil

@@ -153,7 +153,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Check whether UI runner files changed
         id: diff
@@ -251,10 +251,11 @@ jobs:
           p = sys.argv[1]
           txt = open(p).read()
           assert "commands:" in txt
-          txt = txt.replace("commands:\n", "commands:\n  lint: \"true\"\n", 1)
+          txt = txt.replace("commands:\n", "commands:\n  lint: \"true\"\n  native_sca: \"true\"\n", 1)
           txt += "\ngate_images:\n  core: \"rtam-gates-core:ci\"\n"
           open(p, "w").write(txt)
           ' "$TS_DIR/rtam.yaml"
+          printf 'node_modules/\ncoverage/\n' > .gitignore
           mkdir -p src
           printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\n' > src/add.ts
           printf 'import { describe, expect, it } from "vitest";\nimport { add } from "./add";\ndescribe("add", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); });\n' > src/add.test.ts

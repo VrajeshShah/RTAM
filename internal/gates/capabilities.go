@@ -55,7 +55,6 @@ var skipScanDirs = map[string]bool{
 	".nuxt":        true,
 	"vendor":       true,
 	"evals":        true,
-	"templates":    true,
 }
 
 var uiPackageTokens = []string{

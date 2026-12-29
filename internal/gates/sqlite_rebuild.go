@@ -7,8 +7,6 @@ import (
 )
 
 var (
-	reSQLCommentBlock  = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	reSQLCommentLine   = regexp.MustCompile(`--[^\n]*`)
 	reSQLCreateTable   = regexp.MustCompile(`(?is)^\s*create\s+table\s+(?:if\s+not\s+exists\s+)?(?:[a-z0-9_]+\.)?([` + "`" + `"\[]?[a-z0-9_]+[` + "`" + `"\]]?)\s*\(`)
 	reSQLInsertSelect  = regexp.MustCompile(`(?is)^\s*insert\s+(?:or\s+\w+\s+)?into\s+(?:[a-z0-9_]+\.)?([` + "`" + `"\[]?[a-z0-9_]+[` + "`" + `"\]]?).*?\bselect\b.*?\bfrom\s+(?:[a-z0-9_]+\.)?([` + "`" + `"\[]?[a-z0-9_]+[` + "`" + `"\]]?)`)
 	reSQLDropTable     = regexp.MustCompile(`(?is)^\s*drop\s+table\s+(?:if\s+exists\s+)?(?:[a-z0-9_]+\.)?([` + "`" + `"\[]?[a-z0-9_]+[` + "`" + `"\]]?)\s*$`)
@@ -19,10 +17,72 @@ func normalizeSQLIdent(raw string) string {
 	return strings.ToLower(strings.Trim(strings.TrimSpace(raw), "`\"[]"))
 }
 
+// StripSQLComments removes -- and /* ... */ SQL comments while preserving quoted string literals.
+func StripSQLComments(sql string) string {
+	var b strings.Builder
+	b.Grow(len(sql))
+	for i := 0; i < len(sql); {
+		ch := sql[i]
+		if ch == '\'' || ch == '"' || ch == '`' {
+			end := consumeQuotedLiteral(sql, i, ch)
+			b.WriteString(sql[i:end])
+			i = end
+			continue
+		}
+		if ch == '-' && i+1 < len(sql) && sql[i+1] == '-' {
+			i = skipLineComment(sql, i+2)
+			b.WriteByte(' ')
+			continue
+		}
+		if ch == '/' && i+1 < len(sql) && sql[i+1] == '*' {
+			i = skipBlockComment(sql, i+2)
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
+}
+
+func skipLineComment(sql string, i int) int {
+	for i < len(sql) && sql[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func skipBlockComment(sql string, i int) int {
+	for i+1 < len(sql) && (sql[i] != '*' || sql[i+1] != '/') {
+		i++
+	}
+	if i+1 < len(sql) {
+		return i + 2
+	}
+	return len(sql)
+}
+
+func consumeQuotedLiteral(sql string, start int, quote byte) int {
+	i := start + 1
+	for i < len(sql) {
+		if sql[i] == quote {
+			if i+1 < len(sql) && sql[i+1] == quote {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		if quote == '\'' && sql[i] == '\\' && i+1 < len(sql) {
+			i += 2
+			continue
+		}
+		i++
+	}
+	return len(sql)
+}
+
 func cleanSQLStatement(stmt string) string {
-	s := reSQLCommentBlock.ReplaceAllString(stmt, " ")
-	s = reSQLCommentLine.ReplaceAllString(s, " ")
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(StripSQLComments(stmt))
 }
 
 type rebuildTrack struct {

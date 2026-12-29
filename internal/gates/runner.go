@@ -113,7 +113,7 @@ func RunScopedGitleaks(ctx context.Context, repoRoot, tmpDir, gateImage string, 
 	if err != nil {
 		return err
 	}
-	return execGitleaksDir(ctx, resolved, tmpDir, false)
+	return execGitleaksDir(ctx, resolved, tmpDir, true)
 }
 
 // RunWholeTreeGitleaks runs gitleaks dir across the entire target directory without mutating it.

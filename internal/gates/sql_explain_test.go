@@ -120,15 +120,18 @@ func TestRunLiveSQLExplainSQLitePassAndFail(t *testing.T) {
 		t.Fatalf("expected postgres Seq Scan FAIL, got %+v %v", r, e)
 	}
 
-	// MySQL DSN path.
-	myCfg := &config.RepoConfig{Contracts: config.ContractsConfig{SQLDialect: "mysql", SQLExplainEnabled: true, SQLExplainQueriesDir: "db/queries", SQLExplainDSN: "mysql://db"}}
+	// MySQL DSN path (both tab-delimited default mysql -e output and -t pipe output).
+	myCfg := &config.RepoConfig{Contracts: config.ContractsConfig{SQLDialect: "mysql", SQLExplainEnabled: true, SQLExplainQueriesDir: "db/queries", SQLExplainDSN: "mysql://u:p@localhost:3306/db"}}
 	if r, e := RunLiveSQLExplain(context.Background(), SQLExplainReq{
 		RepoRoot: repo, Entries: entries, Config: myCfg,
 		ExecFunc: func(context.Context, string, []string, string) (string, error) {
-			return "| 1 | SIMPLE | orders | NULL | ALL | NULL | NULL |", nil
+			return "1\tSIMPLE\torders\tNULL\tALL\tNULL\tNULL", nil
 		},
 	}); e == nil || r.Status != "FAIL" {
-		t.Fatalf("expected mysql ALL FAIL, got %+v %v", r, e)
+		t.Fatalf("expected mysql tab-delimited ALL FAIL, got %+v %v", r, e)
+	}
+	if _, args, _ := buildExplainInvocation("mysql", "mysql://localhost:3306/db", "SELECT 1"); len(args) == 0 {
+		t.Fatal("expected mysql args for passwordless URL")
 	}
 
 	// Auto-detect dialect from manifest + defaultExplainExec sanity check.

@@ -198,12 +198,29 @@ func WaiverCoversFindings(waivers []state.BreakingWaiver, findings []state.Break
 	return true
 }
 
-// LoadCommittedWaivers reads optional committed .rtam/breaking-waivers.json for CI verification.
+// LoadCommittedWaivers reads optional committed .rtam/breaking-waivers.json from the working tree.
 func LoadCommittedWaivers(repoRoot string) []state.BreakingWaiver {
 	raw, err := os.ReadFile(filepath.Join(repoRoot, ".rtam", "breaking-waivers.json"))
 	if err != nil {
 		return nil
 	}
+	return parseCommittedWaivers(raw)
+}
+
+// LoadCommittedWaiversFromRef reads .rtam/breaking-waivers.json strictly from a trusted git ref (e.g. BASE_SHA)
+// so pull requests cannot self-waive breaking changes during CI verification.
+func LoadCommittedWaiversFromRef(ctx context.Context, g *state.GitClient, ref string) []state.BreakingWaiver {
+	if g == nil || strings.TrimSpace(ref) == "" {
+		return nil
+	}
+	raw, err := g.ShowFile(ctx, ref, ".rtam/breaking-waivers.json")
+	if err != nil {
+		return nil
+	}
+	return parseCommittedWaivers(raw)
+}
+
+func parseCommittedWaivers(raw []byte) []state.BreakingWaiver {
 	var doc struct {
 		Waivers []state.BreakingWaiver `json:"waivers"`
 	}
@@ -241,21 +258,13 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval (run `rtam run full` first)")
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	merged := append([]state.BreakingWaiver(nil), st.ApprovedBreakingWaivers...)
-	var approvedNow []state.BreakingWaiver
-	for _, f := range st.PendingBreakingFindings {
-		if scope != "both" && f.Scope != scope {
-			continue
-		}
-		w := f
-		w.Reason = reason
-		w.Actor = actor
-		w.ApprovedAt = now
-		approvedNow = append(approvedNow, w)
-		merged = append(merged, w)
-	}
+	approvedNow, remainingPending, merged := partitionBreakingWaivers(st.PendingBreakingFindings, st.ApprovedBreakingWaivers, scope, reason, actor, now)
 	if len(approvedNow) == 0 {
 		return nil, fmt.Errorf("no pending breaking findings match --scope %s", scope)
+	}
+	pendingApprovals := st.PendingApprovals
+	if len(remainingPending) == 0 {
+		pendingApprovals = dropPendingByScope(st.PendingApprovals, "breaking")
 	}
 	if _, err := store.AppendEvent("BREAKING_CHANGE_APPROVED", map[string]any{
 		"scope":   scope,
@@ -267,8 +276,8 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 	}
 	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"approved_breaking_waivers": merged,
-		"pending_breaking_findings": []state.BreakingWaiver{},
-		"pending_approvals":         dropPendingByScope(st.PendingApprovals, "breaking"),
+		"pending_breaking_findings": remainingPending,
+		"pending_approvals":         pendingApprovals,
 		"status":                    "RUNNING",
 	})
 	if err != nil {
@@ -279,6 +288,23 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 		Stage: "approve", Status: "APPROVED", Tier: updated.Tier,
 		NextStep: "rtam run full --run-id " + updated.RunID,
 	}, nil
+}
+
+func partitionBreakingWaivers(pending, existing []state.BreakingWaiver, scope, reason, actor, now string) (approvedNow, remaining, merged []state.BreakingWaiver) {
+	merged = append([]state.BreakingWaiver(nil), existing...)
+	for _, f := range pending {
+		if scope != "both" && f.Scope != scope {
+			remaining = append(remaining, f)
+			continue
+		}
+		w := f
+		w.Reason = reason
+		w.Actor = actor
+		w.ApprovedAt = now
+		approvedNow = append(approvedNow, w)
+		merged = append(merged, w)
+	}
+	return approvedNow, remaining, merged
 }
 
 func (e *Engine) breakingPolicyDenyHint(ferr error) string {

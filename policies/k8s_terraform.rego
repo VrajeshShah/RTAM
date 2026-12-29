@@ -36,6 +36,7 @@ deny contains msg if {
 	input.kind in workload_kinds
 	some c in all_containers
 	not c.securityContext.runAsNonRoot
+	not pod_spec.securityContext.runAsNonRoot
 	msg := sprintf("%s container %q must set securityContext.runAsNonRoot=true", [input.kind, c.name])
 }
 
@@ -44,24 +45,39 @@ tf_resources := object.get(input, "resource", {}) if {
 	is_object(input)
 }
 
-deny contains msg if {
-	some name, sg in object.get(tf_resources, "aws_security_group", {})
-	ingresses := as_array(object.get(sg, "ingress", []))
-	some ing in ingresses
+is_world_open_cidr(ing) if {
 	"0.0.0.0/0" in object.get(ing, "cidr_blocks", [])
-	ing.from_port <= 22
-	ing.to_port >= 22
-	msg := sprintf("aws_security_group.%s allows SSH (port 22) from 0.0.0.0/0", [name])
+}
+
+is_world_open_cidr(ing) if {
+	"::/0" in object.get(ing, "ipv6_cidr_blocks", [])
+}
+
+ing_allows_port(ing, p) if {
+	sprintf("%v", [object.get(ing, "protocol", "")]) == "-1"
+}
+
+ing_allows_port(ing, p) if {
+	ing.from_port <= p
+	ing.to_port >= p
 }
 
 deny contains msg if {
 	some name, sg in object.get(tf_resources, "aws_security_group", {})
 	ingresses := as_array(object.get(sg, "ingress", []))
 	some ing in ingresses
-	"0.0.0.0/0" in object.get(ing, "cidr_blocks", [])
-	ing.from_port <= 3389
-	ing.to_port >= 3389
-	msg := sprintf("aws_security_group.%s allows RDP (port 3389) from 0.0.0.0/0", [name])
+	is_world_open_cidr(ing)
+	ing_allows_port(ing, 22)
+	msg := sprintf("aws_security_group.%s allows SSH (port 22) from 0.0.0.0/0 or ::/0", [name])
+}
+
+deny contains msg if {
+	some name, sg in object.get(tf_resources, "aws_security_group", {})
+	ingresses := as_array(object.get(sg, "ingress", []))
+	some ing in ingresses
+	is_world_open_cidr(ing)
+	ing_allows_port(ing, 3389)
+	msg := sprintf("aws_security_group.%s allows RDP (port 3389) from 0.0.0.0/0 or ::/0", [name])
 }
 
 deny contains msg if {
@@ -78,7 +94,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some name, db in object.get(tf_resources, "aws_db_instance", {})
-	object.get(db, "storage_encrypted", true) == false
+	object.get(db, "storage_encrypted", false) == false
 	msg := sprintf("aws_db_instance.%s must enable storage_encrypted", [name])
 }
 

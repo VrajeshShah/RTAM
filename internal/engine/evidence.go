@@ -179,7 +179,7 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 		fmt.Fprintf(&b, "- **Canonical Manifest:** `%s`\n", ev.GreenManifest)
 	}
 	if ev.BreakGlass {
-		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", ev.BreakGlassIncident, ev.BreakGlassReason)
+		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", escapeMDCell(ev.BreakGlassIncident), escapeMDCell(ev.BreakGlassReason))
 	}
 	renderGovernanceTables(&b, ev)
 
@@ -190,7 +190,7 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		fmt.Fprintf(&b, "| %s | `%s` |\n", k, ev.GateResults[k])
+		fmt.Fprintf(&b, "| %s | `%s` |\n", escapeMDCell(k), escapeMDCell(ev.GateResults[k]))
 	}
 
 	if len(impactMapRaw) > 0 {
@@ -204,7 +204,7 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 		if json.Unmarshal(impactMapRaw, &im) == nil && len(im.Criteria) > 0 {
 			b.WriteString("\n## Acceptance Criteria\n\n")
 			for i, c := range im.Criteria {
-				fmt.Fprintf(&b, "%d. **Given** %s, **When** %s, **Then** %s\n", i+1, c.Given, c.When, c.Then)
+				fmt.Fprintf(&b, "%d. **Given** %s, **When** %s, **Then** %s\n", i+1, escapeMDCell(c.Given), escapeMDCell(c.When), escapeMDCell(c.Then))
 			}
 		}
 	}
@@ -212,7 +212,7 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	if len(ev.NITs) > 0 {
 		b.WriteString("\n## Logged NITs (Non-Blocking)\n\n")
 		for _, n := range ev.NITs {
-			fmt.Fprintf(&b, "- `%s:%d` — %s\n", n.File, n.Line, n.InvariantOrExploit)
+			fmt.Fprintf(&b, "- `%s:%d` — %s\n", escapeMDCell(n.File), n.Line, escapeMDCell(n.InvariantOrExploit))
 		}
 	}
 

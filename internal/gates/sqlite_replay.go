@@ -107,7 +107,7 @@ func queryTableCounts(ctx context.Context, dbPath string, tables []string) (map[
 }
 
 func execSQLiteScript(ctx context.Context, dbPath, sql string) error {
-	cmd := exec.CommandContext(ctx, "sqlite3", dbPath)
+	cmd := exec.CommandContext(ctx, "sqlite3", "-bail", dbPath)
 	cmd.Stdin = strings.NewReader(sql)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

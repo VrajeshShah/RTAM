@@ -21,6 +21,13 @@ var nonResumableEscalationTokens = []string{
 	"OWNERSHIP_VIOLATION",
 	"PROTECTED_PATH",
 	"POLICY_TAMPER",
+	"SYMLINK_ESCAPE",
+	"OUT_OF_SCOPE_EDIT",
+	"PROTECTED_FILE_EXPOSED",
+	"READONLY_VIOLATION",
+	"SUPPRESSION_TOKEN",
+	"STATE_LEDGER_CORRUPTED",
+	"INTENT_DRIFT",
 }
 
 // ConfigDigest computes a stable SHA-256 hex digest of the resolved RepoConfig.

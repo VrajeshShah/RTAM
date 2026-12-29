@@ -26,11 +26,9 @@ var categoryWeight = map[string]int{
 	"Style":                     1,
 }
 
-// FingerprintFinding populates a stable fingerprint if not already provided.
+// FingerprintFinding always computes a canonical SHA-256 fingerprint from normalized finding fields
+// so callers/auditors cannot spoof fingerprints to evade regression detection.
 func FingerprintFinding(f *state.FingerprintedFinding) {
-	if strings.TrimSpace(f.Fingerprint) != "" {
-		return
-	}
 	inv := strings.ToLower(strings.TrimSpace(f.InvariantOrExploit))
 	if len(inv) > 80 {
 		inv = inv[:80]

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// TelemetryRecord captures per-run metrics appended to ~/.rtam/telemetry.jsonl.
+// TelemetryRecord captures per-run metrics appended to ~/.rtam/projects/<project_id>/telemetry/telemetry.jsonl.
 type TelemetryRecord struct {
 	RunID             string         `json:"run_id"`
 	RepoID            string         `json:"repo_id"`
@@ -25,7 +25,7 @@ type TelemetryRecord struct {
 	RecordedAt        string         `json:"recorded_at"`
 }
 
-// EmitTelemetry appends a deduplicated telemetry record to ~/.rtam/telemetry.jsonl.
+// EmitTelemetry appends a deduplicated telemetry record to ~/.rtam/projects/<project_id>/telemetry/telemetry.jsonl.
 func EmitTelemetry(rtamHome string, rec TelemetryRecord) error {
 	if rec.RecordedAt == "" {
 		rec.RecordedAt = time.Now().UTC().Format(time.RFC3339)

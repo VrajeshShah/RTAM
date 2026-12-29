@@ -345,3 +345,16 @@ func TestGitHelpersAndCommittedNetManifest(t *testing.T) {
 		t.Fatal("expected ErrStateLedgerCorrupted on bad complete line with newline")
 	}
 }
+
+func TestOpenRunStoreRejectsPathTraversal(t *testing.T) {
+	t.Setenv("RTAM_HOME", t.TempDir())
+	repo := t.TempDir()
+	for _, bad := range []string{"", ".", "..", "../escape", "a/b", `a\b`} {
+		if _, err := OpenRunStore(repo, bad); err == nil {
+			t.Fatalf("OpenRunStore accepted invalid runID %q", bad)
+		}
+		if _, err := OpenExistingRunStore(repo, bad); err == nil {
+			t.Fatalf("OpenExistingRunStore accepted invalid runID %q", bad)
+		}
+	}
+}

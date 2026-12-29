@@ -30,6 +30,8 @@ When building or distributing the optional `rtam-gates-{core,dast,ui}` container
 | Lizard | `github.com/terryyin/lizard` | MIT |
 | jscpd | `github.com/kucherenko/jscpd` | MIT |
 | OpenGrep (CLI engine) | `github.com/opengrep/opengrep` | LGPL-2.1 |
+| Playwright (`playwright`) | `github.com/microsoft/playwright` | Apache-2.0 |
+| Axe-Core (`@axe-core/playwright`, `axe-core`) | `github.com/dequelabs/axe-core-npm` | MPL-2.0 |
 
 ## Host Stack Tools (Invoked as External CLIs, Not Bundled)
 

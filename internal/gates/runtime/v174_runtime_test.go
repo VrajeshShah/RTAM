@@ -37,3 +37,17 @@ func TestRunSmokeLoadSkipsUnreachableInternalAlias(t *testing.T) {
 		t.Fatalf("expected SKIPPED with internal alias reason, got %+v", res)
 	}
 }
+
+func TestRejectComposeVolumeDriverOptsHostEscape(t *testing.T) {
+	doc := map[string]any{
+		"volumes": map[string]any{
+			"esc": map[string]any{
+				"driver":      "local",
+				"driver_opts": map[string]any{"type": "none", "o": "bind", "device": "/"},
+			},
+		},
+	}
+	if err := rejectExternalComposeResources(doc); err == nil || !strings.Contains(err.Error(), "driver_opts") {
+		t.Fatalf("expected driver_opts host-escape rejection, got %v", err)
+	}
+}

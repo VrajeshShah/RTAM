@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/user"
 	"strings"
 
 	"github.com/rtam-dev/rtam/internal/state"
@@ -38,7 +39,12 @@ func cmdApprove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := store.Lock(false)
+	if err != nil {
+		return err
+	}
 	st, _, err := store.LoadOrRecover()
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -49,15 +55,22 @@ func cmdApprove(ctx context.Context, args []string) error {
 	if err := promptUnifiedApproval(card); err != nil {
 		return err
 	}
-	actor := os.Getenv("USER")
-	if actor == "" {
-		actor = "local-user"
-	}
+	actor := currentOSActor()
 	resp, err := eng.ApproveUnified(ctx, *runID, *approvalID, *reason, actor)
 	if err != nil {
 		return err
 	}
 	return printJSON(resp)
+}
+
+func currentOSActor() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	if envUser := os.Getenv("USER"); envUser != "" {
+		return envUser
+	}
+	return "local-user"
 }
 
 func findApprovalCard(pending []state.ApprovalRequest, id string) (state.ApprovalRequest, bool) {

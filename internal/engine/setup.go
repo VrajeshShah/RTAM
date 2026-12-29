@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/rtam-dev/rtam/internal/config"
@@ -33,8 +34,11 @@ type SetupPlan struct {
 	ScannerMode      string              `json:"scanner_mode"` // container | host
 	ContainerRuntime string              `json:"container_runtime,omitempty"`
 	ContainerCmd     string              `json:"container_cmd,omitempty"`
+	ContainerArgv    [][]string          `json:"-"`
 	Prerequisites    []SetupPrerequisite `json:"prerequisites"`
 }
+
+var reValidOCIImageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$`)
 
 type stackPrereqSpec struct {
 	name       string
@@ -120,14 +124,27 @@ func BuildSetupPlan(ctx context.Context, stacks []string, mode string, imgs conf
 		plan.ContainerRuntime = env.Binary
 		if mode == "container" {
 			if platformRoot != "" {
+				plan.ContainerArgv = [][]string{
+					{env.Binary, "build", "-f", "containers/gate-runner/Containerfile.core", "-t", "rtam-gates-core:local", "containers/gate-runner"},
+					{env.Binary, "build", "-f", "containers/gate-runner/Containerfile.dast", "-t", "rtam-gates-dast:local", "containers/gate-runner"},
+				}
 				plan.ContainerCmd = fmt.Sprintf(
 					"%s build -f containers/gate-runner/Containerfile.core -t rtam-gates-core:local containers/gate-runner && %s build -f containers/gate-runner/Containerfile.dast -t rtam-gates-dast:local containers/gate-runner",
 					env.Binary, env.Binary,
 				)
-			} else if strings.TrimSpace(imgs.Core) != "" {
-				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, imgs.Core)
+			} else if coreRef := strings.TrimSpace(imgs.Core); coreRef != "" {
+				if reValidOCIImageRef.MatchString(coreRef) {
+					plan.ContainerArgv = [][]string{{env.Binary, "pull", coreRef}}
+					plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, coreRef)
+				} else {
+					fallback := DefaultVersionedGateImage(gates.ImageRoleCore)
+					plan.ContainerArgv = [][]string{{env.Binary, "pull", fallback}}
+					plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, fallback)
+				}
 			} else {
-				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, DefaultVersionedGateImage(gates.ImageRoleCore))
+				defImg := DefaultVersionedGateImage(gates.ImageRoleCore)
+				plan.ContainerArgv = [][]string{{env.Binary, "pull", defImg}}
+				plan.ContainerCmd = fmt.Sprintf("%s pull %s", env.Binary, defImg)
 			}
 		}
 	} else if mode == "container" {

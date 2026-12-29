@@ -350,7 +350,7 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	if err := dispatchSubcommand(ctx, "setup", []string{"--stack", "go", "--mode", "container", "--skill-target", "claude", "--yes"}); err != nil {
 		t.Fatalf("setup container go failed: %v", err)
 	}
-	if err := runSetupCommands(ctx, []string{"true"}, "docker --version", "", true); err != nil {
+	if err := runSetupCommands(ctx, []string{"true"}, nil, "docker --version", "", true); err != nil {
 		t.Fatalf("runSetupCommands local pass failed: %v", err)
 	}
 

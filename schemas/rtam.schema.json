@@ -12,9 +12,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "core": { "type": "string" },
-        "dast": { "type": "string" },
-        "ui": { "type": "string" }
+        "core": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$" },
+        "dast": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$" },
+        "ui": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$" }
       }
     },
     "service": {

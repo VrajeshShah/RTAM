@@ -22,8 +22,8 @@ try {
     $SumPath = Join-Path $TmpDir "checksums.txt"
 
     Write-Host "Downloading $Asset ($Version)..."
-    Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $BinPath
-    Invoke-WebRequest -Uri "$BaseUrl/checksums.txt" -OutFile $SumPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Asset" -OutFile $BinPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/checksums.txt" -OutFile $SumPath
 
     $Match = Select-String -Path $SumPath -Pattern "\s+\*?$([regex]::Escape($Asset))$" | Select-Object -First 1
     if (-not $Match) {
@@ -38,7 +38,23 @@ try {
     $InstallDir = if ($env:RTAM_INSTALL_DIR) { $env:RTAM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "rtam\bin" }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $Dest = Join-Path $InstallDir "rtam.exe"
-    Move-Item -Force -Path $BinPath -Destination $Dest
+    $OldDest = "$Dest.old"
+    if (Test-Path $OldDest) {
+        Remove-Item -Force -Path $OldDest -ErrorAction SilentlyContinue
+    }
+    $MovedOld = $false
+    if (Test-Path $Dest) {
+        Move-Item -Force -Path $Dest -Destination $OldDest
+        $MovedOld = $true
+    }
+    try {
+        Move-Item -Force -Path $BinPath -Destination $Dest
+    } catch {
+        if ($MovedOld -and (Test-Path $OldDest)) {
+            Move-Item -Force -Path $OldDest -Destination $Dest
+        }
+        throw
+    }
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $PathEntries = if ($UserPath) { $UserPath.Split(";") | Where-Object { $_ -ne "" } } else { @() }

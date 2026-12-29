@@ -15,5 +15,5 @@ RTAM (`rtam`) is a passive, strictly read-only deterministic governance CLI writ
 ## 3-Tier Threat Model
 
 1. **Accidental Corruption & Agent Shortcuts (Best-Effort Local Trust):** `flock` locking, hash-chained `events.jsonl` with truncated-tail recovery, `allowed_paths`/`protected_paths`, `IGNORED_SOURCE_FILE`, `SYMLINK_ESCAPE_DETECTED`, and canonical source manifests.
-2. **Host-Command Trust Boundary:** Custom `commands.*` and host `auth_seed_cmd` run with developer privileges; `rtam doctor` labels `[HOST]` vs `[CONTAINER]` and `distill.go` scrubs tokens/cookies.
+2. **Host-Command Trust Boundary:** Custom `commands.*` and host `auth_seed_cmd` run with developer privileges; `rtam run doctor` labels `[HOST]` vs `[CONTAINER]` and `distill.go` scrubs tokens/cookies.
 3. **Authoritative CI & Branch Protection:** `rtam verify --ci` inside a required/reusable protected workflow independently verifies the pushed commit using a pinned RTAM binary and trusted `$BASE_SHA` policy.
