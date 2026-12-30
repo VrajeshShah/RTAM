@@ -464,9 +464,14 @@ func hasIntentEchoGoal(im map[string]any) bool {
 func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, err error) {
 	rec := gates.NewTimingRecorder()
 	ctx = gates.WithTimingRecorder(ctx, rec)
+	warnRec := gates.NewWarningRecorder()
+	ctx = gates.WithWarningRecorder(ctx, warnRec)
 	defer func() {
 		if resp != nil {
 			resp.TimingsMS = rec.Snapshot()
+			if ws := warnRec.Snapshot(); len(ws) > 0 {
+				resp.Warnings = append(resp.Warnings, ws...)
+			}
 		}
 	}()
 	store, st, unlock, err := e.openLockedRun(ctx, runID)

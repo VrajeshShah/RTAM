@@ -219,6 +219,7 @@ func runDiffCoverageGate(ctx context.Context, opts liveHooksOptions, cfg *config
 	}
 	covRes, cerr := gates.EvaluateDiffCoverage(gates.DiffCoverageInput{
 		Stack:          cfg.Stack,
+		RepoRoot:       opts.Git.RepoRoot,
 		ServiceRelDir:  opts.Loaded.ServiceRelDir,
 		Config:         cfg,
 		Entries:        entries,
@@ -228,6 +229,10 @@ func runDiffCoverageGate(ctx context.Context, opts liveHooksOptions, cfg *config
 	})
 	if cerr != nil {
 		return cerr
+	}
+	for _, w := range covRes.Warnings {
+		gates.RecordWarning(ctx, w)
+		gates.EmitProgress(ctx, "warning: "+w)
 	}
 	if covRes.Status == "FAIL" {
 		return fmt.Errorf("DIFF_COVERAGE_BELOW_THRESHOLD: %.1f%% < %.1f%%", covRes.LinePercent, cfg.Quality.DiffCoverage.MinLinePercent)

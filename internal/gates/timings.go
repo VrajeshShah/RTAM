@@ -147,6 +147,68 @@ func SortedTimingKeys(timings map[string]int64) []string {
 	return keys
 }
 
+// WarningRecorder collects non-fatal gate warnings across concurrent lanes.
+type WarningRecorder struct {
+	mu       sync.Mutex
+	warnings []string
+}
+
+type warningCtxKey struct{}
+
+// NewWarningRecorder creates an empty thread-safe WarningRecorder.
+func NewWarningRecorder() *WarningRecorder {
+	return &WarningRecorder{}
+}
+
+// WithWarningRecorder attaches a WarningRecorder to ctx.
+func WithWarningRecorder(ctx context.Context, rec *WarningRecorder) context.Context {
+	if rec == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, warningCtxKey{}, rec)
+}
+
+// WarningRecorderFromContext retrieves the active WarningRecorder from ctx, if any.
+func WarningRecorderFromContext(ctx context.Context) *WarningRecorder {
+	if ctx == nil {
+		return nil
+	}
+	rec, _ := ctx.Value(warningCtxKey{}).(*WarningRecorder)
+	return rec
+}
+
+// Record appends a non-empty warning message. Concurrent calls are safe.
+func (r *WarningRecorder) Record(msg string) {
+	if r == nil || msg == "" {
+		return
+	}
+	r.mu.Lock()
+	r.warnings = append(r.warnings, msg)
+	r.mu.Unlock()
+}
+
+// Snapshot returns a copy of all recorded warnings.
+func (r *WarningRecorder) Snapshot() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.warnings) == 0 {
+		return nil
+	}
+	out := make([]string, len(r.warnings))
+	copy(out, r.warnings)
+	return out
+}
+
+// RecordWarning appends msg to the WarningRecorder attached to ctx, if any.
+func RecordWarning(ctx context.Context, msg string) {
+	if rec := WarningRecorderFromContext(ctx); rec != nil {
+		rec.Record(msg)
+	}
+}
+
 // WithPostQATestOnly marks ctx as a post-QA re-verification where CheckQAOwnership already proved
 // only test_paths were modified since verify-fast passed.
 func WithPostQATestOnly(ctx context.Context) context.Context {

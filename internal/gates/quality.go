@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/state"
@@ -31,6 +34,8 @@ type DiffCoverageResult struct {
 	BranchNote     string   `json:"branch_note"`
 	Note           string   `json:"note,omitempty"`
 	UncoveredLines []string `json:"uncovered_lines,omitempty"`
+	SkippedFiles   []string `json:"skipped_files,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
 }
 
 // DuplicationResult summarizes diff-scoped copy-paste detection.
@@ -318,6 +323,7 @@ func ParseJaCoCoXML(data []byte) (map[string]*FileCoverage, error) {
 // DiffCoverageInput bundles inputs for EvaluateDiffCoverage.
 type DiffCoverageInput struct {
 	Stack          string
+	RepoRoot       string
 	ServiceRelDir  string
 	Config         *config.RepoConfig
 	Entries        []state.ChangedEntry
@@ -327,12 +333,20 @@ type DiffCoverageInput struct {
 }
 
 type coverageAccum struct {
-	covered   int
-	coverable int
-	bHit      int
-	bTot      int
-	hasBranch bool
-	uncovered []string
+	covered      int
+	coverable    int
+	bHit         int
+	bTot         int
+	hasBranch    bool
+	uncovered    []string
+	skippedFiles []string
+}
+
+type instrumentedScope struct {
+	roots      map[string]bool
+	dirs       []string
+	hasGoMod   bool
+	failClosed bool
 }
 
 // EvaluateDiffCoverage computes differential line coverage strictly across changed non-test source lines.
@@ -344,12 +358,27 @@ func EvaluateDiffCoverage(in DiffCoverageInput) (*DiffCoverageResult, error) {
 	if !in.HasReport {
 		return nil, errors.New("COVERAGE_REPORT_MISSING: unit run did not emit coverage report (add coverage flags, set commands.coverage_report_path, or set quality.diff_coverage.enabled: false)")
 	}
+	scope := collectInstrumentedScope(in)
+	if !scope.failClosed && len(scope.roots) == 0 {
+		return nil, errors.New("COVERAGE_REPORT_EMPTY: coverage report contains 0 instrumented files (check test runner coverage config, commands.coverage_report_path, or set quality.diff_coverage.enabled: false)")
+	}
 	var acc coverageAccum
 	for _, repoRel := range nonTestCodeFiles {
-		scoreFileDiffCoverage(&acc, repoRel, in)
+		scoreFileDiffCoverage(&acc, repoRel, in, scope)
+	}
+	var warnings []string
+	if len(acc.skippedFiles) > 0 {
+		sort.Strings(acc.skippedFiles)
+		warnings = []string{formatSkippedFilesWarning(acc.skippedFiles, in.ServiceRelDir)}
 	}
 	if acc.coverable == 0 {
-		return zeroLineSafePass(in.Stack), nil
+		res := zeroLineSafePass(in.Stack)
+		if len(acc.skippedFiles) > 0 {
+			res.Note = fmt.Sprintf("0 coverable lines in instrumented scope (%d file(s) skipped outside coverage report)", len(acc.skippedFiles))
+			res.SkippedFiles = acc.skippedFiles
+			res.Warnings = warnings
+		}
+		return res, nil
 	}
 	pct := (float64(acc.covered) / float64(acc.coverable)) * 100.0
 	var branchPct *float64
@@ -369,6 +398,8 @@ func EvaluateDiffCoverage(in DiffCoverageInput) (*DiffCoverageResult, error) {
 		BranchPercent:  branchPct,
 		BranchNote:     branchNoteForStack(in.Stack, branchPct),
 		UncoveredLines: acc.uncovered,
+		SkippedFiles:   acc.skippedFiles,
+		Warnings:       warnings,
 	}, nil
 }
 
@@ -381,18 +412,298 @@ func zeroLineSafePass(stack string) *DiffCoverageResult {
 	}
 }
 
-func scoreFileDiffCoverage(acc *coverageAccum, repoRel string, in DiffCoverageInput) {
+func canonicalizeRepoRoots(repoRoot string) []string {
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(repoRoot)
+	roots := []string{strings.TrimSuffix(filepath.ToSlash(cleaned), "/")}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		rs := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(resolved)), "/")
+		if rs != "" && rs != roots[0] {
+			roots = append(roots, rs)
+		}
+	}
+	return roots
+}
+
+func stripAbsoluteRepoRoot(raw string, repoRoots []string) (string, bool) {
+	candidates := []string{filepath.ToSlash(filepath.Clean(raw))}
+	if resolved, err := filepath.EvalSymlinks(filepath.Clean(raw)); err == nil {
+		rs := filepath.ToSlash(filepath.Clean(resolved))
+		if rs != candidates[0] {
+			candidates = append(candidates, rs)
+		}
+	}
+	for _, cand := range candidates {
+		for _, root := range repoRoots {
+			if root != "" && strings.HasPrefix(cand, root+"/") {
+				return strings.TrimPrefix(cand, root+"/"), true
+			}
+		}
+	}
+	return "", false
+}
+
+type goModuleInfo struct {
+	path     string
+	fromRoot bool
+}
+
+func readGoModulePath(repoRoot, serviceRelDir string) goModuleInfo {
+	if strings.TrimSpace(repoRoot) == "" {
+		return goModuleInfo{}
+	}
+	if serviceRelDir != "" && serviceRelDir != "." {
+		svcMod := filepath.Join(repoRoot, filepath.FromSlash(serviceRelDir), "go.mod")
+		if data, err := os.ReadFile(svcMod); err == nil {
+			if mod := parseGoModuleDirective(string(data)); mod != "" {
+				return goModuleInfo{path: mod, fromRoot: false}
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(repoRoot, "go.mod")); err == nil {
+		if mod := parseGoModuleDirective(string(data)); mod != "" {
+			return goModuleInfo{path: mod, fromRoot: true}
+		}
+	}
+	return goModuleInfo{}
+}
+
+func stripUnquotedGoComment(s string) string {
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuote {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = true
+			continue
+		}
+		if c == '/' && i+1 < len(s) && s[i+1] == '/' {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func parseGoModuleDirective(goMod string) string {
+	for _, line := range strings.Split(goMod, "\n") {
+		trim := strings.TrimSpace(stripUnquotedGoComment(line))
+		fields := strings.Fields(trim)
+		if len(fields) < 2 || fields[0] != "module" {
+			continue
+		}
+		mod := fields[1]
+		if uq, err := strconv.Unquote(mod); err == nil {
+			mod = uq
+		}
+		return strings.TrimSuffix(mod, "/")
+	}
+	return ""
+}
+
+func collapseSlashesAndDots(s string) string {
+	var parts []string
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		parts = append(parts, seg)
+	}
+	return strings.Join(parts, "/")
+}
+
+func stripGoModulePrefix(norm string, goMod goModuleInfo) (string, bool) {
+	if goMod.path != "" && strings.HasPrefix(norm, goMod.path+"/") {
+		return strings.TrimPrefix(norm, goMod.path+"/"), true
+	}
+	return norm, false
+}
+
+func isForeignGoModuleKey(norm string, goMod goModuleInfo) bool {
+	if goMod.path == "" {
+		return false
+	}
+	idx := strings.IndexByte(norm, '/')
+	return idx > 0 && strings.ContainsRune(norm[:idx], '.')
+}
+
+func isEscapedRel(norm string) bool {
+	return norm == ".." || strings.HasPrefix(norm, "../")
+}
+
+func containsDotDotSegment(norm string) bool {
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func stripServiceOrDrop(norm, serviceRelDir string, repoRootRel bool) string {
+	if serviceRelDir == "" || serviceRelDir == "." {
+		return norm
+	}
+	if stripped, ok := config.StripServiceRelDir(norm, serviceRelDir); ok {
+		return stripped
+	}
+	if repoRootRel {
+		return ""
+	}
+	return norm
+}
+
+func normalizeCoverageKey(raw string, repoRoots []string, serviceRelDir string, goMod goModuleInfo) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	norm := filepath.ToSlash(raw)
+	repoRootRel := false
+	if filepath.IsAbs(raw) || strings.HasPrefix(norm, "/") {
+		stripped, ok := stripAbsoluteRepoRoot(raw, repoRoots)
+		if !ok {
+			return "", true
+		}
+		norm = stripped
+		repoRootRel = true
+	}
+	// Collapse "//" and "." (preserving "..") before stripping Go module prefix so module-prefixed traversals fail closed.
+	norm = collapseSlashesAndDots(norm)
+	norm, matchedMod := stripGoModulePrefix(norm, goMod)
+	if matchedMod {
+		repoRootRel = repoRootRel || goMod.fromRoot
+	} else if !repoRootRel && isForeignGoModuleKey(norm, goMod) {
+		if containsDotDotSegment(norm) {
+			return "", true
+		}
+		return "", false
+	}
+	norm = path.Clean(norm)
+	if isEscapedRel(norm) {
+		return "", true
+	}
+	norm = path.Clean(stripServiceOrDrop(norm, serviceRelDir, repoRootRel))
+	if norm == "." || norm == "" || strings.HasPrefix(norm, "/") || isEscapedRel(norm) {
+		return "", false
+	}
+	return norm, false
+}
+
+func topPathSegment(p string) string {
+	p = path.Clean(filepath.ToSlash(p))
+	p = strings.TrimPrefix(p, "./")
+	if idx := strings.IndexByte(p, '/'); idx >= 0 {
+		return p[:idx]
+	}
+	return "."
+}
+
+func collectInstrumentedScope(in DiffCoverageInput) instrumentedScope {
+	repoRoots := canonicalizeRepoRoots(in.RepoRoot)
+	var goMod goModuleInfo
+	if in.Stack == "go" {
+		goMod = readGoModulePath(in.RepoRoot, in.ServiceRelDir)
+	}
+	scope := instrumentedScope{roots: map[string]bool{}, hasGoMod: goMod.path != ""}
+	seenDirs := map[string]bool{}
+	for rawKey := range in.CoverageByFile {
+		norm, failClosed := normalizeCoverageKey(rawKey, repoRoots, in.ServiceRelDir, goMod)
+		if failClosed {
+			scope.failClosed = true
+			continue
+		}
+		if norm == "" {
+			continue
+		}
+		if top := topPathSegment(norm); top != "" {
+			scope.roots[top] = true
+		}
+		if in.Stack == "go" && !scope.hasGoMod {
+			if d := path.Dir(norm); d != "." && !seenDirs[d] {
+				seenDirs[d] = true
+				scope.dirs = append(scope.dirs, d)
+			}
+		}
+	}
+	return scope
+}
+
+func isInInstrumentedScope(repoRel string, in DiffCoverageInput, scope instrumentedScope) bool {
+	stripped, ok := config.StripServiceRelDir(repoRel, in.ServiceRelDir)
+	if !ok {
+		return false
+	}
+	if scope.failClosed {
+		return true
+	}
+	top := topPathSegment(stripped)
+	if scope.roots[top] {
+		return true
+	}
+	if in.Stack == "go" && !scope.hasGoMod && top != "." {
+		for _, d := range scope.dirs {
+			if d == top || strings.Contains("/"+d+"/", "/"+top+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeDirLabel(label string) string {
+	for _, r := range label {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			return strconv.Quote(label)
+		}
+	}
+	return label
+}
+
+func formatSkippedFilesWarning(skipped []string, serviceRelDir string) string {
+	dirSet := map[string]bool{}
+	for _, f := range skipped {
+		label := topPathSegment(f)
+		if serviceRelDir != "" && serviceRelDir != "." {
+			if stripped, ok := config.StripServiceRelDir(f, serviceRelDir); ok {
+				label = path.Join(serviceRelDir, topPathSegment(stripped))
+			}
+		}
+		dirSet[sanitizeDirLabel(label)] = true
+	}
+	dirs := make([]string, 0, len(dirSet))
+	for d := range dirSet {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	return fmt.Sprintf("diff_coverage skipped %d file(s) in uninstrumented directories not present in coverage report: %s", len(skipped), strings.Join(dirs, ", "))
+}
+
+func scoreFileDiffCoverage(acc *coverageAccum, repoRel string, in DiffCoverageInput, scope instrumentedScope) {
 	added := in.DiffLines[repoRel]
 	if len(added) == 0 {
 		return
 	}
 	fc := matchFileCoverage(repoRel, in.ServiceRelDir, in.CoverageByFile)
 	if fc == nil {
-		// If a non-test file is completely absent from coverage reports (e.g., never imported by any test),
-		// count its added lines as uncovered so brand-new untested files cannot silently pass at 100%.
-		if len(in.CoverageByFile) > 0 {
-			acc.coverable += len(added)
+		if !isInInstrumentedScope(repoRel, in, scope) {
+			acc.skippedFiles = append(acc.skippedFiles, repoRel)
+			return
 		}
+		// If a non-test file inside an instrumented root is absent from coverage reports (e.g., never imported by any test),
+		// count its added lines as uncovered so brand-new untested files cannot silently pass at 100%.
+		acc.coverable += len(added)
 		return
 	}
 	if fc.HasBranchStats {

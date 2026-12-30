@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -718,5 +719,41 @@ func assertAdditionalEngineCoverage(ctx context.Context, t *testing.T) {
 	}
 	if dec := AttributeVerifyFullFailure(AttributionReq{Step: "qa_secret_or_lint", QAEditsAllowed: false}); dec.Target != RouteDeveloper {
 		t.Fatalf("expected developer route when QA edits disallowed, got %+v", dec)
+	}
+
+	// VerifyFast propagates WarningRecorder warnings on both PASS and FAIL without altering GateHooks.
+	var warnFail bool
+	wHooks := gates.GateHooks{
+		RunSecretScan: func(context.Context, string) error { return nil },
+		RunFastStackGates: func(ctx context.Context, _, _ string, _ *config.RepoConfig) (int, error) {
+			gates.RecordWarning(ctx, "diff_coverage skipped 1 file(s) outside report: frontend")
+			if warnFail {
+				return 2, errors.New("diff_coverage: DIFF_COVERAGE_BELOW_THRESHOLD: 50.0% < 80.0%")
+			}
+			return 2, nil
+		},
+		RunFullStackGates: func(context.Context, string, string, int, *config.RepoConfig) (map[string]string, error) {
+			return map[string]string{"integration": "PASS"}, nil
+		},
+	}
+	wEng := *rEng
+	wEng.Hooks = wHooks
+	wStart, err := wEng.Start(ctx, StartOptions{Slug: "warn-prop", PreApproved: true, AllowDirtyBaseline: true, BaselineUnitTests: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidImpactMap(t, wStart.RunDir, []map[string]any{})
+	if _, err := wEng.CheckArchitect(ctx, wStart.RunID); err != nil {
+		t.Fatal(err)
+	}
+	warnFail = false
+	passResp, err := wEng.VerifyFast(ctx, wStart.RunID)
+	if err != nil || passResp.Status != "PASS" || len(passResp.Warnings) == 0 || !strings.Contains(passResp.Warnings[0], "frontend") {
+		t.Fatalf("expected VerifyFast PASS response to carry recorded warning, got resp=%+v err=%v", passResp, err)
+	}
+	warnFail = true
+	failResp, err := wEng.VerifyFast(ctx, wStart.RunID)
+	if err != nil || failResp.Status != "FAIL" || len(failResp.Warnings) == 0 || !strings.Contains(failResp.Warnings[0], "frontend") {
+		t.Fatalf("expected VerifyFast FAIL response to carry recorded warning, got resp=%+v err=%v", failResp, err)
 	}
 }

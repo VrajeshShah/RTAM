@@ -601,6 +601,25 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected DIFF_COVERAGE_BELOW_THRESHOLD")
 	}
+	warnRec := gates.NewWarningRecorder()
+	ctxWarn := gates.WithWarningRecorder(ctx, warnRec)
+	var progBuf strings.Builder
+	ctxWarn = gates.WithProgressWriter(ctxWarn, &progBuf)
+	optsSkip := optsH
+	optsSkip.StaticEntries = []state.ChangedEntry{{Path: "frontend/app.go", Status: "U"}, {Path: "add.go", Status: "U"}}
+	writeCLIFile(t, filepath.Join(repo, "frontend", "app.go"), "package frontend\nfunc X() {}\n")
+	if err := runDiffCoverageGate(ctxWarn, optsSkip, &cfgCov, optsSkip.StaticEntries, gateStacks.UnitOutcome{
+		HasCoverage: true,
+		Coverage:    map[string]*gates.FileCoverage{"add.go": {Lines: map[int]bool{2: false}}},
+	}); err == nil || !strings.Contains(err.Error(), "DIFF_COVERAGE_BELOW_THRESHOLD") {
+		t.Fatalf("expected DIFF_COVERAGE_BELOW_THRESHOLD with skipped warning, got %v", err)
+	}
+	if ws := warnRec.Snapshot(); len(ws) != 1 || !strings.Contains(ws[0], "frontend") {
+		t.Fatalf("expected WarningRecorder to capture frontend skip warning, got %+v", ws)
+	}
+	if !strings.Contains(progBuf.String(), "frontend") {
+		t.Fatalf("expected progress writer to emit frontend skip warning, got %q", progBuf.String())
+	}
 	covOff := false
 	cfgCov.Quality.DiffCoverage.Enabled = &covOff
 	writeCLIFile(t, filepath.Join(binDir, "jscpd"), "#!/bin/sh\n"+`for a in "$@"; do if [ "$prev" = "--output" ]; then mkdir -p "$a" && echo '{"duplicates":[{"lines":30,"firstFile":{"name":"add.go","start":1},"secondFile":{"name":"bg.go","start":1}}]}' > "$a/jscpd-report.json"; fi; prev="$a"; done`+"\n")
