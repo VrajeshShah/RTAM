@@ -732,3 +732,73 @@ func TestVerifyEpicMilestoneCompletionGuards(t *testing.T) {
 		t.Fatalf("expected EPIC_RUN_REQUIRED for empty runID, got %v", err)
 	}
 }
+
+func TestFormatApprovalPromptAndInitJSON(t *testing.T) {
+	// DecisionCard formatting renders title, risk, blast radius, evidence, and options.
+	card := state.ApprovalRequest{
+		ApprovalID: "apr-abc123",
+		Scope:      "config",
+		Risk:       "high",
+		Digest:     "deadbeef",
+		Decision: &state.DecisionCard{
+			Kind:        "config",
+			Title:       "Approve config change (apr-abc123)",
+			Summary:     "Threshold lowered in rtam.yaml",
+			WhyNeeded:   "Protected config file changed.",
+			BlastRadius: []string{"rtam.yaml"},
+			Evidence:    []string{"lowers diff_coverage 80 -> 40\x1b[31m\x1b]52;c;evil\x07\rspoof\u202e"},
+			Options: []state.DecisionOption{
+				{ID: "revert", Label: "Revert rtam.yaml", Pros: []string{"Safe"}, Cons: []string{"Drops edit"}, Risk: "low", Recommended: true, Command: "git checkout -- rtam.yaml"},
+			},
+		},
+	}
+	rendered := formatApprovalPrompt(card)
+	for _, want := range []string{"Approve config change", "summary:", "Threshold lowered", "Protected config file changed.", "rtam.yaml", "lowers diff_coverage", "[recommended]", "pros:", "cons:", "git checkout -- rtam.yaml"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in rendered prompt:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "\x1b") || strings.Contains(rendered, "\r") || strings.Contains(rendered, "\u202e") || strings.Contains(rendered, "evil") {
+		t.Fatalf("expected ANSI/OSC/CR/BiDi sequences stripped from rendered prompt:\n%q", rendered)
+	}
+	// Fallback formatting when Decision is nil.
+	legacy := formatApprovalPrompt(state.ApprovalRequest{ApprovalID: "apr-0", Scope: "deps", Risk: "medium", Problem: "p", Description: "d", ProposedSolution: "s", Digest: "dig"})
+	if !strings.Contains(legacy, "problem:  p") || !strings.Contains(legacy, "detail:   d") {
+		t.Fatalf("unexpected legacy prompt:\n%s", legacy)
+	}
+
+	// rtam init --json emits structured NEEDS_SERVICE_PROFILE output on an ambiguous repo.
+	ambigDir := t.TempDir()
+	writeCLIFile(t, filepath.Join(ambigDir, "go.mod"), "module example.com/plain\n\ngo 1.24\n")
+	writeCLIFile(t, filepath.Join(ambigDir, "plain.go"), "package plain\n")
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	initErr := dispatchSubcommand(context.Background(), "init", []string{"--root", ambigDir, "--team", "--json"})
+	_ = w.Close()
+	os.Stdout = origStdout
+	if initErr != nil {
+		t.Fatalf("init --json failed: %v", initErr)
+	}
+	var buf strings.Builder
+	tmp := make([]byte, 4096)
+	for {
+		n, rerr := r.Read(tmp)
+		if n > 0 {
+			buf.Write(tmp[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	var parsed initJSONOutput
+	if err := json.Unmarshal([]byte(buf.String()), &parsed); err != nil {
+		t.Fatalf("invalid init --json output: %v\nraw=%s", err, buf.String())
+	}
+	if parsed.Status != "NEEDS_SERVICE_PROFILE" || !parsed.NeedsConfirmation || len(parsed.InspectedMarkers) == 0 || len(parsed.ProfileImpacts) != 5 || !strings.Contains(parsed.NextCommand, "--team") {
+		t.Fatalf("unexpected NEEDS_SERVICE_PROFILE JSON: %+v", parsed)
+	}
+}

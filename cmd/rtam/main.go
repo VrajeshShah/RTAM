@@ -161,6 +161,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	pinImage := fsFlags.Bool("pin-image", false, "pin gate_images.{core,dast,ui} to locally cached @sha256 digests (for strict --ci reproducibility)")
 	force := fsFlags.Bool("force", false, "update service.type/exposed_surfaces in place on an existing config while preserving custom fields")
 	reset := fsFlags.Bool("reset", false, "overwrite an existing rtam config completely from the blank starter template")
+	asJSON := fsFlags.Bool("json", false, "emit structured JSON output (including NEEDS_SERVICE_PROFILE guidance)")
 	root := fsFlags.String("root", ".", "target service directory")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -189,7 +190,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	}
 	spec := initConfigSpec{
 		CfgPath: cfgPath, ServiceDir: absRoot, Stack: stack, Profile: profile,
-		GateImages: gateImages, Perm: perm, Team: *team, Force: *force, Reset: *reset,
+		GateImages: gateImages, Perm: perm, Team: *team, Force: *force, Reset: *reset, JSONOut: *asJSON,
 	}
 	return writeInitConfig(spec)
 }
@@ -231,6 +232,46 @@ type initConfigSpec struct {
 	Team       bool
 	Force      bool
 	Reset      bool
+	JSONOut    bool
+}
+
+type initJSONOutput struct {
+	Status            string                 `json:"status"`
+	ConfigPath        string                 `json:"config_path"`
+	Stack             string                 `json:"stack"`
+	ServiceType       string                 `json:"service_type"`
+	ExposedSurfaces   []string               `json:"exposed_surfaces"`
+	Reason            string                 `json:"reason"`
+	NeedsConfirmation bool                   `json:"needs_confirmation"`
+	InspectedMarkers  []string               `json:"inspected_markers,omitempty"`
+	ProfileImpacts    []config.ProfileImpact `json:"profile_impacts,omitempty"`
+	NextCommand       string                 `json:"next_command,omitempty"`
+	Changes           []string               `json:"changes,omitempty"`
+}
+
+func emitInitResult(spec initConfigSpec, status string, changes []string) error {
+	if !spec.JSONOut {
+		return nil
+	}
+	out := initJSONOutput{
+		Status:            status,
+		ConfigPath:        spec.CfgPath,
+		Stack:             spec.Stack,
+		ServiceType:       spec.Profile.Type,
+		ExposedSurfaces:   spec.Profile.ExposedSurfaces,
+		Reason:            spec.Profile.Reason,
+		NeedsConfirmation: spec.Profile.NeedsConfirmation,
+		Changes:           changes,
+	}
+	if spec.Profile.NeedsConfirmation {
+		out.Status = "NEEDS_SERVICE_PROFILE"
+		out.InspectedMarkers, out.ProfileImpacts = config.ServiceProfileGuidance(spec.Stack)
+		out.NextCommand = "rtam init --type <http-api|grpc-api|cli|worker|library> --force"
+		if spec.Team {
+			out.NextCommand += " --team"
+		}
+	}
+	return printJSON(out)
 }
 
 func writeInitConfig(spec initConfigSpec) error {
@@ -273,10 +314,16 @@ func writeInitConfig(spec initConfigSpec) error {
 	}
 	fmt.Fprintf(os.Stderr, "created %s config %s (stack=%s, type=%s, exposed_surfaces=%v, gate_images=%s; reason: %s)\n",
 		modeLabel, spec.CfgPath, spec.Stack, spec.Profile.Type, spec.Profile.ExposedSurfaces, gateLabel, spec.Profile.Reason)
-	if spec.Profile.NeedsConfirmation {
-		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\nInspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
+	if spec.Profile.NeedsConfirmation && !spec.JSONOut {
+		markers, impacts := config.ServiceProfileGuidance(spec.Stack)
+		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\n")
+		fmt.Fprintf(os.Stderr, "Inspected: %s\n", strings.Join(markers, "; "))
+		for _, imp := range impacts {
+			fmt.Fprintf(os.Stderr, "  - %-8s surfaces=%v dast=%s contracts=%s\n", imp.Type, imp.ExposedSurfaces, imp.DAST, imp.Contracts)
+		}
+		fmt.Fprintf(os.Stderr, "Inspect the repo or ask the user, then re-run: rtam init --type <http-api|grpc-api|cli|worker|library> --force\n")
 	}
-	return nil
+	return emitInitResult(spec, "OK", nil)
 }
 
 func maybeScaffoldDesignSystem(spec initConfigSpec) {
@@ -332,7 +379,7 @@ func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) erro
 	}
 	if len(changes) == 0 {
 		fmt.Fprintf(os.Stderr, "%s config %s is already up to date (custom fields preserved; pass --reset to rewrite from blank template)\n", modeLabel, spec.CfgPath)
-		return nil
+		return emitInitResult(spec, "OK", nil)
 	}
 	if err := os.WriteFile(spec.CfgPath, updated, spec.Perm); err != nil {
 		return err
@@ -341,7 +388,7 @@ func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) erro
 	for _, ch := range changes {
 		fmt.Fprintf(os.Stderr, "  - %s\n", ch)
 	}
-	return nil
+	return emitInitResult(spec, "OK", changes)
 }
 
 func mergeUIGovernanceYAML(raw []byte, ui config.UIConfig) ([]byte, bool, error) {

@@ -325,6 +325,88 @@ func (e *Engine) breakingPolicyDenyHint(ferr error) string {
 	return fmt.Sprintf("Hint: contracts.breaking_policy is %q (default). To allow interactive human waivers via `rtam run approve`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) and re-run `rtam run full`.", policy)
 }
 
+func formatBreakingFindingsSummary(findings []state.BreakingWaiver) []string {
+	out := make([]string, 0, len(findings))
+	for _, f := range findings {
+		fp := f.Fingerprint
+		if len(fp) > 12 {
+			fp = fp[:12]
+		}
+		line := strings.TrimSpace(fmt.Sprintf("%s | %s | %s | %s", f.Scope, RedactSecrets(f.FilePath, nil), fp, RedactSecrets(f.Summary, nil)))
+		out = append(out, line)
+	}
+	return out
+}
+
+func splitNonContractWarnings(ferr error) []string {
+	if ferr == nil {
+		return nil
+	}
+	var out []string
+	for _, line := range DistillLogs(ferr.Error(), nil) {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "contracts:") ||
+			strings.HasPrefix(trim, "OPENAPI_BREAKING_CHANGE") ||
+			strings.HasPrefix(trim, "OPA_POLICY_VIOLATION") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func buildBreakingApprovalCard(repoRoot, runID string, findings []state.BreakingWaiver) (state.ApprovalRequest, []string) {
+	files := uniqueFindingFiles(findings)
+	digest := ComputePathsDigest(repoRoot, files)
+	summary := formatBreakingFindingsSummary(findings)
+	aprID := ComputeApprovalID("breaking", digest)
+	card := state.ApprovalRequest{
+		ApprovalID:       aprID,
+		Scope:            "breaking",
+		Problem:          fmt.Sprintf("%d breaking SQL/OpenAPI change(s) require explicit waiver.", len(findings)),
+		Description:      strings.Join(summary, "\n"),
+		ProposedSolution: "Review breaking diffs. Approve this exact digest via `rtam run approve` if intended, or revert.",
+		Risk:             "high",
+		Digest:           digest,
+		Decision: &state.DecisionCard{
+			Kind:        "breaking",
+			Title:       fmt.Sprintf("Approve breaking contract change(s) (%s)", aprID),
+			Summary:     fmt.Sprintf("%d breaking SQL/OpenAPI/event finding(s) detected.", len(findings)),
+			WhyNeeded:   "Breaking changes can break existing clients or lose data; explicit waiver is required.",
+			Risk:        "high",
+			BlastRadius: files,
+			Evidence:    summary,
+			Options: []state.DecisionOption{
+				{
+					ID:      "approve",
+					Label:   "Approve digest-pinned breaking waiver",
+					Pros:    []string{"Unblocks this exact change for the current run."},
+					Cons:    []string{"Ships a backward-incompatible contract or schema change."},
+					Risk:    "high",
+					Command: fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why safe>\"", runID, aprID),
+				},
+				{
+					ID:          "revert",
+					Label:       "Use backward-compatible expand-and-contract / revert",
+					Pros:        []string{"Preserves N-1 compatibility for existing callers."},
+					Cons:        []string{"Requires keeping old field/endpoint during transition."},
+					Risk:        "low",
+					Recommended: true,
+				},
+				{
+					ID:      "inspect",
+					Label:   "Inspect contract/migration diff",
+					Pros:    []string{"Confirms exact breaking items before waiving."},
+					Cons:    []string{"Adds one extra review command."},
+					Risk:    "low",
+					Command: "git diff -- " + shellQuotePaths(files),
+				},
+			},
+		},
+	}
+	return card, summary
+}
+
 func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int, ferr error, fullCache *state.FullGateCache) (*Response, error) {
 	if e.CIMode {
 		return nil, nil
@@ -340,17 +422,8 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 	if WaiverCoversFindings(st.ApprovedBreakingWaivers, findings) {
 		return nil, nil
 	}
-	digest := ComputePathsDigest(e.Git.RepoRoot, uniqueFindingFiles(findings))
-	card := state.ApprovalRequest{
-		ApprovalID:       ComputeApprovalID("breaking", digest),
-		Scope:            "breaking",
-		Problem:          fmt.Sprintf("%d breaking SQL/OpenAPI change(s) require explicit waiver.", len(findings)),
-		Description:      strings.Join(DistillLogs(ferr.Error(), nil), "\n"),
-		ProposedSolution: "Review breaking diffs. Approve this exact digest via `rtam run approve` if intended, or revert.",
-		Risk:             "high",
-		Digest:           digest,
-	}
-	pending := upsertPendingApproval(st.PendingApprovals, card)
+	card, summary := buildBreakingApprovalCard(e.Git.RepoRoot, st.RunID, findings)
+	pending := upsertPendingApproval(dropPendingByScope(st.PendingApprovals, "breaking"), card)
 	patch := map[string]any{
 		"status":                    "NEEDS_BREAKING_APPROVAL",
 		"pending_breaking_findings": findings,
@@ -370,7 +443,9 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 		NextStep:         fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why safe>\"", updated.RunID, card.ApprovalID),
 		TreeHash:         mQA.CanonicalHash,
 		PendingApprovals: []state.ApprovalRequest{card},
-		DistilledErrors:  DistillLogs(ferr.Error(), nil),
+		DistilledErrors:  summary,
+		Warnings:         splitNonContractWarnings(ferr),
+		Decision:         card.Decision,
 	}, nil
 }
 

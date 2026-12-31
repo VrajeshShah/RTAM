@@ -22,34 +22,58 @@ import (
 // RTAMVersion is injected at build time via -ldflags from the git tag (defaults to "dev" for unversioned builds).
 var RTAMVersion = "dev"
 
+// IntentEcho mirrors impact-map.schema.json intent_echo for direct embedding in Response JSON.
+type IntentEcho struct {
+	Goal             string   `json:"goal"`
+	InScope          []string `json:"in_scope"`
+	OutOfScope       []string `json:"out_of_scope"`
+	UserFlows        []string `json:"user_flows,omitempty"`
+	AffectedSurfaces []string `json:"affected_surfaces,omitempty"`
+	Assumptions      []string `json:"assumptions,omitempty"`
+}
+
+// BlockingAmbiguity mirrors impact-map.schema.json blocking_ambiguities items with optional trade-offs.
+type BlockingAmbiguity struct {
+	ID                  string   `json:"id"`
+	Question            string   `json:"question"`
+	Options             []string `json:"options,omitempty"`
+	Recommended         string   `json:"recommended,omitempty"`
+	Pros                []string `json:"pros,omitempty"`
+	Cons                []string `json:"cons,omitempty"`
+	DefaultIfUnanswered string   `json:"default_if_unanswered,omitempty"`
+}
+
 // Response is the uniform --json envelope returned by all RTAM workflow commands.
 type Response struct {
-	OK               bool                         `json:"ok"`
-	RunID            string                       `json:"run_id"`
-	RunDir           string                       `json:"run_dir,omitempty"`
-	Stage            string                       `json:"stage"`
-	Status           string                       `json:"status"`
-	Reason           string                       `json:"reason,omitempty"`
-	Tier             int                          `json:"tier"`
-	Attempt          int                          `json:"attempt"`
-	MaxAttempts      int                          `json:"max_attempts"`
-	NeedsQARerun     bool                         `json:"needs_qa_rerun"`
-	NextStep         string                       `json:"next_step,omitempty"`
-	TreeHash         string                       `json:"tree_hash,omitempty"`
-	EvidenceFile     string                       `json:"evidence_file,omitempty"`
-	VerifiedFiles    []string                     `json:"verified_files,omitempty"`
-	DistilledErrors  []string                     `json:"distilled_errors,omitempty"`
-	Blockers         []state.FingerprintedFinding `json:"blockers,omitempty"`
-	NITs             []state.FingerprintedFinding `json:"nits,omitempty"`
-	PendingInputFile string                       `json:"pending_input_file,omitempty"`
-	LockfileDigest   string                       `json:"lockfile_digest,omitempty"`
-	TimingsMS        map[string]int64             `json:"timings_ms,omitempty"`
-	Capabilities     map[string]bool              `json:"capabilities,omitempty"`
-	ActiveGates      []string                     `json:"active_gates,omitempty"`
-	SkippedGates     []string                     `json:"skipped_gates,omitempty"`
-	Warnings         []string                     `json:"warnings,omitempty"`
-	WikiSuggestion   string                       `json:"wiki_suggestion,omitempty"`
-	PendingApprovals []state.ApprovalRequest      `json:"pending_approvals,omitempty"`
+	OK                  bool                         `json:"ok"`
+	RunID               string                       `json:"run_id"`
+	RunDir              string                       `json:"run_dir,omitempty"`
+	Stage               string                       `json:"stage"`
+	Status              string                       `json:"status"`
+	Reason              string                       `json:"reason,omitempty"`
+	Tier                int                          `json:"tier"`
+	Attempt             int                          `json:"attempt"`
+	MaxAttempts         int                          `json:"max_attempts"`
+	NeedsQARerun        bool                         `json:"needs_qa_rerun"`
+	NextStep            string                       `json:"next_step,omitempty"`
+	TreeHash            string                       `json:"tree_hash,omitempty"`
+	EvidenceFile        string                       `json:"evidence_file,omitempty"`
+	VerifiedFiles       []string                     `json:"verified_files,omitempty"`
+	DistilledErrors     []string                     `json:"distilled_errors,omitempty"`
+	Blockers            []state.FingerprintedFinding `json:"blockers,omitempty"`
+	NITs                []state.FingerprintedFinding `json:"nits,omitempty"`
+	PendingInputFile    string                       `json:"pending_input_file,omitempty"`
+	LockfileDigest      string                       `json:"lockfile_digest,omitempty"`
+	TimingsMS           map[string]int64             `json:"timings_ms,omitempty"`
+	Capabilities        map[string]bool              `json:"capabilities,omitempty"`
+	ActiveGates         []string                     `json:"active_gates,omitempty"`
+	SkippedGates        []string                     `json:"skipped_gates,omitempty"`
+	Warnings            []string                     `json:"warnings,omitempty"`
+	WikiSuggestion      string                       `json:"wiki_suggestion,omitempty"`
+	PendingApprovals    []state.ApprovalRequest      `json:"pending_approvals,omitempty"`
+	Decision            *state.DecisionCard          `json:"decision,omitempty"`
+	IntentEcho          *IntentEcho                  `json:"intent_echo,omitempty"`
+	BlockingAmbiguities []BlockingAmbiguity          `json:"blocking_ambiguities,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -222,14 +246,59 @@ func (e *Engine) CheckArchitect(ctx context.Context, runID string) (*Response, e
 	return e.finalizeArchitectSuccess(store, st, raw)
 }
 
+func escalationNextStep(runDir, runID, reason string) string {
+	ledgerPath := filepath.Join(runDir, "ledger.md")
+	if isNonResumableEscalation(reason) {
+		return fmt.Sprintf("Inspect %s and resolve the blocking security/integrity issue manually (non-resumable).", ledgerPath)
+	}
+	return fmt.Sprintf("Inspect %s, fix root cause or update config/waiver, then run: rtam run resume --run-id %s --reason \"<why>\"", ledgerPath, runID)
+}
+
+func appendEscalationLedger(store *state.Store, title, reason string, errs []string, blockers []state.FingerprintedFinding, extra []string) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## %s\n", title)
+	if reason != "" {
+		fmt.Fprintf(&b, "- Reason: %s\n", reason)
+	}
+	for _, ex := range extra {
+		if strings.TrimSpace(ex) != "" {
+			fmt.Fprintf(&b, "- %s\n", ex)
+		}
+	}
+	if len(blockers) > 0 {
+		b.WriteString("- Blockers:\n")
+		for _, f := range blockers {
+			fix := ""
+			if strings.TrimSpace(f.SuggestedFix) != "" {
+				fix = " | fix: " + RedactSecrets(f.SuggestedFix, nil)
+			}
+			fmt.Fprintf(&b, "  - [%s] %s:%d (%s): %s%s\n", f.Category, RedactSecrets(f.File, nil), f.Line, f.Severity, RedactSecrets(f.InvariantOrExploit, nil), fix)
+		}
+	}
+	if len(errs) > 0 {
+		b.WriteString("- Errors:\n")
+		for _, e := range errs {
+			if strings.TrimSpace(e) != "" {
+				fmt.Fprintf(&b, "  - %s\n", RedactSecrets(e, nil))
+			}
+		}
+	}
+	_ = store.AppendLedger(b.String())
+}
+
 func (e *Engine) recordSchemaRetry(store *state.Store, st *state.RunState, stage, nextStep string, verr error) (*Response, error) {
 	retries := st.SchemaRetries + 1
 	patch := map[string]any{"schema_retries": retries}
 	status := "FAIL"
+	errs := []string{verr.Error()}
 	if retries >= 3 {
 		patch["status"] = "ESCALATED"
 		patch["escalation_reason"] = "MAX_SCHEMA_RETRIES_EXCEEDED"
+		patch["escalation_config_digest"] = ConfigDigest(&e.Loaded.Config)
+		patch["escalation_waiver_count"] = len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals)
 		status = "ESCALATED"
+		nextStep = escalationNextStep(store.RunDir, st.RunID, "MAX_SCHEMA_RETRIES_EXCEEDED")
+		appendEscalationLedger(store, "ESCALATED — "+stage, "MAX_SCHEMA_RETRIES_EXCEEDED", errs, nil, []string{"Resume eligible: yes"})
 	}
 	updated, perr := store.AppendEvent("STATE_PATCH", patch)
 	if perr != nil {
@@ -238,19 +307,17 @@ func (e *Engine) recordSchemaRetry(store *state.Store, st *state.RunState, stage
 	return &Response{
 		OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: stage,
 		Status: status, Reason: "SCHEMA_VALIDATION_FAILED", Tier: updated.Tier,
-		Attempt: retries, MaxAttempts: 3, NextStep: nextStep, DistilledErrors: []string{verr.Error()},
+		Attempt: retries, MaxAttempts: 3, NextStep: nextStep, DistilledErrors: errs,
 	}, nil
 }
 
 func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState, raw []byte) (*Response, error) {
 	var im struct {
-		ProposedTier        int      `json:"proposed_tier"`
-		TargetFiles         []string `json:"target_files"`
-		BlockingAmbiguities []any    `json:"blocking_ambiguities"`
-		RequiresADRSignoff  bool     `json:"requires_adr_signoff"`
-		IntentEcho          *struct {
-			Goal string `json:"goal"`
-		} `json:"intent_echo"`
+		ProposedTier        int                 `json:"proposed_tier"`
+		TargetFiles         []string            `json:"target_files"`
+		BlockingAmbiguities []BlockingAmbiguity `json:"blocking_ambiguities"`
+		RequiresADRSignoff  bool                `json:"requires_adr_signoff"`
+		IntentEcho          *IntentEcho         `json:"intent_echo"`
 	}
 	if err := json.Unmarshal(raw, &im); err != nil {
 		return nil, err
@@ -283,11 +350,18 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 	if err != nil {
 		return nil, err
 	}
-	return &Response{
+	resp := &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-architect",
 		Status: respStatus, Tier: st.Tier, Attempt: 1, MaxAttempts: 3,
 		NextStep: nextStep, PendingInputFile: pendingFile, Capabilities: caps.AsMap(),
-	}, nil
+	}
+	if respStatus == "NEEDS_INTENT_CONFIRMATION" {
+		resp.IntentEcho = im.IntentEcho
+	}
+	if respStatus == "NEEDS_CLARIFICATION" {
+		resp.BlockingAmbiguities = im.BlockingAmbiguities
+	}
+	return resp, nil
 }
 
 type architectTransitionReq struct {
@@ -429,7 +503,7 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 		return nil, err
 	}
 
-	return &Response{
+	resp := &Response{
 		OK:               true,
 		RunID:            st.RunID,
 		RunDir:           store.RunDir,
@@ -441,7 +515,21 @@ func (e *Engine) SaveAnswers(ctx context.Context, runID, answersPath string) (*R
 		NextStep:         nextStep,
 		PendingInputFile: pendingFile,
 		Capabilities:     st.Capabilities,
-	}, nil
+	}
+	if nextRespStatus == "NEEDS_INTENT_CONFIRMATION" {
+		resp.IntentEcho = readIntentEcho(mergedIM)
+	}
+	return resp, nil
+}
+
+func readIntentEcho(raw []byte) *IntentEcho {
+	var holder struct {
+		IntentEcho *IntentEcho `json:"intent_echo"`
+	}
+	if err := json.Unmarshal(raw, &holder); err != nil {
+		return nil
+	}
+	return holder.IntentEcho
 }
 
 func resolvePostAnswersArchitectState(runDir string, st *state.RunState, im map[string]any, ciMode bool) (arch, runStatus, respStatus, nextStep, pendingFile string) {
@@ -557,10 +645,27 @@ func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, ent
 	return classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier), nil
 }
 
+func (e *Engine) loadBaseRepoConfig(ctx context.Context, st *state.RunState) *config.RepoConfig {
+	cfgRel := "rtam.yaml"
+	if st.ServiceRelDir != "" && st.ServiceRelDir != "." {
+		cfgRel = filepath.ToSlash(filepath.Join(st.ServiceRelDir, "rtam.yaml"))
+	}
+	raw, err := e.Git.ShowFile(ctx, st.BaseSHA, cfgRel)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	cfg, err := config.ParseAndValidate(raw)
+	if err != nil {
+		return nil
+	}
+	return cfg
+}
+
 func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
 	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mStart.Entries, st.AllowPolicyChange); err != nil {
-		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, st.ServiceRelDir, mStart.Entries, err); card != nil {
+		baseCfg := e.loadBaseRepoConfig(ctx, st)
+		if card := BuildPolicyApprovalRequestWithDiff(e.Git.RepoRoot, st.ServiceRelDir, mStart.Entries, err, baseCfg, &e.Loaded.Config); card != nil {
 			if IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
 				// Human explicitly approved this exact pipeline/config digest via TTY.
 			} else {
@@ -612,28 +717,91 @@ func (e *Engine) runScopedSecretCheck(ctx context.Context, store *state.Store, e
 	return gates.RunScopedGitleaks(ctx, e.Git.RepoRoot, store.TempGitleaksDir(), e.Loaded.Config.CoreImage(), e.CIMode, entries)
 }
 
+func (e *Engine) buildDepsApprovalCard(st *state.RunState, entries []state.ChangedEntry, lockDigest string, depNotes []string, scanErr error) state.ApprovalRequest {
+	var lockfiles []string
+	for _, entry := range entries {
+		rel := entry.Path
+		if stripped, ok := config.StripServiceRelDir(entry.Path, st.ServiceRelDir); ok {
+			rel = stripped
+		}
+		if config.MatchesAny(e.Loaded.Config.RiskTriggers.Lockfiles, rel) {
+			lockfiles = append(lockfiles, entry.Path)
+		}
+	}
+	var evidence []string
+	if len(lockfiles) > 0 {
+		evidence = append(evidence, "Changed lockfiles: "+strings.Join(lockfiles, ", "))
+	}
+	risk := "medium"
+	switch {
+	case scanErr != nil:
+		risk = "high"
+		evidence = append(evidence, "Dependency scan status: FAIL ("+scanErr.Error()+")")
+	case len(depNotes) > 0:
+		evidence = append(evidence, "Dependency scan status: "+strings.Join(depNotes, "; "))
+	case e.Hooks.RunDependencyScan == nil:
+		evidence = append(evidence, "Dependency scan status: not run (no dependency scanner hook attached)")
+	default:
+		evidence = append(evidence, "Dependency scan status: PASS (no advisories or license violations reported)")
+	}
+	aprID := ComputeApprovalID("deps", lockDigest)
+	return state.ApprovalRequest{
+		ApprovalID:       aprID,
+		Scope:            "deps",
+		Problem:          "Dependency lockfile changed (digest " + lockDigest[:12] + ").",
+		Description:      strings.Join(evidence, "\n"),
+		ProposedSolution: "Review dependency changes. Approve this exact digest via `rtam run approve` if intended, or revert lockfile changes.",
+		Risk:             risk,
+		Digest:           lockDigest,
+		Decision: &state.DecisionCard{
+			Kind:        "deps",
+			Title:       fmt.Sprintf("Approve dependency lockfile change (%s)", aprID),
+			Summary:     "Dependency lockfile digest changed: " + lockDigest[:12],
+			WhyNeeded:   "Supply-chain changes require explicit review of added/updated packages, CVEs, and licenses.",
+			Risk:        risk,
+			BlastRadius: lockfiles,
+			Evidence:    evidence,
+			Options: []state.DecisionOption{
+				{
+					ID:          "approve",
+					Label:       "Approve exact lockfile digest",
+					Pros:        []string{"Unblocks the run with this exact locked dependency graph."},
+					Cons:        []string{"Accepts the changed package versions into the project."},
+					Risk:        risk,
+					Recommended: scanErr == nil,
+					Command:     fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why needed>\"", st.RunID, aprID),
+				},
+				{
+					ID:          "revert",
+					Label:       "Revert lockfile change(s)",
+					Pros:        []string{"Restores previously audited dependencies."},
+					Cons:        []string{"Drops dependency upgrades or newly added packages."},
+					Risk:        "low",
+					Recommended: scanErr != nil,
+					Command:     "git checkout -- " + shellQuotePaths(lockfiles),
+				},
+			},
+		},
+	}
+}
+
 func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
 	lockDigest, changed, err := gates.ComputeLockfileDigest(e.Git.RepoRoot, st.ServiceRelDir, mStart.Entries, e.Loaded.Config.RiskTriggers.Lockfiles)
 	if err != nil || !changed || lockDigest == st.ApprovedLockfileDigest {
 		return nil, err
 	}
 	var depNotes []string
+	var scanErr error
 	if e.Hooks.RunDependencyScan != nil {
 		if summary, derr := e.Hooks.RunDependencyScan(ctx, mStart.Entries); derr != nil {
-			depNotes = append(depNotes, derr.Error())
+			redacted := RedactSecrets(derr.Error(), nil)
+			scanErr = errors.New(redacted)
+			depNotes = append(depNotes, redacted)
 		} else if summary != "" {
-			depNotes = append(depNotes, summary)
+			depNotes = append(depNotes, RedactSecrets(summary, nil))
 		}
 	}
-	card := state.ApprovalRequest{
-		ApprovalID:       ComputeApprovalID("deps", lockDigest),
-		Scope:            "deps",
-		Problem:          "Dependency lockfile changed (digest " + lockDigest[:12] + ").",
-		Description:      strings.Join(depNotes, "\n"),
-		ProposedSolution: "Review dependency changes. Approve this exact digest via `rtam run approve` if intended, or revert lockfile changes.",
-		Risk:             "medium",
-		Digest:           lockDigest,
-	}
+	card := e.buildDepsApprovalCard(st, mStart.Entries, lockDigest, depNotes, scanErr)
 	pending := upsertPendingApproval(st.PendingApprovals, card)
 	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{"status": "NEEDS_APPROVAL", "tier": tier, "pending_approvals": pending})
 	if err != nil {
@@ -648,6 +816,7 @@ func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *
 		LockfileDigest:   lockDigest,
 		PendingApprovals: []state.ApprovalRequest{card},
 		DistilledErrors:  depNotes,
+		Decision:         card.Decision,
 	}, nil
 }
 
@@ -769,6 +938,10 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 		if preserveSecurityCode {
 			escReason = code
 		}
+		appendEscalationLedger(store, "ESCALATED — verify-fast", escReason, errs, nil, []string{
+			fmt.Sprintf("Attempts: %d/3", attempts),
+			fmt.Sprintf("Resume eligible: %t", !isNonResumableEscalation(escReason)),
+		})
 		st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 			"fast_gate_attempts":       attempts,
 			"verify_fast":              "FAILED",
@@ -791,12 +964,13 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 			Tier:            tier,
 			Attempt:         attempts,
 			MaxAttempts:     3,
+			NextStep:        escalationNextStep(store.RunDir, st.RunID, escReason),
 			TreeHash:        treeHash,
 			DistilledErrors: errs,
 		}, nil
 	}
 
-	return e.triggerStage5Exhaustion(store, st, tier, treeHash, "fast-gate attempts exhausted: "+code, errs)
+	return e.triggerStage5Exhaustion(store, st, stage5ExhaustionInfo{Tier: tier, TreeHash: treeHash, Code: code, Detail: "fast-gate attempts exhausted: " + code, Errs: errs})
 }
 
 // VerifyFull executes Stage 3.8 full gates, ownership enforcement, post-QA re-verification, and bounded routing.
@@ -1111,6 +1285,11 @@ func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState,
 		ServiceRelDir: st.ServiceRelDir, TestPaths: e.Loaded.Config.TestPaths,
 	})
 	if decision.Abort {
+		extra := []string{fmt.Sprintf("Resume eligible: %t", !isNonResumableEscalation(decision.Reason))}
+		if len(info.Offending) > 0 {
+			extra = append(extra, "Offending files: "+strings.Join(info.Offending, ", "))
+		}
+		appendEscalationLedger(store, "ESCALATED — verify-full abort", decision.Reason, info.Errs, nil, extra)
 		patch := map[string]any{
 			"verify_full": "FAILED", "status": "ESCALATED", "escalation_reason": decision.Reason,
 			"escalation_config_digest": ConfigDigest(&e.Loaded.Config),
@@ -1125,7 +1304,9 @@ func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState,
 		}
 		return &Response{
 			OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
-			Status: "ESCALATED", Reason: info.Kind, Tier: info.Tier, TreeHash: info.TreeHash, DistilledErrors: info.Errs,
+			Status: "ESCALATED", Reason: info.Kind, Tier: info.Tier,
+			NextStep: escalationNextStep(store.RunDir, updated.RunID, decision.Reason),
+			TreeHash: info.TreeHash, DistilledErrors: info.Errs,
 		}, nil
 	}
 	if st.ConvergenceRound == 0 {
@@ -1137,6 +1318,10 @@ func (e *Engine) handleVerifyFullFailure(store *state.Store, st *state.RunState,
 func (e *Engine) recordRound0FullFailure(store *state.Store, st *state.RunState, decision RouteDecision, info fullFailInfo) (*Response, error) {
 	attempts := st.FullGateAttempts + 1
 	if attempts >= 3 {
+		appendEscalationLedger(store, "ESCALATED — verify-full", "MAX_FULL_GATE_RETRIES_EXCEEDED", info.Errs, nil, []string{
+			fmt.Sprintf("Attempts: %d/3", attempts),
+			"Resume eligible: yes",
+		})
 		patch := map[string]any{
 			"full_gate_attempts": attempts, "verify_full": "FAILED",
 			"status": "ESCALATED", "escalation_reason": "MAX_FULL_GATE_RETRIES_EXCEEDED",
@@ -1153,7 +1338,9 @@ func (e *Engine) recordRound0FullFailure(store *state.Store, st *state.RunState,
 		return &Response{
 			OK: false, RunID: updated.RunID, RunDir: store.RunDir, Stage: "verify-full",
 			Status: "ESCALATED", Reason: "MAX_FULL_GATE_RETRIES_EXCEEDED", Tier: info.Tier,
-			Attempt: attempts, MaxAttempts: 3, TreeHash: info.TreeHash, DistilledErrors: info.Errs,
+			Attempt: attempts, MaxAttempts: 3,
+			NextStep: escalationNextStep(store.RunDir, updated.RunID, "MAX_FULL_GATE_RETRIES_EXCEEDED"),
+			TreeHash: info.TreeHash, DistilledErrors: info.Errs,
 		}, nil
 	}
 	base := map[string]any{"full_gate_attempts": attempts, "verify_full": "FAILED"}
@@ -1174,7 +1361,7 @@ func (e *Engine) recordRound0FullFailure(store *state.Store, st *state.RunState,
 
 func (e *Engine) recordStage5FullFailure(store *state.Store, st *state.RunState, decision RouteDecision, info fullFailInfo) (*Response, error) {
 	if st.Stage5FullRepairs >= 1 {
-		return e.triggerStage5Exhaustion(store, st, info.Tier, info.TreeHash, "stage-5 verify-full repair exhausted: "+decision.Reason, info.Errs)
+		return e.triggerStage5Exhaustion(store, st, stage5ExhaustionInfo{Tier: info.Tier, TreeHash: info.TreeHash, Code: decision.Reason, Detail: "stage-5 verify-full repair exhausted: " + decision.Reason, Errs: info.Errs})
 	}
 	base := map[string]any{"stage5_full_repairs": st.Stage5FullRepairs + 1, "verify_full": "FAILED"}
 	if info.FullCache != nil {
@@ -1314,7 +1501,7 @@ func (e *Engine) handleAuditBlockers(store *state.Store, st *state.RunState, cur
 		}
 	}
 	if st.ConvergenceRound >= 3 {
-		return e.recordAuditRoundExhausted(store, blockers, nits)
+		return e.recordAuditRoundExhausted(store, st, blockers, nits)
 	}
 	nextRound := st.ConvergenceRound + 1
 	needsQA := NeedsQARerun(blockers, cur.Entries)
@@ -1322,7 +1509,10 @@ func (e *Engine) handleAuditBlockers(store *state.Store, st *state.RunState, cur
 	if err != nil {
 		return nil, err
 	}
-	_ = store.AppendLedger(fmt.Sprintf("## Round %d — Blockers (%d)\n- Checkpoint manifest: `%s`\n- Reference snapshot: `%s`\n", nextRound, len(blockers), st.CandidateManifest, snapPath))
+	appendEscalationLedger(store, fmt.Sprintf("Round %d — Blockers (%d)", nextRound, len(blockers)), "", nil, blockers, []string{
+		fmt.Sprintf("Checkpoint manifest: `%s`", st.CandidateManifest),
+		fmt.Sprintf("Reference snapshot: `%s`", snapPath),
+	})
 	st, err = store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
 		"recovery_checkpoint_manifest": st.CandidateManifest, "accepted_findings": blockers,
@@ -1351,7 +1541,13 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 		nextRound = st.ConvergenceRound
 	}
 	snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
-	_ = store.AppendLedger(fmt.Sprintf("## Round %d — AUDIT_REGRESSION\n- Reason: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, regReason, snapPath))
+	extra := []string{fmt.Sprintf("Reference snapshot: `%s`", snapPath)}
+	nextStep := "steps/02-developer.md"
+	if runStatus == "ESCALATED" {
+		extra = append(extra, "Resume eligible: yes")
+		nextStep = escalationNextStep(store.RunDir, st.RunID, escReason)
+	}
+	appendEscalationLedger(store, fmt.Sprintf("Round %d — AUDIT_REGRESSION", st.ConvergenceRound), regReason, nil, blockers, extra)
 	patch := map[string]any{
 		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
 		"convergence_round": nextRound, "fast_gate_attempts": 0, "stage5_full_repairs": 0,
@@ -1372,17 +1568,20 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 	return &Response{
 		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
 		Status: status, Reason: reason, Tier: st.Tier, Attempt: st.ConvergenceRound, MaxAttempts: 3,
-		NextStep: "steps/02-developer.md", Blockers: blockers, NITs: nits,
+		NextStep: nextStep, Blockers: blockers, NITs: nits,
 		DistilledErrors: []string{regReason + " (reference snapshot: " + snapPath + ")"},
 	}, nil
 }
 
-func (e *Engine) recordAuditRoundExhausted(store *state.Store, blockers, nits []state.FingerprintedFinding) (*Response, error) {
-	stCur, _, _ := store.LoadOrRecover()
+func (e *Engine) recordAuditRoundExhausted(store *state.Store, stCur *state.RunState, blockers, nits []state.FingerprintedFinding) (*Response, error) {
 	waiverCnt := 0
 	if stCur != nil {
 		waiverCnt = len(stCur.ApprovedBreakingWaivers) + len(stCur.ApprovedApprovals)
 	}
+	appendEscalationLedger(store, "ESCALATED — audit convergence exhausted", "MAX_CONVERGENCE_ROUNDS_EXCEEDED", nil, blockers, []string{
+		"Convergence rounds: 3/3",
+		"Resume eligible: yes",
+	})
 	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"verify_fast": "STALE", "verify_full": "STALE", "audit": "FAILED", "green_manifest": "",
 		"status": "ESCALATED", "escalation_reason": "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
@@ -1395,7 +1594,9 @@ func (e *Engine) recordAuditRoundExhausted(store *state.Store, blockers, nits []
 	return &Response{
 		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
 		Status: "ESCALATED", Reason: "MAX_CONVERGENCE_ROUNDS_EXCEEDED",
-		Tier: st.Tier, Attempt: 3, MaxAttempts: 3, Blockers: blockers, NITs: nits,
+		Tier: st.Tier, Attempt: 3, MaxAttempts: 3,
+		NextStep: escalationNextStep(store.RunDir, st.RunID, "MAX_CONVERGENCE_ROUNDS_EXCEEDED"),
+		Blockers: blockers, NITs: nits,
 	}, nil
 }
 
@@ -1524,36 +1725,55 @@ func (e *Engine) invalidateCommit(store *state.Store, commitSHA, reason string) 
 	}, nil
 }
 
-func (e *Engine) triggerStage5Exhaustion(store *state.Store, st *state.RunState, tier int, treeHash, detail string, errs []string) (*Response, error) {
+type stage5ExhaustionInfo struct {
+	Tier     int
+	TreeHash string
+	Code     string
+	Detail   string
+	Errs     []string
+}
+
+func (e *Engine) triggerStage5Exhaustion(store *state.Store, st *state.RunState, info stage5ExhaustionInfo) (*Response, error) {
 	nextRound := st.ConvergenceRound + 1
 	status := "STAGE5_GATE_EXHAUSTED"
 	runStatus := "RUNNING"
+	escReason := ""
 	if st.ConvergenceRound >= 3 {
 		status = "ESCALATED"
 		runStatus = "ESCALATED"
+		escReason = "STAGE5_GATE_EXHAUSTED"
+		if isNonResumableEscalation(info.Code) {
+			escReason = info.Code
+		}
 	}
 	snapPath := filepath.Join(store.RunDir, "snapshots", fmt.Sprintf("round-%d", st.ConvergenceRound))
-	_ = store.AppendLedger(fmt.Sprintf("## Round %d — STAGE5_GATE_EXHAUSTED\n- Detail: %s\n- Reference snapshot: `%s`\n", st.ConvergenceRound, detail, snapPath))
+	extra := []string{fmt.Sprintf("Reference snapshot: `%s`", snapPath)}
+	nextStep := "steps/02-developer.md"
+	if runStatus == "ESCALATED" {
+		extra = append(extra, fmt.Sprintf("Resume eligible: %t", !isNonResumableEscalation(escReason)))
+		nextStep = escalationNextStep(store.RunDir, st.RunID, escReason)
+	}
+	appendEscalationLedger(store, fmt.Sprintf("Round %d — %s", st.ConvergenceRound, status), info.Detail, info.Errs, nil, extra)
 
 	patch := map[string]any{
 		"verify_fast":         "STALE",
 		"verify_full":         "STALE",
 		"audit":               "FAILED",
 		"green_manifest":      "",
-		"tier":                tier,
+		"tier":                info.Tier,
 		"convergence_round":   nextRound,
 		"fast_gate_attempts":  0,
 		"stage5_full_repairs": 0,
 		"qa_retries":          0,
 		"status":              runStatus,
-		"escalation_reason":   map[bool]string{true: "STAGE5_GATE_EXHAUSTED", false: ""}[runStatus == "ESCALATED"],
+		"escalation_reason":   escReason,
 	}
 	if runStatus == "ESCALATED" {
 		patch["escalation_config_digest"] = ConfigDigest(&e.Loaded.Config)
 		patch["escalation_waiver_count"] = len(st.ApprovedBreakingWaivers) + len(st.ApprovedApprovals)
 	}
 	st, err := store.AppendEvent("STAGE5_GATE_EXHAUSTED", map[string]any{
-		"detail":      detail,
+		"detail":      info.Detail,
 		"state_patch": patch,
 	})
 	if err != nil {
@@ -1566,13 +1786,13 @@ func (e *Engine) triggerStage5Exhaustion(store *state.Store, st *state.RunState,
 		RunDir:          store.RunDir,
 		Stage:           "stage-5",
 		Status:          status,
-		Reason:          "STAGE5_GATE_EXHAUSTED",
-		Tier:            tier,
+		Reason:          map[bool]string{true: escReason, false: "STAGE5_GATE_EXHAUSTED"}[runStatus == "ESCALATED"],
+		Tier:            info.Tier,
 		Attempt:         st.ConvergenceRound,
 		MaxAttempts:     3,
-		NextStep:        "steps/02-developer.md",
-		TreeHash:        treeHash,
-		DistilledErrors: append(errs, "reference snapshot: "+snapPath),
+		NextStep:        nextStep,
+		TreeHash:        info.TreeHash,
+		DistilledErrors: append(info.Errs, "reference snapshot: "+snapPath),
 	}, nil
 }
 

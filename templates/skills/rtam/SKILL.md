@@ -12,7 +12,7 @@ All per-project state lives under a single directory: `~/.rtam/projects/<project
 
 ## Stage Workflow
 
-* **First-time repo setup:** If no `rtam.yaml` or personal config exists, run `rtam init` first (deterministic detection sets `service.type`, `exposed_surfaces`, and `ui.*`; for UI repos without a design doc, `rtam init` scaffolds `design-system.md`). If `rtam init` prints `NEEDS_SERVICE_PROFILE`, confirm the right type (`http-api|grpc-api|cli|worker|library`) and re-run `rtam init --type <choice> --force` (with `--team` for team/CI mode). Never hand-write `rtam.yaml`.
+* **First-time repo setup:** If no `rtam.yaml` or personal config exists, run `rtam init --json` first (deterministic detection sets `service.type`, `exposed_surfaces`, and `ui.*`; for UI repos without a design doc, `rtam init` scaffolds `design-system.md`). If `status == "NEEDS_SERVICE_PROFILE"`, review `inspected_markers` and `profile_impacts`, confirm the right type (`http-api|grpc-api|cli|worker|library`), and re-run `rtam init --type <choice> --force` (with `--team` for team/CI mode). Never hand-write `rtam.yaml`.
 
 1. **Stage 0 — Baseline (`rtam run start`):**
    Run `rtam run start --slug <kebab-slug> --keywords "<comma-keywords>" --json`. (Use `--pre-approved` for autonomous tickets; `--allow-baseline-failures` for legacy repos with pre-existing red unit tests.)
@@ -26,8 +26,8 @@ All per-project state lives under a single directory: `~/.rtam/projects/<project
    Run `rtam run architect --run-id <id> --json`.
 
 4. **Stage 1.5 — Clarification & Intent Echo Confirmation (ASD-STE100):**
-   * If `status == "NEEDS_CLARIFICATION"`, ask **one question at a time** (`Question X/Y`), active voice, $\le 20$ words per sentence, 2–3 options, max 8 lines. Save `<run_dir>/answers.json` and run `rtam run answers --run-id <id> --file <run_dir>/answers.json --json`.
-   * If `status == "NEEDS_INTENT_CONFIRMATION"` (Tier 1–2 interactive runs), display `intent_echo` and ask: *"Does this match what you want? Reply `yes` or tell me what to change."* After explicit confirmation, ask the user to run `rtam run confirm --run-id <id>` in an interactive terminal. (Non-interactive runs use `--pre-approved` on `rtam run start`.)
+   * If `status == "NEEDS_CLARIFICATION"`, read the embedded `blocking_ambiguities` (including optional `recommended`, `pros`, `cons`, `default_if_unanswered`) and ask **one question at a time** (`Question X/Y`), active voice, $\le 20$ words per sentence, 2–3 options, max 8 lines. Save `<run_dir>/answers.json` and run `rtam run answers --run-id <id> --file <run_dir>/answers.json --json`.
+   * If `status == "NEEDS_INTENT_CONFIRMATION"` (Tier 1–2 interactive runs), display the embedded `intent_echo` directly from the JSON response and ask: *"Does this match what you want? Reply `yes` or tell me what to change."* After explicit confirmation, ask the user to run `rtam run confirm --run-id <id>` in an interactive terminal. (Non-interactive runs use `--pre-approved` on `rtam run start`.)
 
 5. **Stage 2 — Implementation (`steps/02-developer.md` + conditional `steps/02b-ui-design.md`):**
    Delegate implementation + unit/property/concurrent tests using `steps/02-developer.md` and `impact-map.json`.
@@ -35,7 +35,7 @@ All per-project state lives under a single directory: `~/.rtam/projects/<project
 
 6. **Stage 3 — Fast Gate (`rtam run fast`):**
    Run `rtam run fast --run-id <id> --json`.
-   * If `NEEDS_APPROVAL` (scopes: `deps`, `breaking`, `pipeline`, `config`): display the approval card (`problem`, `description`, `proposed_solution`, `risk`, `digest`) and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run the current gate.
+   * If `NEEDS_APPROVAL` (scopes: `deps`, `breaking`, `pipeline`, `config`): display the `decision` card (`title`, `risk`, `blast_radius`, `evidence`, and `options` with `pros`/`cons`/`recommended`) or fallback approval fields (`problem`, `description`, `proposed_solution`, `risk`, `digest`) and ask the user to run `rtam run approve --run-id <id> --approval-id <aid> --reason "..."` in an interactive terminal, then re-run the current gate.
    * If an extra file is legitimately required, run `rtam run scope-add --run-id <id> --files <paths> --reason "<why>"` (logged in `SCOPE_EXPANDED` and rendered under **Expanded Scope** in `pr-evidence.md`).
    * Surface any `warnings` (e.g., UI token/primitive/a11y drift on added lines) in your summary.
    * If `FAIL`: pass `distilled_errors` to `steps/02-developer.md` (max 3 attempts).

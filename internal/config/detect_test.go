@@ -90,6 +90,17 @@ func TestDetectServiceProfileAndDowngrades(t *testing.T) {
 	if len(DetectPolicyDowngrades(base, base)) != 0 {
 		t.Fatalf("expected 0 downgrade issues on identical config")
 	}
+
+	markers, impacts := ServiceProfileGuidance("go")
+	if len(markers) == 0 || len(impacts) != 5 {
+		t.Fatalf("expected non-empty markers and 5 profile impacts, got markers=%v impacts=%v", markers, impacts)
+	}
+	for _, st := range []string{"python", "dotnet", "typescript", "java"} {
+		ms, imps := ServiceProfileGuidance(st)
+		if len(ms) == 0 || len(imps) != 5 {
+			t.Fatalf("expected markers and 5 profile impacts for %s, got markers=%v impacts=%v", st, ms, imps)
+		}
+	}
 }
 
 func mustWrite(t *testing.T, path, content string) {

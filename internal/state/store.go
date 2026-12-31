@@ -60,18 +60,43 @@ type BreakingWaiver struct {
 	ApprovedAt  string `json:"approved_at"`
 }
 
+// DecisionOption describes one actionable choice inside a DecisionCard.
+type DecisionOption struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Pros        []string `json:"pros,omitempty"`
+	Cons        []string `json:"cons,omitempty"`
+	Risk        string   `json:"risk,omitempty"`
+	Recommended bool     `json:"recommended,omitempty"`
+	Command     string   `json:"command,omitempty"`
+}
+
+// DecisionCard summarizes a human decision point with evidence, blast radius, and trade-offs.
+type DecisionCard struct {
+	Kind        string           `json:"kind"`
+	Title       string           `json:"title"`
+	Summary     string           `json:"summary"`
+	WhyNeeded   string           `json:"why_needed,omitempty"`
+	Risk        string           `json:"risk,omitempty"`
+	BlastRadius []string         `json:"blast_radius,omitempty"`
+	Evidence    []string         `json:"evidence,omitempty"`
+	Options     []DecisionOption `json:"options,omitempty"`
+	NextCommand string           `json:"next_command,omitempty"`
+}
+
 // ApprovalRequest represents one unified human-approval card across deps, breaking, pipeline, and config scopes.
 type ApprovalRequest struct {
-	ApprovalID       string `json:"approval_id"`
-	Scope            string `json:"scope"` // deps | breaking | pipeline | config
-	Problem          string `json:"problem"`
-	Description      string `json:"description"`
-	ProposedSolution string `json:"proposed_solution"`
-	Risk             string `json:"risk"` // medium | high
-	Digest           string `json:"digest"`
-	Reason           string `json:"reason,omitempty"`
-	Actor            string `json:"actor,omitempty"`
-	ApprovedAt       string `json:"approved_at,omitempty"`
+	ApprovalID       string        `json:"approval_id"`
+	Scope            string        `json:"scope"` // deps | breaking | pipeline | config
+	Problem          string        `json:"problem"`
+	Description      string        `json:"description"`
+	ProposedSolution string        `json:"proposed_solution"`
+	Risk             string        `json:"risk"` // medium | high
+	Digest           string        `json:"digest"`
+	Reason           string        `json:"reason,omitempty"`
+	Actor            string        `json:"actor,omitempty"`
+	ApprovedAt       string        `json:"approved_at,omitempty"`
+	Decision         *DecisionCard `json:"decision,omitempty"`
 }
 
 // RunState is the deterministic projection rebuilt from events.jsonl.

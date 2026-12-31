@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/internal/state"
 )
@@ -63,39 +65,162 @@ func ClassifyPolicyPaths(serviceRelDir string, entries []state.ChangedEntry) (sc
 	}
 	sort.Strings(matched)
 	hasPipeline := false
-	hasConfig := false
 	for _, norm := range matched {
 		if strings.HasPrefix(norm, ".github/workflows/") ||
 			norm == ".gitlab-ci.yml" ||
 			strings.HasSuffix(norm, "Dockerfile") || strings.Contains(norm, "Dockerfile.") ||
 			strings.Contains(norm, "Containerfile") {
 			hasPipeline = true
-		} else {
-			hasConfig = true
 		}
 	}
-	if hasPipeline && !hasConfig {
+	if hasPipeline {
 		return "pipeline", matched
 	}
 	return "config", matched
 }
 
+// shellQuotePath POSIX single-quotes a path argument for copy-paste-safe shell commands.
+func shellQuotePath(p string) string {
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
+
+func shellQuotePaths(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = shellQuotePath(p)
+	}
+	return strings.Join(quoted, " ")
+}
+
+func isOnlyRTAMYAML(matched []string, serviceRelDir string) bool {
+	if len(matched) != 1 {
+		return false
+	}
+	norm := filepath.ToSlash(filepath.Clean(matched[0]))
+	want := "rtam.yaml"
+	if serviceRelDir != "" && serviceRelDir != "." {
+		want = filepath.ToSlash(filepath.Clean(filepath.Join(serviceRelDir, "rtam.yaml")))
+	}
+	return norm == want
+}
+
+func hasPathOrToolConfigChange(baseCfg, headCfg *config.RepoConfig) bool {
+	return baseCfg.Stack != headCfg.Stack ||
+		baseCfg.Service.Type != headCfg.Service.Type ||
+		!reflect.DeepEqual(baseCfg.ProtectedPaths, headCfg.ProtectedPaths) ||
+		!reflect.DeepEqual(baseCfg.AllowedPaths, headCfg.AllowedPaths) ||
+		!reflect.DeepEqual(baseCfg.TestPaths, headCfg.TestPaths) ||
+		!reflect.DeepEqual(baseCfg.InfraPaths, headCfg.InfraPaths) ||
+		!reflect.DeepEqual(baseCfg.Manifest, headCfg.Manifest) ||
+		!reflect.DeepEqual(baseCfg.AntiCheat, headCfg.AntiCheat) ||
+		!reflect.DeepEqual(baseCfg.Commands, headCfg.Commands)
+}
+
+func hasGatePolicyConfigChange(baseCfg, headCfg *config.RepoConfig) bool {
+	return !reflect.DeepEqual(baseCfg.Contracts, headCfg.Contracts) ||
+		!reflect.DeepEqual(baseCfg.RiskTriggers, headCfg.RiskTriggers) ||
+		!reflect.DeepEqual(baseCfg.Mutation, headCfg.Mutation) ||
+		!reflect.DeepEqual(baseCfg.DAST, headCfg.DAST) ||
+		!reflect.DeepEqual(baseCfg.GateImages, headCfg.GateImages) ||
+		!reflect.DeepEqual(baseCfg.UI, headCfg.UI) ||
+		!reflect.DeepEqual(baseCfg.Perf, headCfg.Perf) ||
+		baseCfg.Quality.DeadCode.WhitelistPath != headCfg.Quality.DeadCode.WhitelistPath ||
+		!reflect.DeepEqual(baseCfg.Quality.Duplication.IgnoreTestPaths, headCfg.Quality.Duplication.IgnoreTestPaths)
+}
+
+func hasUncheckedSecurityConfigChange(baseCfg, headCfg *config.RepoConfig) bool {
+	return hasPathOrToolConfigChange(baseCfg, headCfg) || hasGatePolicyConfigChange(baseCfg, headCfg)
+}
+
 // BuildPolicyApprovalRequest constructs a structured approval card covering every tampered file.
 func BuildPolicyApprovalRequest(repoRoot, serviceRelDir string, entries []state.ChangedEntry, reasonErr error) *state.ApprovalRequest {
+	return BuildPolicyApprovalRequestWithDiff(repoRoot, serviceRelDir, entries, reasonErr, nil, nil)
+}
+
+// BuildPolicyApprovalRequestWithDiff constructs a policy approval card enriched with downgrade analysis when baseCfg and headCfg are available.
+func BuildPolicyApprovalRequestWithDiff(repoRoot, serviceRelDir string, entries []state.ChangedEntry, reasonErr error, baseCfg, headCfg *config.RepoConfig) *state.ApprovalRequest {
 	scope, matched := ClassifyPolicyPaths(serviceRelDir, entries)
 	if scope == "" || len(matched) == 0 {
 		return nil
 	}
 	digest := ComputePathsDigest(repoRoot, matched)
-	return &state.ApprovalRequest{
-		ApprovalID:       ComputeApprovalID(scope, digest),
+	risk, evidence := classifyPolicyEvidence(scope, serviceRelDir, matched, reasonErr, baseCfg, headCfg)
+	problem := fmt.Sprintf("Protected %s file(s) changed: %s", scope, strings.Join(matched, ", "))
+	proposed := fmt.Sprintf("Review the diff above. Approve this exact digest via `rtam run approve` if intended, or revert: %s", strings.Join(matched, ", "))
+	aprID := ComputeApprovalID(scope, digest)
+	card := &state.ApprovalRequest{
+		ApprovalID:       aprID,
 		Scope:            scope,
-		Problem:          fmt.Sprintf("Protected %s file(s) changed: %s", scope, strings.Join(matched, ", ")),
-		Description:      reasonErr.Error(),
-		ProposedSolution: fmt.Sprintf("Review the diff above. Approve this exact digest via `rtam run approve` if intended, or revert: %s", strings.Join(matched, ", ")),
-		Risk:             "high",
+		Problem:          problem,
+		Description:      strings.Join(evidence, "\n"),
+		ProposedSolution: proposed,
+		Risk:             risk,
 		Digest:           digest,
 	}
+	quotedPaths := shellQuotePaths(matched)
+	card.Decision = &state.DecisionCard{
+		Kind:        scope,
+		Title:       fmt.Sprintf("Approve %s file change (%s)", scope, aprID),
+		Summary:     problem,
+		WhyNeeded:   "Protected governance, linter, CI, or harness files require explicit human digest approval.",
+		Risk:        risk,
+		BlastRadius: matched,
+		Evidence:    evidence,
+		Options: []state.DecisionOption{
+			{
+				ID:      "approve",
+				Label:   "Approve exact file digest",
+				Pros:    []string{"Unblocks the current run without modifying policy defaults."},
+				Cons:    []string{"Accepts the changed governance/pipeline file content for this run."},
+				Risk:    risk,
+				Command: fmt.Sprintf("rtam run approve --approval-id %s --reason \"<why intended>\"", aprID),
+			},
+			{
+				ID:          "revert",
+				Label:       "Revert protected file change(s)",
+				Pros:        []string{"Keeps existing governance and CI policy intact."},
+				Cons:        []string{"Drops the proposed configuration or workflow update."},
+				Risk:        "low",
+				Recommended: risk == "high",
+				Command:     "git checkout -- " + quotedPaths,
+			},
+			{
+				ID:      "inspect",
+				Label:   "Inspect unified diff before deciding",
+				Pros:    []string{"Verifies exact changed lines before granting approval."},
+				Cons:    []string{"Requires one extra command."},
+				Risk:    "low",
+				Command: "git diff -- " + quotedPaths,
+			},
+		},
+	}
+	return card
+}
+
+func classifyPolicyEvidence(scope, serviceRelDir string, matched []string, reasonErr error, baseCfg, headCfg *config.RepoConfig) (risk string, evidence []string) {
+	if reasonErr != nil && strings.TrimSpace(reasonErr.Error()) != "" {
+		evidence = append(evidence, RedactSecrets(strings.TrimSpace(reasonErr.Error()), nil))
+	}
+	if scope != "config" || !isOnlyRTAMYAML(matched, serviceRelDir) {
+		evidence = append(evidence, "Non-rtam.yaml protected or pipeline file(s) changed; manual diff review required.")
+		return "high", evidence
+	}
+	if baseCfg == nil || headCfg == nil {
+		return "high", append(evidence, "Base or head rtam.yaml unavailable; manual diff review required.")
+	}
+	downgrades := config.DetectPolicyDowngrades(baseCfg, headCfg)
+	if len(downgrades) > 0 {
+		evidence = append(evidence, "Policy downgrade check: weakens one or more gate thresholds:")
+		for _, d := range downgrades {
+			evidence = append(evidence, "- "+d)
+		}
+		return "high", evidence
+	}
+	if hasUncheckedSecurityConfigChange(baseCfg, headCfg) {
+		evidence = append(evidence, "Security-relevant config section changed (stack, service.type, paths, commands, contracts, risk_triggers, anti_cheat, mutation, quality, gate_images, ui, perf, or dast); manual diff review required.")
+		return "high", evidence
+	}
+	return "medium", append(evidence, "Policy downgrade check: no gate thresholds or security-relevant rtam.yaml sections weakened.")
 }
 
 // ApproveUnified grants a TTY-verified human approval for one pending approval card
@@ -116,12 +241,8 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 	}
 	card := st.PendingApprovals[idx]
 	if card.Scope == "breaking" {
-		policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
-		if policy != "approve" {
-			if policy == "" {
-				policy = "deny"
-			}
-			return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (set \"approve\" in rtam.yaml to allow breaking-change waivers)", policy)
+		if verr := validateBreakingApproval(e.Git.RepoRoot, &e.Loaded.Config, st.PendingBreakingFindings, card); verr != nil {
+			return nil, verr
 		}
 	}
 	card.Reason = reason
@@ -171,6 +292,24 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 	}, nil
 }
 
+func validateBreakingApproval(repoRoot string, cfg *config.RepoConfig, pending []state.BreakingWaiver, card state.ApprovalRequest) error {
+	policy := strings.ToLower(strings.TrimSpace(cfg.Contracts.BreakingPolicy))
+	if policy != "approve" {
+		if policy == "" {
+			policy = "deny"
+		}
+		return fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (set \"approve\" in rtam.yaml to allow breaking-change waivers)", policy)
+	}
+	if len(pending) == 0 {
+		return errors.New("APPROVAL_DIGEST_MISMATCH: no pending breaking findings match this approval card")
+	}
+	curDigest := ComputePathsDigest(repoRoot, uniqueFindingFiles(pending))
+	if curDigest != card.Digest || ComputeApprovalID("breaking", curDigest) != card.ApprovalID {
+		return fmt.Errorf("APPROVAL_DIGEST_MISMATCH: pending breaking findings digest (%s) does not match approval card %s (%s)", curDigest, card.ApprovalID, card.Digest)
+	}
+	return nil
+}
+
 func findPendingApprovalIdx(pending []state.ApprovalRequest, id string) int {
 	for i, p := range pending {
 		if p.ApprovalID == id {
@@ -181,6 +320,14 @@ func findPendingApprovalIdx(pending []state.ApprovalRequest, id string) int {
 }
 
 func (e *Engine) pauseForPolicyApproval(store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int, card *state.ApprovalRequest) (*Response, error) {
+	approveCmd := fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why intended>\"", st.RunID, card.ApprovalID)
+	if card.Decision != nil {
+		for i := range card.Decision.Options {
+			if card.Decision.Options[i].ID == "approve" {
+				card.Decision.Options[i].Command = approveCmd
+			}
+		}
+	}
 	pending := upsertPendingApproval(st.PendingApprovals, *card)
 	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
 		"status":            "NEEDS_APPROVAL",
@@ -193,10 +340,11 @@ func (e *Engine) pauseForPolicyApproval(store *state.Store, st *state.RunState, 
 		OK: false, RunID: updated.RunID, RunDir: store.RunDir,
 		Stage: "verify-fast", Status: "NEEDS_APPROVAL", Reason: "APPROVAL_REQUIRED_" + strings.ToUpper(card.Scope),
 		Tier: tier, Attempt: updated.FastGateAttempts, MaxAttempts: 3,
-		NextStep:         fmt.Sprintf("rtam run approve --run-id %s --approval-id %s --reason \"<why intended>\"", updated.RunID, card.ApprovalID),
+		NextStep:         approveCmd,
 		TreeHash:         mStart.CanonicalHash,
 		PendingApprovals: []state.ApprovalRequest{*card},
 		DistilledErrors:  []string{card.Problem, card.ProposedSolution},
+		Decision:         card.Decision,
 	}, nil
 }
 

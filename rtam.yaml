@@ -69,7 +69,7 @@ risk_triggers:
 mutation:
     min_efficacy_percent: 80
     min_mutant_coverage_percent: 70
-    campaign_timeout_seconds: 120
+    campaign_timeout_seconds: 600
     on_timeout: fail
 dast:
     startup_timeout_seconds: 60

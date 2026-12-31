@@ -54,6 +54,56 @@ func DetectServiceProfile(serviceDir, stack string) ServiceProfile {
 	}
 }
 
+// ProfileImpact describes how a service profile changes RTAM verification gates.
+type ProfileImpact struct {
+	Type            string   `json:"type"`
+	ExposedSurfaces []string `json:"exposed_surfaces"`
+	DAST            string   `json:"dast"`
+	Contracts       string   `json:"contracts"`
+	Notes           string   `json:"notes"`
+}
+
+// ServiceProfileGuidance returns inspected framework markers for stack and gate impacts for all 5 profiles.
+func ServiceProfileGuidance(stack string) ([]string, []ProfileImpact) {
+	var markers []string
+	httpM := httpMarkersForStack(stack)
+	if len(httpM.files) > 0 {
+		markers = append(markers, "HTTP markers in "+strings.Join(httpM.files, "/"))
+	}
+	if stack == "go" {
+		markers = append(markers, "Go HTTP server AST calls (ListenAndServe/http.Server)")
+	}
+	grpcM := grpcMarkersForStack(stack)
+	if len(grpcM.files) > 0 {
+		markers = append(markers, "gRPC markers in "+strings.Join(grpcM.files, "/")+" and *.proto files")
+	}
+	markers = append(markers, cliMarkerDescription(stack))
+
+	impacts := []ProfileImpact{
+		{Type: "http-api", ExposedSurfaces: []string{"http"}, DAST: "ACTIVE (Tier 2/CI)", Contracts: "OpenAPI/SQL/events", Notes: "Requires dast.compose_file or dast.dockerfile and health_url on Tier 2/CI."},
+		{Type: "grpc-api", ExposedSurfaces: []string{"grpc"}, DAST: "SKIPPED (no HTTP surface)", Contracts: "Proto/SQL/events", Notes: "Runs buf breaking-change checks on proto_dir."},
+		{Type: "cli", ExposedSurfaces: []string{"none"}, DAST: "SKIPPED", Contracts: "SQL/events if present", Notes: "Best for command-line tools and binaries with no network listener."},
+		{Type: "worker", ExposedSurfaces: []string{"none"}, DAST: "SKIPPED", Contracts: "SQL/events if present", Notes: "Best for background queue consumers and scheduled jobs."},
+		{Type: "library", ExposedSurfaces: []string{"none"}, DAST: "SKIPPED", Contracts: "Optional", Notes: "Best for shared packages and SDKs with no runtime service."},
+	}
+	return markers, impacts
+}
+
+func cliMarkerDescription(stack string) string {
+	switch stack {
+	case "go":
+		return "CLI marker: cmd/ directory"
+	case "python":
+		return "CLI markers: [project.scripts], typer, or click in pyproject.toml"
+	case "dotnet":
+		return "CLI marker: <OutputType>Exe</OutputType> in *.csproj"
+	case "typescript":
+		return "CLI marker: \"bin\" field in package.json"
+	default:
+		return "CLI markers: none configured for stack " + stack
+	}
+}
+
 // OverrideServiceProfile applies an explicit --type override from `rtam init`.
 func OverrideServiceProfile(override string) (ServiceProfile, bool) {
 	switch strings.ToLower(strings.TrimSpace(override)) {
