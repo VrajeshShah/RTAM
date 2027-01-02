@@ -67,6 +67,11 @@
       }
     },
     "requires_adr_signoff": { "type": "boolean" },
+    "recommended_lanes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "risk_notes": { "type": "string" },
     "intent_echo": {
       "type": "object",
       "required": ["goal", "in_scope", "out_of_scope"],

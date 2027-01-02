@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -77,6 +78,7 @@ type Response struct {
 	ExecutionStrategy   *ExecutionStrategy           `json:"execution_strategy,omitempty"`
 	StepEstimates       []StepEstimate               `json:"step_estimates,omitempty"`
 	ModelHint           *ModelHint                   `json:"model_hint,omitempty"`
+	ExecutionPlan       *ExecutionPlan               `json:"execution_plan,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -322,6 +324,8 @@ type parsedImpactMap struct {
 	ContractsTouched    []string            `json:"contracts_touched"`
 	BlockingAmbiguities []BlockingAmbiguity `json:"blocking_ambiguities"`
 	RequiresADRSignoff  bool                `json:"requires_adr_signoff"`
+	RecommendedLanes    []string            `json:"recommended_lanes"`
+	RiskNotes           string              `json:"risk_notes"`
 	IntentEcho          *IntentEcho         `json:"intent_echo"`
 }
 
@@ -689,7 +693,7 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 	if failResp != nil || ferr != nil {
 		return failResp, ferr
 	}
-	resp, err = e.finalizeVerifyFastPass(store, st, mEnd, newTier)
+	resp, err = e.finalizeVerifyFastPass(ctx, store, st, mEnd, newTier)
 	if resp != nil && len(warnings) > 0 {
 		resp.Warnings = append(resp.Warnings, warnings...)
 	}
@@ -1026,8 +1030,120 @@ func isLockfileEntry(repoRoot, serviceRelDir, relPath string, configured []strin
 	return err == nil && changed
 }
 
+func (e *Engine) buildPlan(ctx context.Context, st *state.RunState, tier int, entries []state.ChangedEntry, records []state.FileRecord, archLanes []string) (*ExecutionPlan, error) {
+	ov := LaneOverridesFromContext(ctx)
+	var callers []string
+	if st.BaseSHA != "" && len(entries) > 0 && e.Git != nil {
+		if diffTxt, err := e.Git.DiffUnifiedZero(ctx, st.BaseSHA); err == nil && diffTxt != "" {
+			if syms := gates.ExtractChangedExportedSymbols(diffTxt); len(syms) > 0 {
+				callers = gates.FindAllBlastRadiusCallerFiles(ctx, e.Git.RepoRoot, syms)
+			}
+		}
+	}
+	return BuildExecutionPlan(PlanRequest{
+		ServiceRelDir:      st.ServiceRelDir,
+		Stack:              e.Loaded.Config.Stack,
+		Config:             &e.Loaded.Config,
+		Entries:            entries,
+		Records:            records,
+		BlastRadiusCallers: callers,
+		ArchitectLanes:     archLanes,
+		RequireLanes:       ov.RequireLanes,
+		Tier:               tier,
+		CIMode:             e.CIMode,
+		SkipLanes:          ov.SkipLanes,
+		SkipReason:         ov.Reason,
+	})
+}
+
+func (e *Engine) buildPlanForStore(ctx context.Context, store *state.Store, st *state.RunState, tier int, entries []state.ChangedEntry, records []state.FileRecord) (*ExecutionPlan, error) {
+	var archLanes []string
+	if store != nil {
+		if rawIM, rerr := store.ReadRunFile("impact-map.json"); rerr == nil && len(rawIM) > 0 {
+			var im parsedImpactMap
+			if json.Unmarshal(rawIM, &im) == nil {
+				archLanes = im.RecommendedLanes
+			}
+		}
+	}
+	return e.buildPlan(ctx, st, tier, entries, records, archLanes)
+}
+
+func persistAutoLaneSkips(store *state.Store, st *state.RunState, stage string, plan *ExecutionPlan) {
+	if store == nil || st == nil {
+		return
+	}
+	metrics := copyQualityMetrics(st.QualityMetrics)
+	nextVal, changed := updateStageSkipSummary(metrics["auto_lane_skips"], stage, FormatLaneSkipsSummary(plan))
+	if !changed {
+		return
+	}
+	if nextVal == "" {
+		delete(metrics, "auto_lane_skips")
+	} else {
+		metrics["auto_lane_skips"] = nextVal
+	}
+	st.QualityMetrics = metrics
+	if _, err := store.AppendEvent("STATE_PATCH", map[string]any{"quality_metrics": metrics}); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: persist auto_lane_skips: %v\n", err)
+	}
+}
+
+func updateStageSkipSummary(raw any, stage, sum string) (string, bool) {
+	byStage := parseStageSkipMap(raw)
+	if sum == "" {
+		if _, had := byStage[stage]; !had {
+			return "", false
+		}
+		delete(byStage, stage)
+	} else if byStage[stage] == sum {
+		return "", false
+	} else {
+		byStage[stage] = sum
+	}
+	return formatStageSkipMap(byStage), true
+}
+
+func parseStageSkipMap(raw any) map[string]string {
+	byStage := map[string]string{}
+	existing, ok := raw.(string)
+	if !ok || strings.TrimSpace(existing) == "" {
+		return byStage
+	}
+	for _, part := range strings.Split(existing, " | ") {
+		if idx := strings.Index(part, ": "); idx > 0 {
+			byStage[strings.TrimSpace(part[:idx])] = strings.TrimSpace(part[idx+2:])
+		}
+	}
+	return byStage
+}
+
+func formatStageSkipMap(byStage map[string]string) string {
+	if len(byStage) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(byStage))
+	for k := range byStage {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+": "+byStage[k])
+	}
+	return strings.Join(parts, " | ")
+}
+
 func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
 	if e.isLocalDocsOnly(st.ServiceRelDir, tier, mStart.Entries, mStart.Records) {
+		return nil, nil
+	}
+	plan, perr := e.buildPlanForStore(ctx, store, st, tier, mStart.Entries, mStart.Records)
+	if perr != nil {
+		return nil, perr
+	}
+	persistAutoLaneSkips(store, st, "verify-fast", plan)
+	if !plan.HasActiveLane("stack_checks") {
 		return nil, nil
 	}
 	if e.Hooks.RunFastStackGates == nil {
@@ -1059,7 +1175,7 @@ func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, s
 	return nil, nil
 }
 
-func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, mEnd *state.ManifestResult, newTier int) (*Response, error) {
+func (e *Engine) finalizeVerifyFastPass(ctx context.Context, store *state.Store, st *state.RunState, mEnd *state.ManifestResult, newTier int) (*Response, error) {
 	qaAllowed, nextStep := resolveQARouting(newTier, st.ConvergenceRound, st.NeedsQARerun)
 	gateResults := copyMap(st.GateResults)
 	gateResults["anti_cheat"] = "PASS"
@@ -1097,12 +1213,17 @@ func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, 
 	if nextStep == "rtam run full" {
 		nextHintStage = "audit"
 	}
+	plan, perr := e.buildPlanForStore(ctx, store, st, newTier, mEnd.Entries, mEnd.Records)
+	if perr != nil {
+		return nil, perr
+	}
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-fast",
 		Status: "PASS", Tier: st.Tier, Attempt: st.FastGateAttempts + 1, MaxAttempts: 3,
 		NeedsQARerun: st.NeedsQARerun, NextStep: nextStep, TreeHash: mEnd.CanonicalHash,
 		Capabilities: caps.AsMap(), ActiveGates: active, SkippedGates: skipped,
-		ModelHint: modelHintForState(nextHintStage, st, manifestEntryPaths(mEnd.Entries)),
+		ModelHint:     modelHintForState(nextHintStage, st, manifestEntryPaths(mEnd.Entries)),
+		ExecutionPlan: plan,
 	}, nil
 }
 
@@ -1275,7 +1396,7 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 	if err != nil {
 		return nil, err
 	}
-	return e.finalizeVerifyFullPass(store, mEnd, tier, gateResults)
+	return e.finalizeVerifyFullPass(ctx, store, mEnd, tier, gateResults)
 }
 
 func effectiveVerifyFullTier(st *state.RunState, minTierOverride *int) int {
@@ -1425,14 +1546,27 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 		}
 		return gateResults, nil, nil
 	}
+	plan, perr := e.buildPlanForStore(ctx, store, st, tier, mQA.Entries, mQA.Records)
+	if perr != nil {
+		return nil, nil, perr
+	}
+	persistAutoLaneSkips(store, st, "verify-full", plan)
+	if !planNeedsFullRunner(plan) {
+		for _, k := range []string{"integration", "mutation", "dast", "native_sca", "sca_licenses", "contracts"} {
+			gateResults[k] = "SKIPPED"
+		}
+		return gateResults, nil, nil
+	}
 	if e.Hooks.RunFullStackGates != nil {
 		fgCtx := WithApprovedBreakingWaivers(ctx, st.ApprovedBreakingWaivers)
+		fgCtx = gates.WithMutationLane(fgCtx, plan.HasActiveLane("mutation"))
 		cacheRec := e.newFullGateCacheRecorder(st, mQA.CanonicalHash, tier)
 		if cacheRec != nil {
 			fgCtx = gates.WithFullGateCache(fgCtx, cacheRec)
 		}
 		fgStart := time.Now()
-		fullRes, ferr := e.Hooks.RunFullStackGates(fgCtx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
+		runCfg := applyPlanPerfConfig(plan, &e.Loaded.Config)
+		fullRes, ferr := e.Hooks.RunFullStackGates(fgCtx, e.Loaded.ServiceDir, store.ReportsDir(), tier, runCfg)
 		gates.RecordTiming(ctx, "full_gates", fgStart)
 		if ferr != nil {
 			if !e.CIMode {
@@ -1503,7 +1637,7 @@ func (e *Engine) handleFullGateError(ctx context.Context, req fullGateErrReq) (*
 	})
 }
 
-func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
+func (e *Engine) finalizeVerifyFullPass(ctx context.Context, store *state.Store, mEnd *state.ManifestResult, tier int, gateResults map[string]string) (*Response, error) {
 	gateResults["verify_full"] = "PASS"
 	caps := gates.DetectRepoCapabilities(e.Git.RepoRoot, e.Loaded.ServiceRelDir, &e.Loaded.Config)
 	decisions := gates.EvaluateConditionalGates(caps, e.Loaded.ServiceRelDir, mEnd.Entries, &e.Loaded.Config)
@@ -1526,12 +1660,11 @@ func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.Manifest
 	if err != nil {
 		return nil, err
 	}
-	nextStep := "steps/04-spec-audit.md"
-	if tier > 0 {
-		nextStep = "steps/04-spec-audit.md + steps/05-security-audit.md"
-	} else if e.isLocalDocsOnly(st.ServiceRelDir, tier, mEnd.Entries, mEnd.Records) && !classifier.HasSkillTemplateEntries(st.ServiceRelDir, mEnd.Entries) {
-		nextStep = "rtam run audit --run-id " + st.RunID
+	plan, perr := e.buildPlanForStore(ctx, store, st, tier, mEnd.Entries, mEnd.Records)
+	if perr != nil {
+		return nil, perr
 	}
+	nextStep := resolveAuditNextStep(st.RunID, plan)
 	attempt, maxAttempts := st.FullGateAttempts+1, 3
 	if st.ConvergenceRound > 0 {
 		attempt, maxAttempts = st.Stage5FullRepairs+1, 1
@@ -1541,8 +1674,40 @@ func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.Manifest
 		Tier: st.Tier, Attempt: attempt, MaxAttempts: maxAttempts, NextStep: nextStep,
 		TreeHash: mEnd.CanonicalHash, VerifiedFiles: mEnd.VerifiedFiles,
 		Capabilities: caps.AsMap(), ActiveGates: active, SkippedGates: skipped,
-		ModelHint: modelHintForState("audit", st, manifestEntryPaths(mEnd.Entries)),
+		ModelHint:     modelHintForState("audit", st, manifestEntryPaths(mEnd.Entries)),
+		ExecutionPlan: plan,
 	}, nil
+}
+
+func planNeedsFullRunner(plan *ExecutionPlan) bool {
+	return plan.HasActiveLane("runtime_checks") || plan.HasActiveLane("mutation") || plan.HasActiveLane("perf")
+}
+
+func applyPlanPerfConfig(plan *ExecutionPlan, cfg *config.RepoConfig) *config.RepoConfig {
+	if plan == nil || cfg == nil || !plan.HasActiveLane("perf") {
+		return cfg
+	}
+	if strings.TrimSpace(cfg.Perf.TargetURL) == "" || cfg.Perf.LoadEnabled {
+		return cfg
+	}
+	cfgCopy := *cfg
+	cfgCopy.Perf.LoadEnabled = true
+	return &cfgCopy
+}
+
+func resolveAuditNextStep(runID string, plan *ExecutionPlan) string {
+	specOn := plan == nil || plan.HasActiveLane("spec_audit")
+	secOn := plan != nil && plan.HasActiveLane("security_audit")
+	switch {
+	case specOn && secOn:
+		return "steps/04-spec-audit.md + steps/05-security-audit.md"
+	case !specOn && secOn:
+		return "steps/05-security-audit.md"
+	case !specOn && !secOn:
+		return "rtam run audit --run-id " + runID
+	default:
+		return "steps/04-spec-audit.md"
+	}
 }
 
 type fullFailInfo struct {
@@ -1717,7 +1882,7 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 	if err := CheckReadOnlyStage("audit", cur.CanonicalHash, st.GreenManifest, cur.Entries); err != nil {
 		return nil, err
 	}
-	allFindings, schemaResp, err := e.loadAndValidateVerdicts(store, st, cur.Entries, cur.Records)
+	allFindings, schemaResp, err := e.loadAndValidateVerdicts(ctx, store, st, cur.Entries, cur.Records)
 	if err != nil || schemaResp != nil {
 		return schemaResp, err
 	}
@@ -1728,13 +1893,24 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 	return e.handleAuditBlockers(store, st, cur, blockers, nits)
 }
 
-func (e *Engine) loadAndValidateVerdicts(store *state.Store, st *state.RunState, entries []state.ChangedEntry, records []state.FileRecord) ([]state.FingerprintedFinding, *Response, error) {
+func (e *Engine) loadAndValidateVerdicts(ctx context.Context, store *state.Store, st *state.RunState, entries []state.ChangedEntry, records []state.FileRecord) ([]state.FingerprintedFinding, *Response, error) {
 	if e.isLocalDocsOnly(st.ServiceRelDir, st.Tier, entries, records) && !classifier.HasSkillTemplateEntries(st.ServiceRelDir, entries) {
 		return nil, nil, nil
 	}
-	verdictFiles := []string{"spec-verdict.json"}
-	if st.Tier > 0 {
+	plan, perr := e.buildPlanForStore(ctx, store, st, st.Tier, entries, records)
+	if perr != nil {
+		return nil, nil, perr
+	}
+	persistAutoLaneSkips(store, st, "check-audit", plan)
+	var verdictFiles []string
+	if plan.HasActiveLane("spec_audit") || runFileExists(store, "spec-verdict.json") {
+		verdictFiles = append(verdictFiles, "spec-verdict.json")
+	}
+	if plan.HasActiveLane("security_audit") || runFileExists(store, "security-verdict.json") {
 		verdictFiles = append(verdictFiles, "security-verdict.json")
+	}
+	if len(verdictFiles) == 0 {
+		return nil, nil, nil
 	}
 	var allFindings []state.FingerprintedFinding
 	for _, vf := range verdictFiles {
@@ -1753,6 +1929,14 @@ func (e *Engine) loadAndValidateVerdicts(store *state.Store, st *state.RunState,
 		allFindings = append(allFindings, findings...)
 	}
 	return allFindings, nil, nil
+}
+
+func runFileExists(store *state.Store, name string) bool {
+	if store == nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(store.RunDir, name))
+	return err == nil
 }
 
 func parseVerdictFindings(vf string, raw []byte) ([]state.FingerprintedFinding, error) {

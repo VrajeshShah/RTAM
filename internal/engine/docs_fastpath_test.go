@@ -37,19 +37,28 @@ func TestDocsOnlyFastPathDowngradeAndGateSkips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open run store: %v", err)
 	}
+	if _, err := store.AppendEvent("RUN_STARTED", map[string]any{
+		"run_id": store.RunID, "repo_id": "test", "slug": "docs-fastpath",
+		"service_rel_dir": ".", "base_sha": "abcdef1", "tier": 0, "status": "RUNNING",
+	}); err != nil {
+		t.Fatalf("seed run store: %v", err)
+	}
+	st.RunID = store.RunID
+	st.Slug = "docs-fastpath"
+	st.BaseSHA = "abcdef1"
 	st.Tier = 0
 	st.DetectedTier = 0
 	// Plain docs-only requires zero verdict files locally.
-	findings, resp, err := e.loadAndValidateVerdicts(store, st, docsEntries, nil)
+	findings, resp, err := e.loadAndValidateVerdicts(context.Background(), store, st, docsEntries, nil)
 	if err != nil || resp != nil || len(findings) != 0 {
 		t.Fatalf("expected zero verdicts required for plain docs-only, got findings=%d resp=%v err=%v", len(findings), resp, err)
 	}
 	// Skill templates still require spec-verdict.json (and never security-verdict.json at Tier 0).
-	if _, _, err := e.loadAndValidateVerdicts(store, st, skillEntries, nil); err == nil {
+	if _, _, err := e.loadAndValidateVerdicts(context.Background(), store, st, skillEntries, nil); err == nil {
 		t.Fatalf("expected skill template diff to still require spec-verdict.json")
 	}
 	// CI mode at Tier 0 still requires spec-verdict.json even for plain docs-only.
-	if _, _, err := eCI.loadAndValidateVerdicts(store, st, docsEntries, nil); err == nil {
+	if _, _, err := eCI.loadAndValidateVerdicts(context.Background(), store, st, docsEntries, nil); err == nil {
 		t.Fatalf("expected CI mode to still require spec-verdict.json")
 	}
 	// Case-variant path under templates/skills/rtam/ must still trigger CheckSkillGuardrails.

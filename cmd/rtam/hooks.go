@@ -321,7 +321,11 @@ func executeFullStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 	if err := runFullWave1Parallel(ctx, &run, entries); err != nil {
 		return nil, err
 	}
-	if tier >= 2 || opts.CIMode {
+	runMutation := tier >= 2 || opts.CIMode
+	if planned, ok := gates.MutationLaneFromContext(ctx); ok && !opts.CIMode {
+		runMutation = planned
+	}
+	if runMutation {
 		mutStart := time.Now()
 		mutRes, merr := plugin.DiffMutate(ctx, sc)
 		gates.RecordTiming(ctx, "mutation", mutStart)

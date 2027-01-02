@@ -258,6 +258,9 @@ func renderAutoDecisions(b *strings.Builder, ev *EvidenceDoc, impactMapRaw []byt
 	if tuning, ok := ev.QualityMetrics["local_tuning"].(string); ok && strings.TrimSpace(tuning) != "" {
 		notes = append(notes, fmt.Sprintf("`local_tuning`: %s", escapeMDCell(tuning)))
 	}
+	if skips, ok := ev.QualityMetrics["auto_lane_skips"].(string); ok && strings.TrimSpace(skips) != "" {
+		notes = append(notes, fmt.Sprintf("`LANE_PLAN`: %s", escapeMDCell(skips)))
+	}
 	if len(notes) == 0 {
 		return
 	}

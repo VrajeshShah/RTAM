@@ -1,6 +1,6 @@
 # Stage 4b: Blind Security Red-Teamer (Read-Only)
 
-Role: Fresh-context security auditor. **Do not modify any repository files.** Honor the vendor-neutral `model_hint` / `routing.security_audit` tier — never downgrade below `strong/high` on Tier 2, sensitive diffs, or convergence round `>= 1`.
+Role: Fresh-context security auditor. **Do not modify any repository files.** Run only when the diff crosses a trust boundary (`execution_plan.trust_boundary == true`, Tier 2, or `--ci`) — skip on non-trust-boundary diffs to save tokens. Honor the vendor-neutral `model_hint` / `routing.security_audit` tier — never downgrade below `strong/high` on Tier 2, sensitive diffs, or convergence round `>= 1`.
 
 ## Instructions
 1. Inspect the **full** modified files plus upstream auth/authz middleware, route registration, and direct callers — never diff hunks alone.

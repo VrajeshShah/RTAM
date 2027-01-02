@@ -35,6 +35,7 @@ type RunContextDigest struct {
 	SlowestGates    []string               `json:"slowest_gates,omitempty"`
 	StepEstimates   []StepEstimate         `json:"step_estimates,omitempty"`
 	Routing         map[string]ModelHint   `json:"routing,omitempty"`
+	ExecutionPlan   *ExecutionPlan         `json:"execution_plan,omitempty"`
 	BlastRadius     []gates.BlastRadiusHit `json:"blast_radius,omitempty"`
 }
 
@@ -86,12 +87,17 @@ func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDi
 	}
 	kw := collectContextKeywords(st.Slug, dig.Goal, dig.TargetFiles)
 	stack := ""
+	var repoCfg *config.RepoConfig
 	if loaded, lerr := config.DiscoverAndLoad(repoRoot, "", repoRoot); lerr == nil && loaded != nil {
 		stack = loaded.Config.Stack
+		repoCfg = &loaded.Config
 	}
 	dig.MatchedLessons = MatchWikiEntries(ctx, repoRoot, kw, stack, 3)
 	dig.StepEstimates = LoadStepEstimates(ctx, repoRoot)
 	dig.Routing = buildContextRouting(ctx, repoRoot, st, dig)
+	if plan, perr := buildContextExecutionPlan(ctx, repoRoot, store.RunDir, st, repoCfg, dig); perr == nil {
+		dig.ExecutionPlan = plan
+	}
 	if len(st.GateTimingsMS) > 0 {
 		stats := topSlowestGates(mapFromSingleRun(st.GateTimingsMS), 3)
 		for _, s := range stats {
@@ -111,6 +117,43 @@ func buildContextRouting(ctx context.Context, repoRoot string, st *state.RunStat
 		}
 	}
 	return BuildStageRouting(st.Tier, st.ConvergenceRound, HasSensitiveRoutingPaths(routingFiles))
+}
+
+func buildContextExecutionPlan(ctx context.Context, repoRoot, runDir string, st *state.RunState, cfg *config.RepoConfig, dig *RunContextDigest) (*ExecutionPlan, error) {
+	stack := ""
+	if cfg != nil {
+		stack = cfg.Stack
+	}
+	var paths []string
+	paths = append(paths, dig.TargetFiles...)
+	paths = append(paths, dig.VerifiedFiles...)
+	if st.BaseSHA != "" {
+		if nsOut, nerr := exec.CommandContext(ctx, "git", "-C", repoRoot, "diff", "--name-status", "-M", st.BaseSHA).Output(); nerr == nil {
+			paths = append(paths, parseNameStatusPaths(string(nsOut))...)
+		}
+	}
+	entries := make([]state.ChangedEntry, 0, len(paths))
+	for _, p := range paths {
+		if strings.TrimSpace(p) != "" {
+			entries = append(entries, state.ChangedEntry{Path: p, Status: "M"})
+		}
+	}
+	var archLanes []string
+	if rawIM, rerr := os.ReadFile(filepath.Join(runDir, "impact-map.json")); rerr == nil {
+		var im parsedImpactMap
+		if json.Unmarshal(rawIM, &im) == nil {
+			archLanes = im.RecommendedLanes
+		}
+	}
+	return BuildExecutionPlan(PlanRequest{
+		ServiceRelDir:      st.ServiceRelDir,
+		Stack:              stack,
+		Config:             cfg,
+		Entries:            entries,
+		BlastRadiusCallers: ExtractCallerFiles(dig.BlastRadius),
+		ArchitectLanes:     archLanes,
+		Tier:               st.Tier,
+	})
 }
 
 func mapFromSingleRun(m map[string]int64) map[string][]int64 {

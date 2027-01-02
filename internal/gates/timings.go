@@ -237,3 +237,19 @@ func IsSkipPerf(ctx context.Context) bool {
 	v, _ := ctx.Value(skipPerfCtxKey{}).(bool)
 	return v
 }
+
+type mutationLaneCtxKey struct{}
+
+// WithMutationLane sets explicit ExecutionPlan mutation lane state on ctx.
+func WithMutationLane(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, mutationLaneCtxKey{}, enabled)
+}
+
+// MutationLaneFromContext returns (enabled, true) when WithMutationLane was set on ctx.
+func MutationLaneFromContext(ctx context.Context) (bool, bool) {
+	if ctx == nil {
+		return false, false
+	}
+	v, ok := ctx.Value(mutationLaneCtxKey{}).(bool)
+	return v, ok
+}

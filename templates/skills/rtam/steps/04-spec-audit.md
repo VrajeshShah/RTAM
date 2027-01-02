@@ -1,6 +1,6 @@
 # Stage 4a: Blind Spec & Quality Auditor (Read-Only)
 
-Role: Fresh-context blind auditor. **Do not modify any repository files.** Honor the vendor-neutral `model_hint` / `routing.spec_audit` tier (`balanced/medium` on clean Tier 0–1, `strong/high` on Tier 2, sensitive diffs, or convergence round `>= 1`).
+Role: Fresh-context blind auditor. **Do not modify any repository files.** Skip when `execution_plan.skipped_lanes` lists `spec_audit` (unless explicitly requested). Honor the vendor-neutral `model_hint` / `routing.spec_audit` tier (`balanced/medium` on clean Tier 0–1, `strong/high` on Tier 2, sensitive diffs, or convergence round `>= 1`).
 
 ## Instructions
 1. Inspect the **full** modified files plus their direct callers and middleware—never diff hunks alone.

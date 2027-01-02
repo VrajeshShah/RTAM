@@ -526,14 +526,37 @@ func cmdSaveAnswers(ctx context.Context, args []string) error {
 	return printResponse(resp, *jsonOut)
 }
 
+func parseRunArgsWithLanes(name string, args []string) (runID, root string, jsonOut bool, skipLanes, requireLanes []string, reason string, err error) {
+	fsFlags := flag.NewFlagSet(name, flag.ContinueOnError)
+	rid := fsFlags.String("run-id", "", "run ID")
+	rt := fsFlags.String("root", "", "service root")
+	jo := fsFlags.Bool("json", false, "emit JSON")
+	skip := fsFlags.String("skip-lane", "", "comma-separated local lanes to skip (ignored in --ci)")
+	req := fsFlags.String("require-lane", "", "comma-separated lanes to escalate (e.g. perf,security_audit)")
+	rsn := fsFlags.String("reason", "", "audit reason required with --skip-lane")
+	if err := fsFlags.Parse(args); err != nil {
+		return "", "", false, nil, nil, "", err
+	}
+	if *rid == "" {
+		return "", "", false, nil, nil, "", errors.New("--run-id is required")
+	}
+	return *rid, *rt, *jo, splitCSV(*skip), splitCSV(*req), *rsn, nil
+}
+
 func cmdVerifyFast(ctx context.Context, args []string) error {
-	runID, root, jsonOut, err := parseRunArgs("verify-fast", args)
+	runID, root, jsonOut, skipLanes, requireLanes, reason, err := parseRunArgsWithLanes("verify-fast", args)
 	if err != nil {
 		return err
 	}
 	eng, err := loadEngineForRun(ctx, root, runID, false)
 	if err != nil {
 		return err
+	}
+	if len(skipLanes) > 0 {
+		ctx = engine.WithLaneOverrides(ctx, skipLanes, reason)
+	}
+	if len(requireLanes) > 0 {
+		ctx = engine.WithRequireLanes(ctx, requireLanes)
 	}
 	resp, err := eng.VerifyFast(ctx, runID)
 	if err != nil {
@@ -553,6 +576,9 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 	runID := fsFlags.String("run-id", "", "run ID")
 	tier := fsFlags.Int("tier", -1, "minimum tier floor")
 	skipPerf := fsFlags.Bool("skip-perf", false, "skip optional performance checks (bundle budget and smoke load) for this local run")
+	skipLane := fsFlags.String("skip-lane", "", "comma-separated local lanes to skip (ignored in --ci)")
+	requireLane := fsFlags.String("require-lane", "", "comma-separated lanes to escalate (e.g. perf,security_audit)")
+	skipReason := fsFlags.String("reason", "", "audit reason required with --skip-lane")
 	root := fsFlags.String("root", "", "service root")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON")
 	if err := fsFlags.Parse(args); err != nil {
@@ -567,6 +593,12 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 	}
 	if *skipPerf {
 		ctx = gates.WithSkipPerf(ctx)
+	}
+	if lanes := splitCSV(*skipLane); len(lanes) > 0 {
+		ctx = engine.WithLaneOverrides(ctx, lanes, *skipReason)
+	}
+	if lanes := splitCSV(*requireLane); len(lanes) > 0 {
+		ctx = engine.WithRequireLanes(ctx, lanes)
 	}
 	ctx = gates.WithProgressWriter(ctx, os.Stderr)
 	var tierPtr *int
@@ -587,13 +619,19 @@ func cmdVerifyFull(ctx context.Context, args []string) error {
 }
 
 func cmdCheckAudit(ctx context.Context, args []string) error {
-	runID, root, jsonOut, err := parseRunArgs("check-audit", args)
+	runID, root, jsonOut, skipLanes, requireLanes, reason, err := parseRunArgsWithLanes("check-audit", args)
 	if err != nil {
 		return err
 	}
 	eng, err := loadEngineForRun(ctx, root, runID, false)
 	if err != nil {
 		return err
+	}
+	if len(skipLanes) > 0 {
+		ctx = engine.WithLaneOverrides(ctx, skipLanes, reason)
+	}
+	if len(requireLanes) > 0 {
+		ctx = engine.WithRequireLanes(ctx, requireLanes)
 	}
 	resp, err := eng.CheckAudit(ctx, runID)
 	if err != nil {

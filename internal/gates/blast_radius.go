@@ -75,6 +75,29 @@ func FindBlastRadiusCallers(ctx context.Context, repoRoot string, symbols []stri
 	return hits
 }
 
+// FindAllBlastRadiusCallerFiles returns every unique file referencing any symbol using `git grep -l -w`
+// so trust-boundary detection is never truncated by maxBlastRadiusSamples.
+func FindAllBlastRadiusCallerFiles(ctx context.Context, repoRoot string, symbols []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, sym := range symbols {
+		cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "grep", "-l", "-w", "--", sym)
+		outBytes, err := cmd.Output()
+		if err != nil && len(outBytes) == 0 {
+			continue
+		}
+		for _, f := range splitNonEmptyTrimmed(outBytes) {
+			norm := filepath.ToSlash(f)
+			if !seen[norm] {
+				seen[norm] = true
+				out = append(out, norm)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func splitNonEmptyTrimmed(raw []byte) []string {
 	var out []string
 	for _, line := range bytes.Split(raw, []byte("\n")) {
