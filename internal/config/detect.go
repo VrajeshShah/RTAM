@@ -44,6 +44,18 @@ func DetectServiceProfile(serviceDir, stack string) ServiceProfile {
 			Type: "cli", ExposedSurfaces: []string{"none"},
 			Reason: "CLI entrypoint detected with no HTTP/gRPC server markers",
 		}
+	case hasWorkerMarker(serviceDir):
+		return ServiceProfile{
+			Type: "worker", ExposedSurfaces: []string{"none"},
+			Reason:            "worker/consumer file marker detected with no HTTP/gRPC/CLI server markers; confirm profile",
+			NeedsConfirmation: true,
+		}
+	case hasLibraryMarker(serviceDir, stack):
+		return ServiceProfile{
+			Type: "library", ExposedSurfaces: []string{"none"},
+			Reason:            "library package detected with no HTTP/gRPC/CLI entrypoint; confirm profile",
+			NeedsConfirmation: true,
+		}
 	default:
 		return ServiceProfile{
 			Type:              "http-api",
@@ -52,6 +64,26 @@ func DetectServiceProfile(serviceDir, stack string) ServiceProfile {
 			NeedsConfirmation: true,
 		}
 	}
+}
+
+func hasWorkerMarker(serviceDir string) bool {
+	for _, rel := range []string{"worker.go", "consumer.go", "worker.py", "consumer.py", "src/worker.ts", "src/consumer.ts"} {
+		if info, err := os.Stat(filepath.Join(serviceDir, filepath.FromSlash(rel))); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLibraryMarker(serviceDir, stack string) bool {
+	if stack != "go" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(serviceDir, "main.go")); err == nil {
+		return false
+	}
+	matches, err := filepath.Glob(filepath.Join(serviceDir, "*.go"))
+	return err == nil && len(matches) > 0
 }
 
 // ProfileImpact describes how a service profile changes RTAM verification gates.

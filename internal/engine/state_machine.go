@@ -314,14 +314,58 @@ func (e *Engine) recordSchemaRetry(store *state.Store, st *state.RunState, stage
 	}, nil
 }
 
-func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState, raw []byte) (*Response, error) {
-	var im struct {
-		ProposedTier        int                 `json:"proposed_tier"`
-		TargetFiles         []string            `json:"target_files"`
-		BlockingAmbiguities []BlockingAmbiguity `json:"blocking_ambiguities"`
-		RequiresADRSignoff  bool                `json:"requires_adr_signoff"`
-		IntentEcho          *IntentEcho         `json:"intent_echo"`
+type parsedImpactMap struct {
+	ProposedTier        int                 `json:"proposed_tier"`
+	TargetFiles         []string            `json:"target_files"`
+	ContractsTouched    []string            `json:"contracts_touched"`
+	BlockingAmbiguities []BlockingAmbiguity `json:"blocking_ambiguities"`
+	RequiresADRSignoff  bool                `json:"requires_adr_signoff"`
+	IntentEcho          *IntentEcho         `json:"intent_echo"`
+}
+
+func (e *Engine) maybeAutoConfirmTier1(store *state.Store, st *state.RunState, im *parsedImpactMap, targetTier, effectiveTier int, raw []byte) bool {
+	hasEcho := im.IntentEcho != nil && strings.TrimSpace(im.IntentEcho.Goal) != ""
+	if st.IntentConfirmed || !IsSafeTier1AutoConfirm(SafeTier1Req{
+		CIMode:           e.CIMode,
+		RequestedTier:    st.RequestedTier,
+		DetectedTier:     st.DetectedTier,
+		ConfiguredTier:   st.ConfiguredTier,
+		AITier:           st.AITier,
+		EffectiveTier:    effectiveTier,
+		TargetTier:       targetTier,
+		TargetCount:      len(im.TargetFiles),
+		HasAmbiguities:   len(im.BlockingAmbiguities) > 0,
+		NeedsADR:         im.RequiresADRSignoff,
+		HasEcho:          hasEcho,
+		ServiceRelDir:    st.ServiceRelDir,
+		TargetFiles:      im.TargetFiles,
+		ContractsTouched: im.ContractsTouched,
+	}) {
+		return false
 	}
+	sum := sha256.Sum256(raw)
+	rec := map[string]any{
+		"run_id":          st.RunID,
+		"confirmed_by":    "auto_safe_tier1",
+		"confirmed_at":    time.Now().UTC().Format(time.RFC3339),
+		"impact_map_hash": hex.EncodeToString(sum[:]),
+		"note":            "Auto-confirmed safe local Tier 1 run (<=5 non-risky files, 0 ambiguities/contracts)",
+	}
+	encoded, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: marshal auto intent confirmation: %v\n", err)
+		return false
+	}
+	if err := store.WriteRunFile("intent-confirmation.json", append(encoded, '\n')); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: persist auto intent confirmation: %v\n", err)
+		return false
+	}
+	st.IntentConfirmed = true
+	return true
+}
+
+func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState, raw []byte) (*Response, error) {
+	var im parsedImpactMap
 	if err := json.Unmarshal(raw, &im); err != nil {
 		return nil, err
 	}
@@ -331,6 +375,8 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 	}
 	newTier := classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier)
 	caps := gates.DetectRepoCapabilities(e.Git.RepoRoot, st.ServiceRelDir, &e.Loaded.Config)
+	hasEcho := im.IntentEcho != nil && strings.TrimSpace(im.IntentEcho.Goal) != ""
+	autoConfirmed := e.maybeAutoConfirmTier1(store, st, &im, targetTier, newTier, raw)
 	archState, respStatus, nextStep, pendingFile, runStatus, echoMissing := resolveArchitectTransition(architectTransitionReq{
 		RunDir:         store.RunDir,
 		State:          st,
@@ -339,17 +385,22 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 		TargetCount:    len(im.TargetFiles),
 		HasAmbiguities: len(im.BlockingAmbiguities) > 0,
 		NeedsADR:       im.RequiresADRSignoff,
-		HasEcho:        im.IntentEcho != nil && strings.TrimSpace(im.IntentEcho.Goal) != "",
+		HasEcho:        hasEcho,
 		CIMode:         e.CIMode,
 	})
 	if echoMissing {
 		return e.recordSchemaRetry(store, st, "check-architect", "steps/01-architect.md",
 			errors.New("INTENT_ECHO_REQUIRED: populate intent_echo (goal, in_scope, out_of_scope) in ASD-STE100 before Tier 1/2 implementation"))
 	}
-	st, err := store.AppendEvent("STATE_PATCH", map[string]any{
+	patch := map[string]any{
 		"architect": archState, "ai_tier": st.AITier, "tier": newTier,
 		"schema_retries": 0, "status": runStatus, "capabilities": caps.AsMap(),
-	})
+	}
+	if autoConfirmed {
+		patch["intent_confirmed"] = true
+		patch["intent_confirmed_by"] = "auto_safe_tier1"
+	}
+	st, err := store.AppendEvent("STATE_PATCH", patch)
 	if err != nil {
 		return nil, err
 	}
@@ -364,22 +415,30 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 	if respStatus == "NEEDS_CLARIFICATION" {
 		resp.BlockingAmbiguities = im.BlockingAmbiguities
 	}
-	maxOpts := 0
-	for _, b := range im.BlockingAmbiguities {
-		if len(b.Options) > maxOpts {
-			maxOpts = len(b.Options)
-		}
-	}
 	goal := ""
 	if im.IntentEcho != nil {
 		goal = im.IntentEcho.Goal
 	}
-	kw := collectContextKeywords(st.Slug, goal, im.TargetFiles)
-	matchedHC := HasHighConvergenceCue(MatchWikiEntries(context.Background(), e.Git.RepoRoot, kw, e.Loaded.Config.Stack, 3))
-	if strat := ComputeExecutionStrategy(st, matchedHC, maxOpts); strat.Mode == "probe" {
-		resp.ExecutionStrategy = &strat
+	if strat := e.computeArchitectStrategy(st, goal, im.TargetFiles, im.BlockingAmbiguities); strat != nil {
+		resp.ExecutionStrategy = strat
 	}
 	return resp, nil
+}
+
+func (e *Engine) computeArchitectStrategy(st *state.RunState, goal string, targetFiles []string, ambiguities []BlockingAmbiguity) *ExecutionStrategy {
+	maxOpts := 0
+	for _, b := range ambiguities {
+		if len(b.Options) > maxOpts {
+			maxOpts = len(b.Options)
+		}
+	}
+	kw := collectContextKeywords(st.Slug, goal, targetFiles)
+	matchedHC := HasHighConvergenceCue(MatchWikiEntries(context.Background(), e.Git.RepoRoot, kw, e.Loaded.Config.Stack, 3))
+	strat := ComputeExecutionStrategy(st, matchedHC, maxOpts)
+	if strat.Mode == "probe" {
+		return &strat
+	}
+	return nil
 }
 
 type architectTransitionReq struct {
@@ -589,11 +648,17 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 		snap := rec.Snapshot()
 		persistGateTimings(store, st, snap)
 		if resp != nil {
+			outBytes := int64(0)
+			if rawResp, merr := json.Marshal(resp); merr == nil {
+				outBytes = int64(len(rawResp))
+			}
 			RecordStepTelemetry(ctx, e.Git.RepoRoot, StepRecord{
 				RunID: st.RunID, Stage: "verify-fast", Tier: st.Tier,
-				DurationMS:    snap["fast_gates"],
-				HumanRequired: resp.Status == "NEEDS_APPROVAL" || resp.Status == "ESCALATED",
-				Outcome:       resp.Status,
+				DurationMS:      snap["fast_gates"],
+				OutputBytes:     outBytes,
+				OutputTokensEst: EstimateTokens(int(outBytes)),
+				HumanRequired:   resp.Status == "NEEDS_APPROVAL" || resp.Status == "ESCALATED",
+				Outcome:         resp.Status,
 			})
 		}
 	}()
@@ -1024,11 +1089,17 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		snap := rec.Snapshot()
 		persistGateTimings(store, st, snap)
 		if resp != nil {
+			outBytes := int64(0)
+			if rawResp, merr := json.Marshal(resp); merr == nil {
+				outBytes = int64(len(rawResp))
+			}
 			RecordStepTelemetry(ctx, e.Git.RepoRoot, StepRecord{
 				RunID: st.RunID, Stage: "verify-full", Tier: st.Tier,
-				DurationMS:    snap["full_gates"],
-				HumanRequired: resp.Status == "NEEDS_APPROVAL" || resp.Status == "NEEDS_BREAKING_APPROVAL" || resp.Status == "ESCALATED",
-				Outcome:       resp.Status,
+				DurationMS:      snap["full_gates"],
+				OutputBytes:     outBytes,
+				OutputTokensEst: EstimateTokens(int(outBytes)),
+				HumanRequired:   resp.Status == "NEEDS_APPROVAL" || resp.Status == "NEEDS_BREAKING_APPROVAL" || resp.Status == "ESCALATED",
+				Outcome:         resp.Status,
 			})
 		}
 	}()

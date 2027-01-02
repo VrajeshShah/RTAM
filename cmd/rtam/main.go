@@ -105,6 +105,7 @@ func cmdRun(ctx context.Context, args []string) error {
 		"context":         cmdContext,
 		"probe-compare":   cmdProbeCompare,
 		"tune":            cmdTune,
+		"telemetry":       cmdTelemetry,
 		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":            cmdEval,
 	}
@@ -127,6 +128,7 @@ func printRunUsage() {
   context           Print compact run context digest (goal, wiki, blast radius, timings)
   probe-compare     Compare two read-only probe directories against fast-oracle metrics
   tune              View/set bounded local headroom in tuning.yaml (ignored in --ci)
+  telemetry         Record optional harness-reported token usage into steps.jsonl
   fast              Run fast verification gates (Stage 3)
   full              Run full verification gates + DAST (Stage 3.8)
   audit             Validate blind spec/security verdicts (Stage 4)
@@ -304,6 +306,11 @@ func writeInitConfig(spec initConfigSpec) error {
 		}
 		raw = withUI
 	}
+	if withExtras, _, eerr := config.MergeSmartExtrasYAML(raw, config.DetectSmartExtras(spec.ServiceDir, spec.Stack)); eerr != nil {
+		return fmt.Errorf("merge smart auto-detected config: %w", eerr)
+	} else {
+		raw = withExtras
+	}
 	if err := os.WriteFile(spec.CfgPath, raw, spec.Perm); err != nil {
 		return err
 	}
@@ -320,7 +327,7 @@ func writeInitConfig(spec initConfigSpec) error {
 		modeLabel, spec.CfgPath, spec.Stack, spec.Profile.Type, spec.Profile.ExposedSurfaces, gateLabel, spec.Profile.Reason)
 	if spec.Profile.NeedsConfirmation && !spec.JSONOut {
 		markers, impacts := config.ServiceProfileGuidance(spec.Stack)
-		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no known framework/CLI markers detected; defaulted fail-closed to http-api (exposed_surfaces=[http]).\n")
+		fmt.Fprintf(os.Stderr, "ACTION_REQUIRED (NEEDS_SERVICE_PROFILE): no definitive framework/CLI markers detected; defaulted to %s (exposed_surfaces=%v).\n", spec.Profile.Type, spec.Profile.ExposedSurfaces)
 		fmt.Fprintf(os.Stderr, "Inspected: %s\n", strings.Join(markers, "; "))
 		for _, imp := range impacts {
 			fmt.Fprintf(os.Stderr, "  - %-8s surfaces=%v dast=%s contracts=%s\n", imp.Type, imp.ExposedSurfaces, imp.DAST, imp.Contracts)
@@ -366,6 +373,10 @@ func syncExistingInitConfig(spec initConfigSpec, detectedExcluded []string) erro
 			updated = withUI
 			changes = append(changes, "added ui consistency defaults (tokens/primitives/viewports)")
 		}
+	}
+	if withExtras, eChanges, eerr := config.MergeSmartExtrasYAML(updated, config.DetectSmartExtras(spec.ServiceDir, spec.Stack)); eerr == nil && len(eChanges) > 0 {
+		updated = withExtras
+		changes = append(changes, eChanges...)
 	}
 	if spec.Force {
 		var pChanged bool

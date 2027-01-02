@@ -255,8 +255,14 @@ func perfGateDecision(caps CapabilityReport, flags diffFileFlags, cfg *config.Re
 	if !flags.hasUI && !flags.hasCode && !flags.hasSQL {
 		return ConditionalGateDecision{Status: "SKIPPED", Reason: "no code/UI/SQL files changed in diff"}
 	}
-	if cfg != nil && cfg.Perf.MaxBundleKB <= 0 && !cfg.Perf.RunBenchmarks && !flags.hasUI {
-		return ConditionalGateDecision{Status: "SKIPPED", Reason: "no perf.max_bundle_kb or perf.run_benchmarks configured"}
+	if cfg != nil && cfg.Perf.MaxBundleKB <= 0 && !flags.hasUI {
+		if cfg.Perf.RunBenchmarks {
+			return ConditionalGateDecision{Status: "SKIPPED", Reason: "perf.run_benchmarks is reserved; configure perf.load_enabled or perf.max_bundle_kb"}
+		}
+		if !cfg.Perf.LoadEnabled {
+			return ConditionalGateDecision{Status: "SKIPPED", Reason: "no perf.max_bundle_kb or perf.load_enabled configured"}
+		}
+		return ConditionalGateDecision{Status: "SKIPPED", Reason: "perf.load_enabled runs in verify-full DAST/runtime phase"}
 	}
 	return ConditionalGateDecision{Status: "ACTIVE", Reason: "performance surface active for diff"}
 }

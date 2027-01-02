@@ -16,17 +16,20 @@ func TestRecordAndLoadStepEstimates(t *testing.T) {
 	if got := LoadStepEstimates(ctx, repo); len(got) != 0 {
 		t.Fatalf("expected empty estimates on fresh repo, got %+v", got)
 	}
-	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r1", Stage: "verify-fast", Tier: 1, DurationMS: 1000, Outcome: "PASS"})
-	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r2", Stage: "verify-fast", Tier: 1, DurationMS: 3000, Outcome: "PASS"})
-	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r3", Stage: "verify-fast", Tier: 1, DurationMS: 2000, HumanRequired: true, Outcome: "NEEDS_APPROVAL"})
+	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r1", Stage: "verify-fast", Tier: 1, DurationMS: 1000, Tokens: 12000, OutputBytes: 400, OutputTokensEst: EstimateTokens(400), Outcome: "PASS"})
+	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r2", Stage: "verify-fast", Tier: 1, DurationMS: 3000, Tokens: 18000, OutputBytes: 800, OutputTokensEst: EstimateTokens(800), Outcome: "PASS"})
+	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r3", Stage: "verify-fast", Tier: 1, DurationMS: 2000, Tokens: 15000, OutputBytes: 600, OutputTokensEst: EstimateTokens(600), HumanRequired: true, Outcome: "NEEDS_APPROVAL"})
 	RecordStepTelemetry(ctx, repo, StepRecord{RunID: "r1", Stage: "verify-full", Tier: 2, DurationMS: 5000, Outcome: "PASS"})
 
 	ests := LoadStepEstimates(ctx, repo)
 	if len(ests) != 2 {
 		t.Fatalf("expected 2 stage estimates, got %+v", ests)
 	}
-	if ests[0].Stage != "verify-fast" || ests[0].Runs != 3 || ests[0].P50MS != 2000 || !ests[0].HumanRequired {
+	if ests[0].Stage != "verify-fast" || ests[0].Runs != 3 || ests[0].P50MS != 2000 || ests[0].P50Tokens != 15000 || ests[0].P50OutputTokensEst != 150 || !ests[0].HumanRequired {
 		t.Fatalf("unexpected verify-fast estimate: %+v", ests[0])
+	}
+	if EstimateTokens(0) != 0 || EstimateTokens(5) != 2 {
+		t.Fatalf("unexpected EstimateTokens results")
 	}
 	if ests[1].Stage != "verify-full" || ests[1].Runs != 1 || ests[1].P50MS != 5000 || ests[1].HumanRequired {
 		t.Fatalf("unexpected verify-full estimate: %+v", ests[1])

@@ -17,21 +17,38 @@ const maxTelemetryReadBytes = 256 * 1024
 
 // StepRecord captures one append-only stage timing event under ~/.rtam/projects/<id>/telemetry/steps.jsonl.
 type StepRecord struct {
-	RunID         string `json:"run_id"`
-	Stage         string `json:"stage"`
-	Tier          int    `json:"tier"`
-	DurationMS    int64  `json:"duration_ms"`
-	HumanRequired bool   `json:"human_required"`
-	Outcome       string `json:"outcome"`
-	RecordedAt    string `json:"recorded_at"`
+	RunID           string `json:"run_id"`
+	Stage           string `json:"stage"`
+	Tier            int    `json:"tier"`
+	DurationMS      int64  `json:"duration_ms"`
+	Tokens          int64  `json:"tokens,omitempty"`
+	OutputBytes     int64  `json:"output_bytes,omitempty"`
+	OutputTokensEst int64  `json:"output_tokens_est,omitempty"`
+	HumanRequired   bool   `json:"human_required"`
+	Outcome         string `json:"outcome"`
+	RecordedAt      string `json:"recorded_at"`
 }
 
-// StepEstimate summarizes rolling median duration and human-involvement rate for one workflow stage.
+// StepEstimate summarizes rolling median duration, optional token counts, and human-involvement rate for one stage.
 type StepEstimate struct {
-	Stage         string `json:"stage"`
-	P50MS         int64  `json:"p50_ms"`
-	HumanRequired bool   `json:"human_required"`
-	Runs          int    `json:"runs"`
+	Stage              string `json:"stage"`
+	P50MS              int64  `json:"p50_ms"`
+	P50Tokens          int64  `json:"p50_tokens,omitempty"`
+	P50OutputTokensEst int64  `json:"p50_output_tokens_est,omitempty"`
+	HumanRequired      bool   `json:"human_required"`
+	Runs               int    `json:"runs"`
+}
+
+// EstimateTokens computes a lightweight harness-independent token proxy (~4 bytes/token).
+func EstimateTokens(byteLen int) int64 {
+	if byteLen <= 0 {
+		return 0
+	}
+	q := int64(byteLen) / 4
+	if int64(byteLen)%4 != 0 {
+		q++
+	}
+	return q
 }
 
 // TelemetryPath returns ~/.rtam/projects/<project_id>/telemetry/steps.jsonl.
@@ -109,6 +126,8 @@ func LoadStepEstimates(ctx context.Context, repoRoot string) []StepEstimate {
 func aggregateStepEstimates(lines []string) []StepEstimate {
 	type bucket struct {
 		durations []int64
+		tokens    []int64
+		outTokens []int64
 		human     bool
 	}
 	buckets := map[string]*bucket{}
@@ -126,8 +145,14 @@ func aggregateStepEstimates(lines []string) []StepEstimate {
 			b = &bucket{}
 			buckets[rec.Stage] = b
 		}
-		if rec.DurationMS >= 0 {
+		if rec.DurationMS > 0 {
 			b.durations = append(b.durations, rec.DurationMS)
+		}
+		if rec.Tokens > 0 {
+			b.tokens = append(b.tokens, rec.Tokens)
+		}
+		if rec.OutputTokensEst > 0 {
+			b.outTokens = append(b.outTokens, rec.OutputTokensEst)
 		}
 		if rec.HumanRequired {
 			b.human = true
@@ -138,18 +163,23 @@ func aggregateStepEstimates(lines []string) []StepEstimate {
 	}
 	out := make([]StepEstimate, 0, len(buckets))
 	for stage, b := range buckets {
-		sort.Slice(b.durations, func(i, j int) bool { return b.durations[i] < b.durations[j] })
-		var p50 int64
-		if len(b.durations) > 0 {
-			p50 = b.durations[len(b.durations)/2]
-		}
 		out = append(out, StepEstimate{
-			Stage:         stage,
-			P50MS:         p50,
-			HumanRequired: b.human,
-			Runs:          len(b.durations),
+			Stage:              stage,
+			P50MS:              medianInt64(b.durations),
+			P50Tokens:          medianInt64(b.tokens),
+			P50OutputTokensEst: medianInt64(b.outTokens),
+			HumanRequired:      b.human,
+			Runs:               len(b.durations),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Stage < out[j].Stage })
 	return out
+}
+
+func medianInt64(vals []int64) int64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	return vals[len(vals)/2]
 }

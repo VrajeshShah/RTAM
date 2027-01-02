@@ -348,6 +348,83 @@ func (e *Engine) pauseForPolicyApproval(store *state.Store, st *state.RunState, 
 	}, nil
 }
 
+// CanAutoApproveLocalDeps allows low-risk patch/minor dependency updates without a TTY prompt
+// ONLY in local non-CI runs when OSV vulnerability scanning and license checks are both clean.
+func CanAutoApproveLocalDeps(ciMode, osvClean, licenseClean, patchOrMinorOnly bool) bool {
+	if ciMode {
+		return false
+	}
+	return osvClean && licenseClean && patchOrMinorOnly
+}
+
+// SafeTier1Req describes an architect transition evaluated for safe local auto-confirmation.
+type SafeTier1Req struct {
+	CIMode           bool
+	RequestedTier    int
+	DetectedTier     int
+	ConfiguredTier   int
+	AITier           int
+	EffectiveTier    int
+	TargetTier       int
+	TargetCount      int
+	HasAmbiguities   bool
+	NeedsADR         bool
+	HasEcho          bool
+	ServiceRelDir    string
+	TargetFiles      []string
+	ContractsTouched []string
+}
+
+var safeTier1DeniedTokens = []string{
+	".env", "auth", "jwt", "oauth", "crypto", "payment", "billing", "secret", "token",
+	"migration", "schema", "sql", "db/", "openapi", ".proto", "events/", "rtam.yaml",
+	"go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock",
+	"cargo.lock", "poetry.lock", "uv.lock", "requirements", "packages.lock.json", "pom.xml",
+	".github/", ".gitlab-ci", "policies/", ".claude/", ".agents/", ".rtam/", "scripts/verify-",
+	"pyproject.toml", "eslint.config", "tsconfig.json",
+}
+
+func isSafeTier1Tier(req SafeTier1Req) bool {
+	if req.CIMode || req.RequestedTier > 0 || req.DetectedTier > 1 || req.ConfiguredTier > 1 {
+		return false
+	}
+	return req.AITier <= 1 && req.TargetTier <= 1 && req.EffectiveTier == 1
+}
+
+func isSafeTier1Path(serviceRelDir, raw string) bool {
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if norm == "" || strings.HasPrefix(norm, "/") || strings.Contains(norm, "..") {
+		return false
+	}
+	if len(gates.MatchedPolicyTamperFiles(serviceRelDir, []state.ChangedEntry{{Path: norm, Status: "M"}})) > 0 {
+		return false
+	}
+	low := strings.ToLower(norm)
+	for _, tok := range safeTier1DeniedTokens {
+		if strings.Contains(low, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSafeTier1AutoConfirm reports whether an auto-detected Tier 1 run can skip the interactive
+// intent-confirmation stop while still persisting a hash-verified intent-confirmation.json.
+func IsSafeTier1AutoConfirm(req SafeTier1Req) bool {
+	if !isSafeTier1Tier(req) || req.HasAmbiguities || req.NeedsADR || !req.HasEcho {
+		return false
+	}
+	if req.TargetCount <= 0 || req.TargetCount > 5 || len(req.ContractsTouched) > 0 {
+		return false
+	}
+	for _, raw := range req.TargetFiles {
+		if !isSafeTier1Path(req.ServiceRelDir, raw) {
+			return false
+		}
+	}
+	return true
+}
+
 func upsertPendingApproval(existing []state.ApprovalRequest, card state.ApprovalRequest) []state.ApprovalRequest {
 	for _, item := range existing {
 		if item.ApprovalID == card.ApprovalID {

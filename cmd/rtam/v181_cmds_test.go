@@ -187,6 +187,18 @@ func TestWikiScopeRetroContextAndResumeCommands(t *testing.T) {
 	if err := cmdTune(ctx, []string{"--dast-timeout", "9999"}); err == nil {
 		t.Fatal("expected tune error on out-of-range dast-timeout")
 	}
+	if err := cmdTelemetry(ctx, []string{"--root", repo, "--run-id", store.RunID, "--stage", "architect", "--tokens", "12000", "--duration-ms", "1500", "--outcome", "READY", "--json"}); err != nil {
+		t.Fatalf("telemetry json failed: %v", err)
+	}
+	if err := cmdTelemetry(ctx, []string{"--root", repo, "--stage", "developer", "--tokens", "8000"}); err != nil {
+		t.Fatalf("telemetry text failed: %v", err)
+	}
+	if err := cmdTelemetry(ctx, []string{"--root", repo}); err == nil {
+		t.Fatal("expected error for missing --stage in telemetry")
+	}
+	if err := cmdTelemetry(ctx, []string{"--root", repo, "--stage", "x", "--tokens", "-1"}); err == nil {
+		t.Fatal("expected error for negative --tokens in telemetry")
+	}
 	// Non-escalated resume returns RUN_NOT_ESCALATED cleanly.
 	if err := cmdResume(ctx, []string{"--run-id", store.RunID, "--root", repo, "--json"}); err == nil || !strings.Contains(err.Error(), "RUN_NOT_ESCALATED") {
 		t.Fatalf("expected RUN_NOT_ESCALATED, got %v", err)
