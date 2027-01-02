@@ -123,6 +123,42 @@ func assertProvisionalAndTargetPaths(t *testing.T) {
 	if got := ClassifyTargetPaths(".", []string{"pkg/new_test.go", "README.md"}, 0, provCfg); got != 0 {
 		t.Fatalf("expected Tier 0 preserved for test_paths target_files, got Tier %d", got)
 	}
+	if IsDocsOnly(".", nil, provCfg) {
+		t.Fatalf("expected empty entries not to be docs-only")
+	}
+	if !IsDocsOnly(".", []state.ChangedEntry{{Path: "README.md", Status: "M"}, {Path: "docs/a.md", Status: "A"}}, provCfg) {
+		t.Fatalf("expected markdown entries to be docs-only")
+	}
+	if IsDocsOnly(".", []state.ChangedEntry{{Path: "docs/a.md", OldPath: "internal/auth/token.go", Status: "R"}}, provCfg) {
+		t.Fatalf("expected rename from Tier 2 auth file not to be docs-only")
+	}
+	if IsDocsOnly(".", []state.ChangedEntry{{Path: "README.md", Status: "M"}, {Path: "main.go", Status: "M"}}, provCfg) {
+		t.Fatalf("expected mixed code+docs not to be docs-only")
+	}
+	if !HasSkillTemplateEntries(".", []state.ChangedEntry{{Path: "templates/skills/rtam/SKILL.md", Status: "M"}}) {
+		t.Fatalf("expected templates/skills/ entry to be detected")
+	}
+	if HasSkillTemplateEntries(".", []state.ChangedEntry{{Path: "README.md", Status: "M"}}) {
+		t.Fatalf("expected README.md not to match templates/skills/")
+	}
+	if IsDocsOnly(".", []state.ChangedEntry{{Path: "README.md", Status: "M"}}, nil) {
+		t.Fatalf("expected nil cfg to fail closed")
+	}
+	if IsDocsOnly(".", []state.ChangedEntry{{Path: "docs/alias.md", Status: "T"}}, provCfg) {
+		t.Fatalf("expected typechange not to be docs-only")
+	}
+	if IsDocsOnly(".", []state.ChangedEntry{{Path: "CMakeLists.txt", Status: "M"}}, provCfg) {
+		t.Fatalf("expected CMakeLists.txt not to be docs-only")
+	}
+	if !IsDocsOnly("services/api", []state.ChangedEntry{{Path: "services/api/GUIDE.MD", Status: "M"}}, provCfg) {
+		t.Fatalf("expected uppercase .MD under serviceRelDir to be docs-only")
+	}
+	if IsDocsOnly(".", []state.ChangedEntry{{Path: "run.sh", OldPath: "README.md", Status: "R"}}, provCfg) {
+		t.Fatalf("expected doc-to-script rename not to be docs-only")
+	}
+	if !HasSkillTemplateEntries(".", []state.ChangedEntry{{Path: "docs/moved.md", OldPath: "./templates/./skills/rtam/SKILL.md", Status: "R"}}) {
+		t.Fatalf("expected cleaned OldPath under templates/skills/ to be detected")
+	}
 }
 
 func run(t *testing.T, dir, name string, args ...string) {

@@ -674,7 +674,7 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 	if err != nil {
 		return nil, err
 	}
-	newTier, err := e.updateDetectedTier(ctx, st, mStart.Entries)
+	newTier, err := e.updateDetectedTier(ctx, st, mStart.Entries, mStart.Records)
 	if err != nil {
 		return nil, err
 	}
@@ -733,15 +733,41 @@ func (e *Engine) checkInvariance(ctx context.Context, st *state.RunState, expect
 	})
 }
 
-func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, entries []state.ChangedEntry) (int, error) {
+func (e *Engine) updateDetectedTier(ctx context.Context, st *state.RunState, entries []state.ChangedEntry, records []state.FileRecord) (int, error) {
 	detectedTier, err := classifier.ClassifyDiff(ctx, e.Git, st.BaseSHA, st.ServiceRelDir, entries, &e.Loaded.Config)
 	if err != nil {
 		return 0, err
+	}
+	if detectedTier == 0 && !e.CIMode && st.DetectedTier <= 1 &&
+		!hasSymlinkOrTypechange(entries, records) &&
+		classifier.IsDocsOnly(st.ServiceRelDir, entries, &e.Loaded.Config) &&
+		st.RequestedTier == 0 && st.ConfiguredTier == 0 && st.AITier == 0 {
+		st.DetectedTier = 0
+		return 0, nil
 	}
 	if detectedTier > st.DetectedTier {
 		st.DetectedTier = detectedTier
 	}
 	return classifier.EffectiveTier(st.DetectedTier, st.ConfiguredTier, st.RequestedTier, st.AITier), nil
+}
+
+func hasSymlinkOrTypechange(entries []state.ChangedEntry, records []state.FileRecord) bool {
+	for _, e := range entries {
+		if e.Status == "T" {
+			return true
+		}
+	}
+	for _, r := range records {
+		if r.FileMode == "120000" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) isLocalDocsOnly(serviceRelDir string, tier int, entries []state.ChangedEntry, records []state.FileRecord) bool {
+	return tier == 0 && !e.CIMode && !hasSymlinkOrTypechange(entries, records) &&
+		classifier.IsDocsOnly(serviceRelDir, entries, &e.Loaded.Config)
 }
 
 func (e *Engine) loadBaseRepoConfig(ctx context.Context, st *state.RunState) *config.RepoConfig {
@@ -775,6 +801,10 @@ func (e *Engine) runFastSecurityChecks(ctx context.Context, store *state.Store, 
 			gates.RecordTiming(ctx, "anti_cheat", antiStart)
 			return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", []string{err.Error()})
 		}
+	}
+	if issues := CheckSkillGuardrails(e.Git.RepoRoot, mStart.Entries); len(issues) > 0 {
+		gates.RecordTiming(ctx, "anti_cheat", antiStart)
+		return e.handleVerifyFastFailure(store, st, tier, mStart.CanonicalHash, "POLICY_TAMPER_DETECTED", issues)
 	}
 	if err := gates.CheckSuppressionTokens(ctx, e.Git, st.BaseSHA, mStart.Entries, e.Loaded.Config.AntiCheat.ExtraSuppressionPatterns); err != nil {
 		gates.RecordTiming(ctx, "anti_cheat", antiStart)
@@ -997,6 +1027,9 @@ func isLockfileEntry(repoRoot, serviceRelDir, relPath string, configured []strin
 }
 
 func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
+	if e.isLocalDocsOnly(st.ServiceRelDir, tier, mStart.Entries, mStart.Records) {
+		return nil, nil
+	}
 	if e.Hooks.RunFastStackGates == nil {
 		return nil, nil
 	}
@@ -1386,6 +1419,12 @@ func (e *Engine) maybeAutoBumpTimeout(ctx context.Context, store *state.Store, f
 
 func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
 	gateResults := copyMap(st.GateResults)
+	if e.isLocalDocsOnly(st.ServiceRelDir, tier, mQA.Entries, mQA.Records) {
+		for _, k := range []string{"integration", "mutation", "dast", "native_sca", "sca_licenses", "contracts"} {
+			gateResults[k] = "SKIPPED"
+		}
+		return gateResults, nil, nil
+	}
 	if e.Hooks.RunFullStackGates != nil {
 		fgCtx := WithApprovedBreakingWaivers(ctx, st.ApprovedBreakingWaivers)
 		cacheRec := e.newFullGateCacheRecorder(st, mQA.CanonicalHash, tier)
@@ -1490,6 +1529,8 @@ func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.Manifest
 	nextStep := "steps/04-spec-audit.md"
 	if tier > 0 {
 		nextStep = "steps/04-spec-audit.md + steps/05-security-audit.md"
+	} else if e.isLocalDocsOnly(st.ServiceRelDir, tier, mEnd.Entries, mEnd.Records) && !classifier.HasSkillTemplateEntries(st.ServiceRelDir, mEnd.Entries) {
+		nextStep = "rtam run audit --run-id " + st.RunID
 	}
 	attempt, maxAttempts := st.FullGateAttempts+1, 3
 	if st.ConvergenceRound > 0 {
@@ -1676,7 +1717,7 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 	if err := CheckReadOnlyStage("audit", cur.CanonicalHash, st.GreenManifest, cur.Entries); err != nil {
 		return nil, err
 	}
-	allFindings, schemaResp, err := e.loadAndValidateVerdicts(store, st)
+	allFindings, schemaResp, err := e.loadAndValidateVerdicts(store, st, cur.Entries, cur.Records)
 	if err != nil || schemaResp != nil {
 		return schemaResp, err
 	}
@@ -1687,7 +1728,10 @@ func (e *Engine) CheckAudit(ctx context.Context, runID string) (*Response, error
 	return e.handleAuditBlockers(store, st, cur, blockers, nits)
 }
 
-func (e *Engine) loadAndValidateVerdicts(store *state.Store, st *state.RunState) ([]state.FingerprintedFinding, *Response, error) {
+func (e *Engine) loadAndValidateVerdicts(store *state.Store, st *state.RunState, entries []state.ChangedEntry, records []state.FileRecord) ([]state.FingerprintedFinding, *Response, error) {
+	if e.isLocalDocsOnly(st.ServiceRelDir, st.Tier, entries, records) && !classifier.HasSkillTemplateEntries(st.ServiceRelDir, entries) {
+		return nil, nil, nil
+	}
 	verdictFiles := []string{"spec-verdict.json"}
 	if st.Tier > 0 {
 		verdictFiles = append(verdictFiles, "security-verdict.json")

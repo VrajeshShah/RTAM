@@ -180,6 +180,51 @@ func isDocFile(rel string) bool {
 	return docExtensions[ext]
 }
 
+// IsDocsOnly reports whether every changed entry (both Path and rename OldPath)
+// is a non-Tier-2 documentation file. Empty diffs, nil cfg, and typechanges return false.
+func IsDocsOnly(serviceRelDir string, entries []state.ChangedEntry, cfg *config.RepoConfig) bool {
+	if len(entries) == 0 || cfg == nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Status == "T" || !isPlainDocPath(serviceRelDir, e.Path, cfg) {
+			return false
+		}
+		if e.OldPath != "" && !isPlainDocPath(serviceRelDir, e.OldPath, cfg) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlainDocPath(serviceRelDir, raw string, cfg *config.RepoConfig) bool {
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(stripServiceRel(raw, serviceRelDir), "\\", "/"))))
+	if !isDocFile(norm) || isTier2Path(cfg, stripServiceRel(raw, serviceRelDir)) {
+		return false
+	}
+	if strings.HasPrefix(norm, ".github/") {
+		return false
+	}
+	base := filepath.Base(norm)
+	return base != "cmakelists.txt" && !strings.HasPrefix(base, "requirements") && !strings.HasPrefix(base, "constraints")
+}
+
+// HasSkillTemplateEntries reports whether any changed entry (Path or OldPath) touches templates/skills/.
+func HasSkillTemplateEntries(serviceRelDir string, entries []state.ChangedEntry) bool {
+	for _, e := range entries {
+		for _, raw := range []string{e.Path, e.OldPath} {
+			if raw == "" {
+				continue
+			}
+			rel := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(stripServiceRel(raw, serviceRelDir), "\\", "/"))))
+			if strings.HasPrefix(rel, "templates/skills/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasDirectiveInAddedFile(repoRoot, repoRelPath string) bool {
 	data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(repoRelPath)))
 	if err != nil {

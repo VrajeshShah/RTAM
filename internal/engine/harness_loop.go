@@ -307,16 +307,27 @@ func CheckSkillGuardrails(repoRoot string, entries []state.ChangedEntry) []strin
 func collectGuardedSkillEntries(entries []state.ChangedEntry) []state.ChangedEntry {
 	var touched []state.ChangedEntry
 	for _, e := range entries {
-		norm := filepath.ToSlash(filepath.Clean(e.Path))
+		norm := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(e.Path, "\\", "/")))
 		oldNorm := ""
 		if e.OldPath != "" {
-			oldNorm = filepath.ToSlash(filepath.Clean(e.OldPath))
+			oldNorm = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(e.OldPath, "\\", "/")))
 		}
-		if strings.HasPrefix(norm, "templates/skills/rtam/") || strings.HasPrefix(oldNorm, "templates/skills/rtam/") {
+		if strings.HasPrefix(strings.ToLower(norm), "templates/skills/rtam/") ||
+			strings.HasPrefix(strings.ToLower(oldNorm), "templates/skills/rtam/") {
 			touched = append(touched, state.ChangedEntry{Path: norm, OldPath: oldNorm, Status: e.Status})
 		}
 	}
 	return touched
+}
+
+func lookupSkillInvariants(path string) ([]string, bool) {
+	low := strings.ToLower(path)
+	for k, v := range requiredSkillInvariants {
+		if strings.ToLower(k) == low {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 // CheckSkillGuardrailsWithReader checks skill guardrail invariants using readBlob (e.g. git show at headSHA).
@@ -327,12 +338,12 @@ func CheckSkillGuardrailsWithReader(entries []state.ChangedEntry, readBlob func(
 	}
 	var issues []string
 	for _, e := range touched {
-		if e.Status == "R" && e.OldPath != "" && e.OldPath != e.Path {
-			if _, guardedOld := requiredSkillInvariants[e.OldPath]; guardedOld {
+		if e.Status == "R" && e.OldPath != "" && !strings.EqualFold(e.OldPath, e.Path) {
+			if _, guardedOld := lookupSkillInvariants(e.OldPath); guardedOld {
 				issues = append(issues, e.OldPath+": required governance skill file renamed away")
 			}
 		}
-		req, guarded := requiredSkillInvariants[e.Path]
+		req, guarded := lookupSkillInvariants(e.Path)
 		if !guarded {
 			continue
 		}

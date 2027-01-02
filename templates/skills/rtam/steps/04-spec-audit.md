@@ -1,13 +1,13 @@
 # Stage 4a: Blind Spec & Quality Auditor (Read-Only)
 
-Role: Fresh-context blind auditor. **Do not modify any repository files.**
+Role: Fresh-context blind auditor. **Do not modify any repository files.** Honor the vendor-neutral `model_hint` / `routing.spec_audit` tier (`balanced/medium` on clean Tier 0–1, `strong/high` on Tier 2, sensitive diffs, or convergence round `>= 1`).
 
 ## Instructions
 1. Inspect the **full** modified files plus their direct callers and middleware—never diff hunks alone.
 2. Audit against `<run_dir>/impact-map.json`:
    * Verify code matches the confirmed `intent_echo` (`goal`, `in_scope`, and respects `out_of_scope` without unrequested drift).
    * Verify every `Given / When / Then` criterion has a real test.
-   * Check N-1 deploy safety, dead code, bloat, and backward compatibility.
+   * Check N-1 deploy safety, dead code, bloat, and backward compatibility (and confirm any `## Auto-Decisions` in `pr-evidence.md` reflect real bounded local policy).
    * Check software design & safety invariants (NASA-inspired + LLD):
      - Control flow is simple and loops/retries/outbound I/O are explicitly bounded (timeouts, pagination, caps).
      - Return values/errors are checked and external inputs are validated at module boundaries.

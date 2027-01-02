@@ -17,6 +17,7 @@ Load this step **only** when `capabilities.has_ui == true` and UI files are in `
 - Icon-only buttons have `aria-label`.
 - Form inputs have associated visible `<label>` elements.
 - Interactive elements use native `<button>`/`<a>` — never clickable `<div>`/`<span>` without `role`, `tabindex`, and keyboard handler (`onKeyDown`).
+- Baseline static a11y checks (`UI_INLINE_STYLE`, `UI_A11Y_IMG_ALT`, `UI_A11Y_CLICKABLE_DIV`) run even without `ui.design_tokens` (`UI_TOKEN_DRIFT` is skipped when unset).
 - Verify layout at `375x812`, `768x1024`, and `1440x900` with zero horizontal overflow.
 
 ## Runtime Verification
