@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/state"
 )
 
@@ -230,6 +231,23 @@ func parseCommittedWaivers(raw []byte) []state.BreakingWaiver {
 	return nil
 }
 
+// EffectiveBreakingPolicy resolves contracts.breaking_policy: explicit value wins,
+// otherwise local mode defaults to "approve" (still blocks until explicit `rtam run approve`)
+// and CI mode defaults fail-closed to "deny".
+func EffectiveBreakingPolicy(cfg *config.RepoConfig, ciMode bool) string {
+	policy := ""
+	if cfg != nil {
+		policy = strings.ToLower(strings.TrimSpace(cfg.Contracts.BreakingPolicy))
+	}
+	if policy == "approve" || policy == "deny" {
+		return policy
+	}
+	if ciMode {
+		return "deny"
+	}
+	return "approve"
+}
+
 // ApproveBreaking records an interactive human waiver for pending breaking SQL/OpenAPI findings.
 // It refuses empty reasons, binds waivers to exact (file_path, fingerprint, diff_digest),
 // logs a tamper-evident BREAKING_CHANGE_APPROVED event, and does not burn retry budgets.
@@ -247,12 +265,9 @@ func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, acto
 		return nil, err
 	}
 	defer unlock()
-	policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+	policy := EffectiveBreakingPolicy(&e.Loaded.Config, e.CIMode)
 	if policy != "approve" {
-		if policy == "" {
-			policy = "deny"
-		}
-		return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (default \"deny\"). Set contracts.breaking_policy: \"approve\" in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) to allow interactive breaking-change waivers, then re-run `rtam run full --run-id %s`", policy, runID)
+		return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q. Set contracts.breaking_policy: \"approve\" in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) to allow interactive breaking-change waivers, then re-run `rtam run full --run-id %s`", policy, runID)
 	}
 	if len(st.PendingBreakingFindings) == 0 {
 		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval (run `rtam run full` first)")
@@ -311,7 +326,7 @@ func (e *Engine) breakingPolicyDenyHint(ferr error) string {
 	if e.CIMode || ferr == nil {
 		return ""
 	}
-	policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+	policy := EffectiveBreakingPolicy(&e.Loaded.Config, e.CIMode)
 	if policy == "approve" {
 		return ""
 	}
@@ -319,10 +334,7 @@ func (e *Engine) breakingPolicyDenyHint(ferr error) string {
 	if len(findings) == 0 {
 		return ""
 	}
-	if policy == "" {
-		policy = "deny"
-	}
-	return fmt.Sprintf("Hint: contracts.breaking_policy is %q (default). To allow interactive human waivers via `rtam run approve`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) and re-run `rtam run full`.", policy)
+	return fmt.Sprintf("Hint: contracts.breaking_policy is %q. To allow interactive human waivers via `rtam run approve`, set `contracts.breaking_policy: \"approve\"` in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) and re-run `rtam run full`.", policy)
 }
 
 func formatBreakingFindingsSummary(findings []state.BreakingWaiver) []string {
@@ -411,7 +423,7 @@ func (e *Engine) handleBreakingPolicyCheck(store *state.Store, st *state.RunStat
 	if e.CIMode {
 		return nil, nil
 	}
-	policy := strings.ToLower(strings.TrimSpace(e.Loaded.Config.Contracts.BreakingPolicy))
+	policy := EffectiveBreakingPolicy(&e.Loaded.Config, e.CIMode)
 	if policy != "approve" {
 		return nil, nil
 	}

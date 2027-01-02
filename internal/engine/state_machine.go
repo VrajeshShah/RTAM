@@ -894,6 +894,12 @@ func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *
 		} else if summary != "" {
 			depNotes = append(depNotes, RedactSecrets(summary, nil))
 		}
+		if e.tryAutoApproveLocalDeps(ctx, autoDepsReq{
+			Store: store, State: st, Entries: mStart.Entries, LockDigest: lockDigest,
+			Summary: strings.Join(depNotes, "\n"), ScanErr: scanErr,
+		}) {
+			return nil, nil
+		}
 	}
 	card := e.buildDepsApprovalCard(st, mStart.Entries, lockDigest, depNotes, scanErr)
 	pending := upsertPendingApproval(st.PendingApprovals, card)
@@ -912,6 +918,77 @@ func (e *Engine) checkLockfileGate(ctx context.Context, store *state.Store, st *
 		DistilledErrors:  depNotes,
 		Decision:         card.Decision,
 	}, nil
+}
+
+type autoDepsReq struct {
+	Store      *state.Store
+	State      *state.RunState
+	Entries    []state.ChangedEntry
+	LockDigest string
+	Summary    string
+	ScanErr    error
+}
+
+func (e *Engine) tryAutoApproveLocalDeps(ctx context.Context, req autoDepsReq) bool {
+	if e.CIMode || !IsDepScanSummaryClean(req.Summary, req.ScanErr) {
+		return false
+	}
+	var lockPaths []string
+	for _, ent := range req.Entries {
+		if !isLockfileEntry(e.Git.RepoRoot, req.State.ServiceRelDir, ent.Path, e.Loaded.Config.RiskTriggers.Lockfiles) {
+			continue
+		}
+		// Only modifications to already-tracked lockfiles can auto-approve; reject U/A/D/R.
+		if ent.Status != "M" {
+			return false
+		}
+		lockPaths = append(lockPaths, ent.Path)
+	}
+	if len(lockPaths) == 0 {
+		return false
+	}
+	diffText, err := e.Git.DiffUnifiedZero(ctx, req.State.BaseSHA, lockPaths...)
+	if err != nil || !diffCoversAllPaths(diffText, lockPaths) || !CanAutoApproveLocalDeps(e.CIMode, true, true, IsPatchOrMinorDiffOnly(diffText)) {
+		return false
+	}
+	card := state.ApprovalRequest{
+		ApprovalID: ComputeApprovalID("deps", req.LockDigest),
+		Scope:      "deps",
+		Problem:    "Patch/minor dependency update: " + strings.Join(lockPaths, ", "),
+		Risk:       "low",
+		Digest:     req.LockDigest,
+		Reason:     "auto-approved clean local patch/minor update (OSV + license clean)",
+		Actor:      "auto_local_deps",
+		ApprovedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := req.Store.AppendEvent("AUTO_APPROVED_LOCAL_DEPS", card); err != nil {
+		return false
+	}
+	approved := append(append([]state.ApprovalRequest(nil), req.State.ApprovedApprovals...), card)
+	if _, err := req.Store.AppendEvent("STATE_PATCH", map[string]any{
+		"approved_lockfile_digest": req.LockDigest,
+		"approved_approvals":       approved,
+	}); err != nil {
+		return false
+	}
+	req.State.ApprovedLockfileDigest = req.LockDigest
+	req.State.ApprovedApprovals = approved
+	return true
+}
+
+func diffCoversAllPaths(diffText string, paths []string) bool {
+	for _, p := range paths {
+		norm := filepath.ToSlash(p)
+		if !strings.Contains(diffText, "diff --git a/"+norm+" b/"+norm) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLockfileEntry(repoRoot, serviceRelDir, relPath string, configured []string) bool {
+	_, changed, err := gates.ComputeLockfileDigest(repoRoot, serviceRelDir, []state.ChangedEntry{{Path: relPath, Status: "M"}}, configured)
+	return err == nil && changed
 }
 
 func (e *Engine) runFastStackAndFloor(ctx context.Context, store *state.Store, st *state.RunState, mStart *state.ManifestResult, tier int) (*Response, error) {
@@ -1106,11 +1183,31 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
 	}
-	if !e.CIMode {
-		if applied := config.ApplyLocalTuning(ctx, &e.Loaded.Config, e.Git.RepoRoot, e.CIMode); len(applied) > 0 {
+	if e.CIMode {
+		if rem := config.FormatCITuningReminder(ctx, e.Git.RepoRoot); rem != "" {
 			defer func() {
 				if resp != nil {
-					resp.Warnings = append(resp.Warnings, "local tuning applied: "+strings.Join(applied, ", "))
+					resp.Warnings = append(resp.Warnings, rem)
+				}
+			}()
+		}
+	} else {
+		origCfg := e.Loaded.Config
+		if applied := config.ApplyLocalTuning(ctx, &e.Loaded.Config, e.Git.RepoRoot, e.CIMode); len(applied) > 0 {
+			defer func() { e.Loaded.Config = origCfg }()
+			joined := strings.Join(applied, ", ")
+			metrics := map[string]any{}
+			for k, v := range st.QualityMetrics {
+				metrics[k] = v
+			}
+			metrics["local_tuning"] = joined
+			st.QualityMetrics = metrics
+			if _, perr := store.AppendEvent("STATE_PATCH", map[string]any{"quality_metrics": metrics}); perr != nil {
+				fmt.Fprintf(os.Stderr, "warning: persist local_tuning metric: %v\n", perr)
+			}
+			defer func() {
+				if resp != nil {
+					resp.Warnings = append(resp.Warnings, "local tuning applied: "+joined)
 				}
 			}()
 		}
@@ -1251,6 +1348,31 @@ func IsInfraError(err error) bool {
 		strings.HasPrefix(msg, "MISSING_TOOL")
 }
 
+func (e *Engine) maybeAutoBumpTimeout(ctx context.Context, store *state.Store, ferr error) {
+	if ferr == nil {
+		return
+	}
+	msg := ferr.Error()
+	kind := ""
+	switch {
+	case strings.Contains(msg, "MUTATION_TIMEOUT"):
+		kind = "mutation"
+	case strings.Contains(msg, "DAST_INFRA_ERROR") && strings.Contains(msg, "timed_out=true") &&
+		strings.Contains(msg, "oom_killed=false") && !strings.Contains(msg, "oom_killed=true"):
+		kind = "dast"
+	default:
+		return
+	}
+	if bumped, ok := config.AutoBumpTimeout(ctx, e.Git.RepoRoot, kind, &e.Loaded.Config); ok {
+		if store != nil {
+			if _, err := store.AppendEvent("AUTO_TUNING_BUMPED", map[string]any{"kind": kind, "setting": bumped}); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: record AUTO_TUNING_BUMPED event: %v\n", err)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "[rtam] auto-tuned local tuning.yaml (%s) after clean timeout; re-run `rtam run full`\n", bumped)
+	}
+}
+
 func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (map[string]string, *Response, error) {
 	gateResults := copyMap(st.GateResults)
 	if e.Hooks.RunFullStackGates != nil {
@@ -1263,6 +1385,9 @@ func (e *Engine) runFullGateStep(ctx context.Context, store *state.Store, st *st
 		fullRes, ferr := e.Hooks.RunFullStackGates(fgCtx, e.Loaded.ServiceDir, store.ReportsDir(), tier, &e.Loaded.Config)
 		gates.RecordTiming(ctx, "full_gates", fgStart)
 		if ferr != nil {
+			if !e.CIMode {
+				e.maybeAutoBumpTimeout(ctx, store, ferr)
+			}
 			resp, rerr := e.handleFullGateError(ctx, fullGateErrReq{
 				Store: store, State: st, Manifest: mQA, Tier: tier, Err: ferr, Cache: fullCacheSnapshot(cacheRec),
 			})

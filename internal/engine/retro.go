@@ -62,6 +62,7 @@ type RetroReport struct {
 	SlowestGates            []GateTimingStat  `json:"slowest_gates,omitempty"`
 	StepEstimates           []StepEstimate    `json:"step_estimates,omitempty"`
 	LayerSuggestions        []LayerSuggestion `json:"layer_suggestions,omitempty"`
+	TuningSuggestions       []string          `json:"tuning_suggestions,omitempty"`
 	HarnessComparison       []HarnessMetrics  `json:"harness_comparison,omitempty"`
 }
 
@@ -100,10 +101,12 @@ func BuildRetroReport(repoRoot string, limit int) (*RetroReport, error) {
 	names := collectSortedRunNames(entries, limit)
 	rep := &RetroReport{RepoID: repoID}
 	reasons := map[string]int{}
+	timeoutCounts := map[string]int{}
 	timings := map[string][]int64{}
 	byHarness := map[string]*harnessAccum{}
 	for _, name := range names {
-		raw, rerr := os.ReadFile(filepath.Join(runsRoot, name, "state.json"))
+		runDir := filepath.Join(runsRoot, name)
+		raw, rerr := os.ReadFile(filepath.Join(runDir, "state.json"))
 		if rerr != nil {
 			continue
 		}
@@ -113,13 +116,47 @@ func BuildRetroReport(repoRoot string, limit int) (*RetroReport, error) {
 		}
 		accumulateRetroRun(rep, &st, reasons, timings)
 		accumulateHarnessStats(byHarness, &st)
+		accumulateTuningBumpEvents(filepath.Join(runDir, "events.jsonl"), timeoutCounts)
 	}
 	rep.TopReasons = topReasonsSorted(reasons)
 	rep.SlowestGates = topSlowestGates(timings, 5)
 	rep.StepEstimates = LoadStepEstimates(context.Background(), repoRoot)
 	rep.LayerSuggestions = buildLayerSuggestions(rep.TopReasons)
+	rep.TuningSuggestions = buildTuningSuggestions(timeoutCounts)
 	rep.HarnessComparison = finalizeHarnessComparison(byHarness)
 	return rep, nil
+}
+
+func accumulateTuningBumpEvents(eventsPath string, counts map[string]int) {
+	raw, err := os.ReadFile(eventsPath)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.Contains(line, "AUTO_TUNING_BUMPED") {
+			continue
+		}
+		var ev struct {
+			EventType string `json:"event_type"`
+			Payload   struct {
+				Kind string `json:"kind"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.EventType == "AUTO_TUNING_BUMPED" && ev.Payload.Kind != "" {
+			counts[ev.Payload.Kind]++
+		}
+	}
+}
+
+func buildTuningSuggestions(counts map[string]int) []string {
+	var out []string
+	if counts["mutation"] >= 3 {
+		out = append(out, "Repeated MUTATION_TIMEOUT (3+ auto-bumps): consider committing a higher mutation.campaign_timeout_seconds to rtam.yaml.")
+	}
+	if counts["dast"] >= 3 {
+		out = append(out, "Repeated DAST_INFRA_ERROR timeout (3+ auto-bumps): consider committing higher dast.scanner_timeout_seconds / dast.scanner_memory to rtam.yaml.")
+	}
+	return out
 }
 
 func accumulateHarnessStats(byHarness map[string]*harnessAccum, st *state.RunState) {

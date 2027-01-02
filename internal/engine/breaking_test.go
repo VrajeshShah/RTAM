@@ -144,7 +144,8 @@ func TestBreakingPolicyDenyHintAndOpenAPIApproveFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Default deny fails closed with an explicit contracts.breaking_policy hint.
+	// Explicit deny fails closed with an explicit contracts.breaking_policy hint.
+	eng.Loaded.Config.Contracts.BreakingPolicy = "deny"
 	rDeny, err := eng.VerifyFull(ctx, s.RunID, nil)
 	if err != nil || rDeny.Status != "FAIL" || rDeny.Reason != "FULL_GATE_FAILED" {
 		t.Fatalf("expected fail-closed FULL_GATE_FAILED, got resp=%+v err=%v", rDeny, err)
@@ -155,9 +156,14 @@ func TestBreakingPolicyDenyHintAndOpenAPIApproveFlow(t *testing.T) {
 	if _, err := eng.ApproveBreaking(ctx, s.RunID, "contract_diffs", "intentional", "dev"); err == nil || !strings.Contains(err.Error(), "BREAKING_POLICY_DENY") {
 		t.Fatalf("expected BREAKING_POLICY_DENY, got %v", err)
 	}
-
-	// Switching policy to approve captures pending OpenAPI findings and lets approve-breaking succeed.
-	eng.Loaded.Config.Contracts.BreakingPolicy = "approve"
+	// Unset breaking_policy defaults to "approve" locally and "deny" in CI.
+	if got := EffectiveBreakingPolicy(&config.RepoConfig{}, false); got != "approve" {
+		t.Fatalf("expected local default approve, got %q", got)
+	}
+	if got := EffectiveBreakingPolicy(&config.RepoConfig{}, true); got != "deny" {
+		t.Fatalf("expected CI default deny, got %q", got)
+	}
+	eng.Loaded.Config.Contracts.BreakingPolicy = ""
 	if _, err := eng.VerifyFast(ctx, s.RunID); err != nil {
 		t.Fatal(err)
 	}

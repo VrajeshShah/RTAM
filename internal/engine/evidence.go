@@ -113,6 +113,9 @@ func buildAIAttestations(st *state.RunState, runDir string) []map[string]any {
 	var out []map[string]any
 	if st.Architect == "GREEN" {
 		att := map[string]any{"stage": "architect", "status": "GREEN"}
+		if st.IntentConfirmedBy != "" {
+			att["intent_confirmed_by"] = st.IntentConfirmedBy
+		}
 		if h := fileSHA256Hex(runDir, "impact-map.json"); h != "" {
 			att["impact_map_hash"] = h
 		}
@@ -148,15 +151,22 @@ func fileSHA256Hex(dir, name string) string {
 
 func escapeMDCell(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "|", `\|`)
 	return s
 }
 
 func renderGovernanceTables(b *strings.Builder, ev *EvidenceDoc) {
-	if len(ev.ApprovedApprovals) > 0 {
+	var humanApprovals []state.ApprovalRequest
+	for _, a := range ev.ApprovedApprovals {
+		if a.Actor != "auto_local_deps" {
+			humanApprovals = append(humanApprovals, a)
+		}
+	}
+	if len(humanApprovals) > 0 {
 		b.WriteString("\n## Human Approvals\n\n| ID | Scope | Risk | Reason | Actor |\n| :--- | :--- | :--- | :--- | :--- |\n")
-		for _, a := range ev.ApprovedApprovals {
+		for _, a := range humanApprovals {
 			fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s | `%s` |\n", escapeMDCell(a.ApprovalID), escapeMDCell(a.Scope), escapeMDCell(a.Risk), escapeMDCell(a.Reason), escapeMDCell(a.Actor))
 		}
 	}
@@ -190,6 +200,7 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 		fmt.Fprintf(&b, "- **Break-Glass Incident:** `%s` (%s)\n", escapeMDCell(ev.BreakGlassIncident), escapeMDCell(ev.BreakGlassReason))
 	}
 	renderGovernanceTables(&b, ev)
+	renderAutoDecisions(&b, ev, impactMapRaw)
 
 	b.WriteString("\n## Gate Results\n\n| Gate | Status |\n| :--- | :--- |\n")
 	keys := make([]string, 0, len(ev.GateResults))
@@ -225,6 +236,50 @@ func RenderPREvidenceMarkdown(ev *EvidenceDoc, impactMapRaw []byte) string {
 	}
 
 	return b.String()
+}
+
+func renderAutoDecisions(b *strings.Builder, ev *EvidenceDoc, impactMapRaw []byte) {
+	var notes []string
+	for _, att := range ev.AIAttestations {
+		if by, _ := att["intent_confirmed_by"].(string); by == "auto_safe_tier1" {
+			goal := extractImpactMapGoal(impactMapRaw)
+			if goal != "" {
+				notes = append(notes, fmt.Sprintf("`auto_safe_tier1`: intent auto-confirmed (goal: %s)", escapeMDCell(goal)))
+			} else {
+				notes = append(notes, "`auto_safe_tier1`: intent auto-confirmed")
+			}
+		}
+	}
+	for _, ap := range ev.ApprovedApprovals {
+		if ap.Actor == "auto_local_deps" {
+			notes = append(notes, fmt.Sprintf("`AUTO_APPROVED_LOCAL_DEPS`: `%s` (%s)", escapeMDCell(ap.ApprovalID), escapeMDCell(ap.Reason)))
+		}
+	}
+	if tuning, ok := ev.QualityMetrics["local_tuning"].(string); ok && strings.TrimSpace(tuning) != "" {
+		notes = append(notes, fmt.Sprintf("`local_tuning`: %s", escapeMDCell(tuning)))
+	}
+	if len(notes) == 0 {
+		return
+	}
+	b.WriteString("\n## Auto-Decisions\n\n")
+	for _, n := range notes {
+		fmt.Fprintf(b, "- %s\n", n)
+	}
+}
+
+func extractImpactMapGoal(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var im struct {
+		IntentEcho struct {
+			Goal string `json:"goal"`
+		} `json:"intent_echo"`
+	}
+	if json.Unmarshal(raw, &im) != nil {
+		return ""
+	}
+	return strings.TrimSpace(im.IntentEcho.Goal)
 }
 
 func mapStatus(s string) string {

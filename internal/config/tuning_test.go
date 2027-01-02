@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -133,5 +134,34 @@ func TestLocalTuningBoundsSaveApplyAndCIMode(t *testing.T) {
 	}
 	if got := ApplyLocalTuning(ctx, localCfg, badRepo, false); len(got) != 0 {
 		t.Fatalf("expected invalid tuning.yaml ignored in ApplyLocalTuning, got %v", got)
+	}
+
+	// AutoBumpTimeout raises dast/mutation timeouts by bounded +300s steps and respects caps.
+	bumpRepo := t.TempDir()
+	b1, ok := AutoBumpTimeout(ctx, bumpRepo, "dast", &RepoConfig{DAST: DASTConfig{ScannerTimeoutSeconds: 300}})
+	if !ok || b1 != "dast.scanner_timeout_seconds=600" {
+		t.Fatalf("expected dast bump to 600, got %q ok=%v", b1, ok)
+	}
+	b2, ok := AutoBumpTimeout(ctx, bumpRepo, "mutation", &RepoConfig{Mutation: MutationConfig{CampaignTimeoutSeconds: 1300}})
+	if !ok || b2 != "mutation.campaign_timeout_seconds=1500" {
+		t.Fatalf("expected mutation bump capped at 1500, got %q ok=%v", b2, ok)
+	}
+	if _, ok := AutoBumpTimeout(ctx, bumpRepo, "mutation", &RepoConfig{Mutation: MutationConfig{CampaignTimeoutSeconds: 1500}}); ok {
+		t.Fatal("expected no bump when already at hard cap")
+	}
+	if _, ok := AutoBumpTimeout(ctx, bumpRepo, "unknown", nil); ok {
+		t.Fatal("expected no bump for unknown kind")
+	}
+	if _, ok := AutoBumpTimeout(ctx, "", "dast", nil); ok {
+		t.Fatal("expected no bump for empty repoRoot")
+	}
+	if _, ok := AutoBumpTimeout(ctx, bumpRepo, "dast", &RepoConfig{DAST: DASTConfig{ScannerTimeoutSeconds: 900}}); ok {
+		t.Fatal("expected no bump when dast already at hard cap")
+	}
+	if rem := FormatCITuningReminder(ctx, bumpRepo); !strings.Contains(rem, "ignored in --ci") || !strings.Contains(rem, "dast.scanner_timeout_seconds=600") {
+		t.Fatalf("unexpected CI tuning reminder: %q", rem)
+	}
+	if rem := FormatCITuningReminder(ctx, t.TempDir()); rem != "" {
+		t.Fatalf("expected empty reminder without tuning.yaml, got %q", rem)
 	}
 }

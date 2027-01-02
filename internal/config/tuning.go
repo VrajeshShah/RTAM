@@ -212,3 +212,83 @@ func parseMemoryMB(raw string) int {
 	}
 	return n * mult
 }
+
+func nextBoundedTimeout(cfgVal, curVal, maxVal int) (int, bool) {
+	base := 300
+	if cfgVal > base {
+		base = cfgVal
+	}
+	if curVal > base {
+		base = curVal
+	}
+	next := base + 300
+	if next > maxVal {
+		next = maxVal
+	}
+	return next, next > base
+}
+
+// AutoBumpTimeout raises a local tuning.yaml timeout by one bounded step (+300s) for clean
+// timeouts ("dast" or "mutation") without ever exceeding hard caps or modifying rtam.yaml.
+func AutoBumpTimeout(ctx context.Context, repoRoot, kind string, cfg *RepoConfig) (string, bool) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return "", false
+	}
+	cur, _, err := LoadLocalTuning(ctx, repoRoot)
+	if err != nil {
+		return "", false
+	}
+	cfgDAST, cfgMut := 0, 0
+	if cfg != nil {
+		cfgDAST = cfg.DAST.ScannerTimeoutSeconds
+		cfgMut = cfg.Mutation.CampaignTimeoutSeconds
+	}
+	var label string
+	switch kind {
+	case "dast":
+		next, ok := nextBoundedTimeout(cfgDAST, cur.DASTScannerTimeoutSeconds, MaxTuningScannerTimeoutSec)
+		if !ok {
+			return "", false
+		}
+		cur.DASTScannerTimeoutSeconds = next
+		label = fmt.Sprintf("dast.scanner_timeout_seconds=%d", next)
+	case "mutation":
+		next, ok := nextBoundedTimeout(cfgMut, cur.MutationCampaignTimeoutSeconds, MaxTuningMutationTimeoutSec)
+		if !ok {
+			return "", false
+		}
+		cur.MutationCampaignTimeoutSeconds = next
+		label = fmt.Sprintf("mutation.campaign_timeout_seconds=%d", next)
+	default:
+		return "", false
+	}
+	if _, err := SaveLocalTuning(ctx, repoRoot, cur); err != nil {
+		return "", false
+	}
+	return label, true
+}
+
+// FormatCITuningReminder returns a one-line reminder in --ci when local tuning.yaml exists.
+func FormatCITuningReminder(ctx context.Context, repoRoot string) string {
+	t, _, err := LoadLocalTuning(ctx, repoRoot)
+	if err != nil {
+		return ""
+	}
+	var items []string
+	if t.DASTScannerTimeoutSeconds > 0 {
+		items = append(items, fmt.Sprintf("dast.scanner_timeout_seconds=%d", t.DASTScannerTimeoutSeconds))
+	}
+	if t.DASTStartupTimeoutSeconds > 0 {
+		items = append(items, fmt.Sprintf("dast.startup_timeout_seconds=%d", t.DASTStartupTimeoutSeconds))
+	}
+	if t.DASTScannerMemory != "" {
+		items = append(items, "dast.scanner_memory="+t.DASTScannerMemory)
+	}
+	if t.MutationCampaignTimeoutSeconds > 0 {
+		items = append(items, fmt.Sprintf("mutation.campaign_timeout_seconds=%d", t.MutationCampaignTimeoutSeconds))
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Local tuning.yaml ignored in --ci (%s); commit desired values to rtam.yaml if CI needs them.", strings.Join(items, ", "))
+}

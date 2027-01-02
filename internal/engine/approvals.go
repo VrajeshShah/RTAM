@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -241,7 +243,7 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 	}
 	card := st.PendingApprovals[idx]
 	if card.Scope == "breaking" {
-		if verr := validateBreakingApproval(e.Git.RepoRoot, &e.Loaded.Config, st.PendingBreakingFindings, card); verr != nil {
+		if verr := validateBreakingApproval(e.Git.RepoRoot, &e.Loaded.Config, e.CIMode, st.PendingBreakingFindings, card); verr != nil {
 			return nil, verr
 		}
 	}
@@ -292,12 +294,9 @@ func (e *Engine) ApproveUnified(ctx context.Context, runID, approvalID, reason, 
 	}, nil
 }
 
-func validateBreakingApproval(repoRoot string, cfg *config.RepoConfig, pending []state.BreakingWaiver, card state.ApprovalRequest) error {
-	policy := strings.ToLower(strings.TrimSpace(cfg.Contracts.BreakingPolicy))
+func validateBreakingApproval(repoRoot string, cfg *config.RepoConfig, ciMode bool, pending []state.BreakingWaiver, card state.ApprovalRequest) error {
+	policy := EffectiveBreakingPolicy(cfg, ciMode)
 	if policy != "approve" {
-		if policy == "" {
-			policy = "deny"
-		}
 		return fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q (set \"approve\" in rtam.yaml to allow breaking-change waivers)", policy)
 	}
 	if len(pending) == 0 {
@@ -423,6 +422,100 @@ func IsSafeTier1AutoConfirm(req SafeTier1Req) bool {
 		}
 	}
 	return true
+}
+
+var (
+	reGoModDep   = regexp.MustCompile(`^([+-])\s*(?:require\s+)?([A-Za-z0-9._/\-]+)\s+v(\d+)\.(\d+)\.(\d+)(?:\s*//\s*indirect)?\s*$`)
+	rePkgJSONDep = regexp.MustCompile(`^([+-])\s*"([^"]+)"\s*:\s*"[\^~]?(\d+)\.(\d+)\.(\d+)"\s*,?\s*$`)
+)
+
+// IsDepScanSummaryClean returns true only when scanErr is nil and the scan summary explicitly
+// attests both OSV and license checks passed ("osv_ok=true" and "license_ok=true") with no errors.
+func IsDepScanSummaryClean(summary string, scanErr error) bool {
+	if scanErr != nil {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(summary))
+	if low == "" || !strings.Contains(low, "osv_ok=true") || !strings.Contains(low, "license_ok=true") {
+		return false
+	}
+	for _, tok := range []string{"osv_ok=false", "license_ok=false", "cve-", "ghsa-", "vuln", "vulnerabilit", "critical", "high", "denied", "policy_violation", "fail", "error", "warning:"} {
+		if strings.Contains(low, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDiffHeaderOrMeta(line string) bool {
+	return strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "@@") ||
+		strings.HasPrefix(line, "diff ") || strings.HasPrefix(line, "index ")
+}
+
+func areBumpsPatchOrMinor(removed, added map[string][3]int) bool {
+	if len(removed) == 0 || len(removed) != len(added) {
+		return false
+	}
+	for name, oldV := range removed {
+		newV, ok := added[name]
+		if !ok || newV[0] != oldV[0] {
+			return false
+		}
+		// SemVer v0.x allows breaking changes on minor bumps; allow patch-only on v0.x.
+		if oldV[0] == 0 && newV[1] != oldV[1] {
+			return false
+		}
+		if newV[1] < oldV[1] || (newV[1] == oldV[1] && newV[2] <= oldV[2]) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsPatchOrMinorDiffOnly returns true only when diffText contains at least one dependency version
+// bump and every changed dependency is strictly a patch or minor upgrade with matching major version
+// (rejecting duplicates, v0 minor bumps, downgrades, additions, removals, or unrecognized lines).
+func IsPatchOrMinorDiffOnly(diffText string) bool {
+	removed := map[string][3]int{}
+	added := map[string][3]int{}
+	for _, line := range strings.Split(diffText, "\n") {
+		if isDiffHeaderOrMeta(line) || (!strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-")) {
+			continue
+		}
+		if strings.TrimSpace(line[1:]) == "" {
+			continue
+		}
+		sign, name, ver, ok := parseDepVersionLine(line)
+		if !ok {
+			return false
+		}
+		target := added
+		if sign == "-" {
+			target = removed
+		}
+		if _, dup := target[name]; dup {
+			return false
+		}
+		target[name] = ver
+	}
+	return areBumpsPatchOrMinor(removed, added)
+}
+
+func parseDepVersionLine(line string) (sign, name string, ver [3]int, ok bool) {
+	var m []string
+	if m = reGoModDep.FindStringSubmatch(line); m == nil {
+		m = rePkgJSONDep.FindStringSubmatch(line)
+	}
+	if m == nil {
+		return "", "", ver, false
+	}
+	maj, e1 := strconv.Atoi(m[3])
+	minV, e2 := strconv.Atoi(m[4])
+	pat, e3 := strconv.Atoi(m[5])
+	if e1 != nil || e2 != nil || e3 != nil {
+		return "", "", ver, false
+	}
+	return m[1], m[2], [3]int{maj, minV, pat}, true
 }
 
 func upsertPendingApproval(existing []state.ApprovalRequest, card state.ApprovalRequest) []state.ApprovalRequest {
