@@ -123,6 +123,7 @@ type RunState struct {
 	AllowPolicyChange          bool                   `json:"allow_policy_change"`
 	AllowDirtyBaseline         bool                   `json:"allow_dirty_baseline"`
 	BaselineUnitTests          int                    `json:"baseline_unit_tests"`
+	HarnessDigest              string                 `json:"harness_digest,omitempty"`
 	AllowedPaths               []string               `json:"allowed_paths,omitempty"`
 	ProtectedPaths             []string               `json:"protected_paths,omitempty"`
 	ApprovedLockfileDigest     string                 `json:"approved_lockfile_digest,omitempty"`

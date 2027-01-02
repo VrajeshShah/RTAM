@@ -461,6 +461,31 @@ func executeReview(ctx context.Context, eng *engine.Engine, baseSHA, headSHA str
 			return report, writeReviewArtifacts(report)
 		}
 	}
+	if vctx.Net != nil {
+		symlinkSkill := map[string]bool{}
+		for _, rec := range vctx.Net.Records {
+			if rec.FileMode == "120000" && strings.HasPrefix(filepath.ToSlash(filepath.Clean(rec.Path)), "templates/skills/rtam/") {
+				symlinkSkill[filepath.ToSlash(filepath.Clean(rec.Path))] = true
+			}
+		}
+		guardIssues := engine.CheckSkillGuardrailsWithReader(vctx.Net.Entries, func(rel string) ([]byte, error) {
+			if symlinkSkill[filepath.ToSlash(filepath.Clean(rel))] {
+				return nil, os.ErrInvalid
+			}
+			return vctx.Eng.Git.ShowFile(ctx, vctx.HeadSHA, rel)
+		})
+		if len(guardIssues) > 0 {
+			report.Status = "CHANGES_REQUESTED"
+			report.GateResults["skill_guardrails"] = "FAIL"
+			for _, issue := range guardIssues {
+				report.Blockers = append(report.Blockers, state.FingerprintedFinding{
+					Category: "SKILL_GUARDRAIL", Severity: "BLOCKER", File: "templates/skills/rtam/",
+					InvariantOrExploit: issue,
+				})
+			}
+			return report, writeReviewArtifacts(report)
+		}
+	}
 	report.Tier = vctx.EffTier
 	report.VerifiedFiles = vctx.Net.VerifiedFiles
 	gateResults, gerr := executeVerifyGatePipeline(ctx, vctx)

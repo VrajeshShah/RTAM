@@ -95,7 +95,7 @@ func TestWikiScopeRetroContextAndResumeCommands(t *testing.T) {
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "init")
 
-	if err := cmdWiki(ctx, []string{"add", "--root", repo, "--topic", "smoke", "--title", "Note 1", "--body", "Keep timeouts explicit."}); err != nil {
+	if err := cmdWiki(ctx, []string{"add", "--root", repo, "--topic", "smoke", "--title", "Note 1", "--body", "Keep timeouts explicit.", "--cues", "go,smoke", "--run-id", "run-1", "--outcome", "1 -> 0"}); err != nil {
 		t.Fatalf("wiki add failed: %v", err)
 	}
 	if err := cmdWiki(ctx, []string{"show", "--root", repo, "--json"}); err != nil {
@@ -136,8 +136,17 @@ func TestWikiScopeRetroContextAndResumeCommands(t *testing.T) {
 	if err := cmdContext(ctx, []string{"--run-id", store.RunID, "--root", repo, "--json"}); err != nil {
 		t.Fatalf("context failed: %v", err)
 	}
-	if err := cmdRetro(ctx, []string{"--root", repo, "--json"}); err != nil {
-		t.Fatalf("retro failed: %v", err)
+	if err := cmdRetro(ctx, []string{"--root", repo, "--compare-harness", "--json"}); err != nil {
+		t.Fatalf("retro --compare-harness failed: %v", err)
+	}
+	dirA, dirB := t.TempDir(), t.TempDir()
+	writeCLIFile(t, filepath.Join(dirA, "report.json"), `{"status":"FAIL"}`)
+	writeCLIFile(t, filepath.Join(dirB, "report.json"), `{"status":"PASS"}`)
+	if err := cmdProbeCompare(ctx, []string{"--a", dirA, "--b", dirB, "--json"}); err != nil {
+		t.Fatalf("probe-compare failed: %v", err)
+	}
+	if err := cmdProbeCompare(ctx, []string{}); err == nil {
+		t.Fatal("expected error for missing --a/--b in probe-compare")
 	}
 	// Non-escalated resume returns RUN_NOT_ESCALATED cleanly.
 	if err := cmdResume(ctx, []string{"--run-id", store.RunID, "--root", repo, "--json"}); err == nil || !strings.Contains(err.Error(), "RUN_NOT_ESCALATED") {

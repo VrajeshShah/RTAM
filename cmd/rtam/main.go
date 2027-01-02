@@ -103,6 +103,7 @@ func cmdRun(ctx context.Context, args []string) error {
 		"retro":           cmdRetro,
 		"scope-add":       cmdScopeAdd,
 		"context":         cmdContext,
+		"probe-compare":   cmdProbeCompare,
 		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":            cmdEval,
 	}
@@ -123,6 +124,7 @@ func printRunUsage() {
   resume            Resume a non-cheating ESCALATED run (auto once if config/waiver changed, or TTY)
   scope-add         Add extra files to impact-map target_files (Stage 3 surgical diff)
   context           Print compact run context digest (goal, wiki, blast radius, timings)
+  probe-compare     Compare two read-only probe directories against fast-oracle metrics
   fast              Run fast verification gates (Stage 3)
   full              Run full verification gates + DAST (Stage 3.8)
   audit             Validate blind spec/security verdicts (Stage 4)

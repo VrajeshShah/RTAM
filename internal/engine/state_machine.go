@@ -74,6 +74,7 @@ type Response struct {
 	Decision            *state.DecisionCard          `json:"decision,omitempty"`
 	IntentEcho          *IntentEcho                  `json:"intent_echo,omitempty"`
 	BlockingAmbiguities []BlockingAmbiguity          `json:"blocking_ambiguities,omitempty"`
+	ExecutionStrategy   *ExecutionStrategy           `json:"execution_strategy,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -201,6 +202,7 @@ func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest st
 		"qa_edits_allowed": false, "needs_qa_rerun": false,
 		"allow_policy_change": opts.AllowPolicyChange, "allow_dirty_baseline": opts.AllowDirtyBaseline,
 		"baseline_unit_tests": baselineTests, "allowed_paths": allowedRepoGlobs,
+		"harness_digest":  ComputeHarnessDigest(RTAMVersion),
 		"protected_paths": e.Loaded.Config.ProtectedPaths, "policy_manifest_digest": policyDigest,
 		"protected_inputs_manifest": protDigest, "dirty_baseline_manifest": dirtyManifest,
 		"gate_results": map[string]string{}, "quality_metrics": map[string]any{},
@@ -360,6 +362,21 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 	}
 	if respStatus == "NEEDS_CLARIFICATION" {
 		resp.BlockingAmbiguities = im.BlockingAmbiguities
+	}
+	maxOpts := 0
+	for _, b := range im.BlockingAmbiguities {
+		if len(b.Options) > maxOpts {
+			maxOpts = len(b.Options)
+		}
+	}
+	goal := ""
+	if im.IntentEcho != nil {
+		goal = im.IntentEcho.Goal
+	}
+	kw := collectContextKeywords(st.Slug, goal, im.TargetFiles)
+	matchedHC := HasHighConvergenceCue(MatchWikiEntries(context.Background(), e.Git.RepoRoot, kw, e.Loaded.Config.Stack, 3))
+	if strat := ComputeExecutionStrategy(st, matchedHC, maxOpts); strat.Mode == "probe" {
+		resp.ExecutionStrategy = &strat
 	}
 	return resp, nil
 }
@@ -916,7 +933,7 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 		if err != nil {
 			return nil, err
 		}
-		return &Response{
+		resp := &Response{
 			OK:              false,
 			RunID:           st.RunID,
 			RunDir:          store.RunDir,
@@ -929,7 +946,11 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 			NextStep:        "steps/02-developer.md",
 			TreeHash:        treeHash,
 			DistilledErrors: errs,
-		}, nil
+		}
+		if strat := ComputeExecutionStrategy(st, false, 0); strat.Mode == "probe" {
+			resp.ExecutionStrategy = &strat
+		}
+		return resp, nil
 	}
 
 	// Failure 3 (attempts >= 3): Round 0 escalates; Stage 5 fires Trigger A.
@@ -1565,12 +1586,20 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 	if err != nil {
 		return nil, err
 	}
-	return &Response{
+	resp := &Response{
 		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
 		Status: status, Reason: reason, Tier: st.Tier, Attempt: st.ConvergenceRound, MaxAttempts: 3,
 		NextStep: nextStep, Blockers: blockers, NITs: nits,
 		DistilledErrors: []string{regReason + " (reference snapshot: " + snapPath + ")"},
-	}, nil
+	}
+	if runStatus != "ESCALATED" {
+		probeView := *st
+		probeView.Status = "REGRESSION_ROLLED_BACK"
+		if strat := ComputeExecutionStrategy(&probeView, false, 0); strat.Mode == "probe" {
+			resp.ExecutionStrategy = &strat
+		}
+	}
+	return resp, nil
 }
 
 func (e *Engine) recordAuditRoundExhausted(store *state.Store, stCur *state.RunState, blockers, nits []state.FingerprintedFinding) (*Response, error) {

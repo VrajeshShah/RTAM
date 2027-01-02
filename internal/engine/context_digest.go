@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/gates"
 	"github.com/rtam-dev/rtam/internal/state"
 )
@@ -30,6 +31,7 @@ type RunContextDigest struct {
 	PendingApprove  int                    `json:"pending_approvals,omitempty"`
 	WikiID          string                 `json:"wiki_id,omitempty"`
 	WikiIndex       string                 `json:"wiki_index,omitempty"`
+	MatchedLessons  []WikiMatch            `json:"matched_lessons,omitempty"`
 	SlowestGates    []string               `json:"slowest_gates,omitempty"`
 	BlastRadius     []gates.BlastRadiusHit `json:"blast_radius,omitempty"`
 }
@@ -80,6 +82,12 @@ func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDi
 		dig.WikiID = id
 		dig.WikiIndex = strings.TrimSpace(idx)
 	}
+	kw := collectContextKeywords(st.Slug, dig.Goal, dig.TargetFiles)
+	stack := ""
+	if loaded, lerr := config.DiscoverAndLoad(repoRoot, "", repoRoot); lerr == nil && loaded != nil {
+		stack = loaded.Config.Stack
+	}
+	dig.MatchedLessons = MatchWikiEntries(ctx, repoRoot, kw, stack, 3)
 	if len(st.GateTimingsMS) > 0 {
 		stats := topSlowestGates(mapFromSingleRun(st.GateTimingsMS), 3)
 		for _, s := range stats {
@@ -99,6 +107,14 @@ func mapFromSingleRun(m map[string]int64) map[string][]int64 {
 	return out
 }
 
+func collectContextKeywords(slug, goal string, targetFiles []string) []string {
+	kw := []string{slug, goal}
+	for _, f := range targetFiles {
+		kw = append(kw, filepath.Base(f))
+	}
+	return kw
+}
+
 // buildWikiSuggestion returns a ready-to-save `rtam run wiki add` hint only when a run
 // surfaced a notable lesson (caught blocker, breaking waiver, or retry convergence).
 // Returns "" on clean trivial green runs so wiki never collects noise.
@@ -116,8 +132,26 @@ func buildWikiSuggestion(st *state.RunState) string {
 	if len(reasons) == 0 {
 		return ""
 	}
-	return fmt.Sprintf(`rtam run wiki add --topic %q --title %q --body "Notable run (%s): <summarize root cause and fix>"`,
-		st.Slug, "Lesson from "+st.Slug, strings.Join(reasons, ", "))
+	var cues []string
+	if st.ConvergenceRound >= 2 || st.FastGateAttempts >= 2 {
+		cues = append(cues, "high_convergence")
+	}
+	for _, w := range strings.Split(st.Slug, "-") {
+		if len(w) >= 3 {
+			cues = append(cues, strings.ToLower(w))
+		}
+	}
+	cueFlag := ""
+	if len(cues) > 0 {
+		cueFlag = fmt.Sprintf(" --cues %q", strings.Join(normalizeCues(cues), ","))
+	}
+	runFlag := ""
+	if st.RunID != "" {
+		runFlag = fmt.Sprintf(" --run-id %q", st.RunID)
+	}
+	outcome := strings.Join(reasons, ", ")
+	return fmt.Sprintf(`rtam run wiki add --topic %q --title %q%s%s --outcome %q --body "Notable run (%s): <summarize root cause and fix>"`,
+		st.Slug, "Lesson from "+st.Slug, cueFlag, runFlag, outcome, outcome)
 }
 
 func persistGateTimings(store *state.Store, st *state.RunState, snap map[string]int64) {

@@ -54,6 +54,7 @@
     "allow_policy_change": { "type": "boolean" },
     "allow_dirty_baseline": { "type": "boolean" },
     "baseline_unit_tests": { "type": "integer", "minimum": 0 },
+    "harness_digest": { "type": "string" },
     "allowed_paths": { "type": "array", "items": { "type": "string" } },
     "protected_paths": { "type": "array", "items": { "type": "string" } },
     "approved_lockfile_digest": { "type": "string" },

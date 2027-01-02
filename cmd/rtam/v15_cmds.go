@@ -60,6 +60,9 @@ func cmdWikiAdd(ctx context.Context, args []string) error {
 	title := fsFlags.String("title", "", "short note title")
 	body := fsFlags.String("body", "", "concise note body (<= 300 words)")
 	cite := fsFlags.String("cite", "", "comma-separated file:line citations")
+	cuesFlag := fsFlags.String("cues", "", "comma-separated cue tags (e.g. go,diff_coverage,high_convergence)")
+	runID := fsFlags.String("run-id", "", "optional run ID providing evidence for this lesson")
+	outcome := fsFlags.String("outcome", "", "optional outcome summary (e.g. 4 blockers -> 0)")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -67,13 +70,21 @@ func cmdWikiAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var citations []string
+	var citations, cues []string
 	for _, part := range strings.Split(*cite, ",") {
 		if t := strings.TrimSpace(part); t != "" {
 			citations = append(citations, t)
 		}
 	}
-	path, err := engine.AddWikiEntry(ctx, absRoot, *topic, *title, *body, citations)
+	for _, part := range strings.Split(*cuesFlag, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			cues = append(cues, t)
+		}
+	}
+	path, err := engine.AddWikiEntryWithMeta(ctx, absRoot, engine.WikiEntryRequest{
+		Topic: *topic, Title: *title, Body: *body,
+		Citations: citations, Cues: cues, RunID: *runID, Outcome: *outcome,
+	})
 	if err != nil {
 		return err
 	}
@@ -140,6 +151,7 @@ func cmdRetro(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("retro", flag.ContinueOnError)
 	root := fsFlags.String("root", ".", "repository root")
 	limit := fsFlags.Int("limit", 25, "max recent runs to aggregate")
+	compareHarness := fsFlags.Bool("compare-harness", false, "print contrastive metrics grouped by harness_digest")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
@@ -164,9 +176,42 @@ func cmdRetro(ctx context.Context, args []string) error {
 	for _, r := range rep.TopReasons {
 		fmt.Printf("  top escalation: %s (%d)\n", r.Reason, r.Count)
 	}
+	for _, s := range rep.LayerSuggestions {
+		fmt.Printf("  layer hint [%s]: %s (%dx) -> %s\n", s.Layer, s.Reason, s.Count, s.Target)
+	}
 	for _, g := range rep.SlowestGates {
 		fmt.Printf("  slowest gate: %s p50=%dms max=%dms (runs=%d)\n", g.Gate, g.P50MS, g.MaxMS, g.Runs)
 	}
+	if *compareHarness {
+		for _, h := range rep.HarnessComparison {
+			fmt.Printf("  harness %s: runs=%d avg_fast=%.2f avg_conv=%.2f esc_rate=%.0f%% avg_ms=%d\n",
+				h.HarnessDigest, h.Runs, h.AvgFastRetries, h.AvgConvergenceRounds, h.EscalationRate*100, h.AvgWallClockMS)
+		}
+	}
+	return nil
+}
+
+func cmdProbeCompare(ctx context.Context, args []string) error {
+	fsFlags := flag.NewFlagSet("probe-compare", flag.ContinueOnError)
+	dirA := fsFlags.String("a", "", "path to candidate probe directory A")
+	dirB := fsFlags.String("b", "", "path to candidate probe directory B")
+	jsonOut := fsFlags.Bool("json", false, "emit JSON")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*dirA) == "" || strings.TrimSpace(*dirB) == "" {
+		return errors.New("--a and --b are required")
+	}
+	rep, err := engine.CompareProbeDirs(ctx, *dirA, *dirB)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(rep)
+	}
+	fmt.Printf("Probe Compare: recommended=%s (%s)\n", rep.Recommended, rep.Reason)
+	fmt.Printf("  A (%s): status=%s diff_loc=%d files=%d tests=%d elapsed_ms=%d\n", rep.A.Dir, rep.A.GateStatus, rep.A.DiffLOC, rep.A.ChangedFiles, rep.A.TestCount, rep.A.ElapsedMS)
+	fmt.Printf("  B (%s): status=%s diff_loc=%d files=%d tests=%d elapsed_ms=%d\n", rep.B.Dir, rep.B.GateStatus, rep.B.DiffLOC, rep.B.ChangedFiles, rep.B.TestCount, rep.B.ElapsedMS)
 	return nil
 }
 

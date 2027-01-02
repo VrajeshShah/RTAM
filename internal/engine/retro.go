@@ -2,10 +2,13 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/state"
@@ -25,20 +28,58 @@ type GateTimingStat struct {
 	MaxMS int64  `json:"max_ms"`
 }
 
+// LayerSuggestion maps a recurring failure reason to the exact Harness² layer to patch.
+type LayerSuggestion struct {
+	Layer  string `json:"layer"` // skill | wiki | gate | audit
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+	Target string `json:"target"`
+}
+
+// HarnessMetrics summarizes real run outcomes grouped by HarnessDigest (zero LLM tokens).
+type HarnessMetrics struct {
+	HarnessDigest        string  `json:"harness_digest"`
+	Runs                 int     `json:"runs"`
+	AvgFastRetries       float64 `json:"avg_fast_retries"`
+	AvgConvergenceRounds float64 `json:"avg_convergence_rounds"`
+	EscalationRate       float64 `json:"escalation_rate"`
+	AvgWallClockMS       int64   `json:"avg_wall_clock_ms"`
+}
+
 // RetroReport aggregates historical RTAM run metadata with zero LLM/Docker calls.
 type RetroReport struct {
-	RepoID                  string           `json:"repo_id"`
-	TotalRuns               int              `json:"total_runs"`
-	Completed               int              `json:"completed"`
-	Escalated               int              `json:"escalated"`
-	BreakingWaiversApproved int              `json:"breaking_waivers_approved"`
-	TotalFastAttempts       int              `json:"total_fast_attempts"`
-	TotalFullAttempts       int              `json:"total_full_attempts"`
-	TotalApprovalsGranted   int              `json:"total_approvals_granted"`
-	TotalNetLOC             int              `json:"total_net_loc,omitempty"`
-	TotalLockfilesChanged   int              `json:"total_lockfiles_changed,omitempty"`
-	TopReasons              []ReasonCount    `json:"top_reasons,omitempty"`
-	SlowestGates            []GateTimingStat `json:"slowest_gates,omitempty"`
+	RepoID                  string            `json:"repo_id"`
+	TotalRuns               int               `json:"total_runs"`
+	Completed               int               `json:"completed"`
+	Escalated               int               `json:"escalated"`
+	BreakingWaiversApproved int               `json:"breaking_waivers_approved"`
+	TotalFastAttempts       int               `json:"total_fast_attempts"`
+	TotalFullAttempts       int               `json:"total_full_attempts"`
+	TotalApprovalsGranted   int               `json:"total_approvals_granted"`
+	TotalNetLOC             int               `json:"total_net_loc,omitempty"`
+	TotalLockfilesChanged   int               `json:"total_lockfiles_changed,omitempty"`
+	TopReasons              []ReasonCount     `json:"top_reasons,omitempty"`
+	SlowestGates            []GateTimingStat  `json:"slowest_gates,omitempty"`
+	LayerSuggestions        []LayerSuggestion `json:"layer_suggestions,omitempty"`
+	HarnessComparison       []HarnessMetrics  `json:"harness_comparison,omitempty"`
+}
+
+// ComputeHarnessDigest returns a short SHA-256 digest of RTAM version plus embedded skill templates.
+func ComputeHarnessDigest(version string) string {
+	skillHash, err := EmbeddedSkillHash()
+	if err != nil {
+		skillHash = ""
+	}
+	sum := sha256.Sum256([]byte(version + "\x00" + skillHash))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+type harnessAccum struct {
+	runs        int
+	fastRetries int
+	convRounds  int
+	escalated   int
+	wallMS      int64
 }
 
 // BuildRetroReport reads state.json from recent runs for repoRoot under ~/.rtam/projects/<project_id>/runs/.
@@ -59,6 +100,7 @@ func BuildRetroReport(repoRoot string, limit int) (*RetroReport, error) {
 	rep := &RetroReport{RepoID: repoID}
 	reasons := map[string]int{}
 	timings := map[string][]int64{}
+	byHarness := map[string]*harnessAccum{}
 	for _, name := range names {
 		raw, rerr := os.ReadFile(filepath.Join(runsRoot, name, "state.json"))
 		if rerr != nil {
@@ -69,10 +111,84 @@ func BuildRetroReport(repoRoot string, limit int) (*RetroReport, error) {
 			continue
 		}
 		accumulateRetroRun(rep, &st, reasons, timings)
+		accumulateHarnessStats(byHarness, &st)
 	}
 	rep.TopReasons = topReasonsSorted(reasons)
 	rep.SlowestGates = topSlowestGates(timings, 5)
+	rep.LayerSuggestions = buildLayerSuggestions(rep.TopReasons)
+	rep.HarnessComparison = finalizeHarnessComparison(byHarness)
 	return rep, nil
+}
+
+func accumulateHarnessStats(byHarness map[string]*harnessAccum, st *state.RunState) {
+	key := strings.TrimSpace(st.HarnessDigest)
+	if key == "" {
+		key = "legacy"
+	}
+	acc, ok := byHarness[key]
+	if !ok {
+		acc = &harnessAccum{}
+		byHarness[key] = acc
+	}
+	acc.runs++
+	acc.fastRetries += st.FastGateAttempts
+	acc.convRounds += st.ConvergenceRound
+	if st.Status == "ESCALATED" {
+		acc.escalated++
+	}
+	for _, ms := range st.GateTimingsMS {
+		if ms > 0 {
+			acc.wallMS += ms
+		}
+	}
+}
+
+func finalizeHarnessComparison(byHarness map[string]*harnessAccum) []HarnessMetrics {
+	if len(byHarness) == 0 {
+		return nil
+	}
+	out := make([]HarnessMetrics, 0, len(byHarness))
+	for k, acc := range byHarness {
+		n := float64(acc.runs)
+		out = append(out, HarnessMetrics{
+			HarnessDigest:        k,
+			Runs:                 acc.runs,
+			AvgFastRetries:       float64(acc.fastRetries) / n,
+			AvgConvergenceRounds: float64(acc.convRounds) / n,
+			EscalationRate:       float64(acc.escalated) / n,
+			AvgWallClockMS:       acc.wallMS / int64(acc.runs),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].HarnessDigest < out[j].HarnessDigest })
+	return out
+}
+
+func buildLayerSuggestions(reasons []ReasonCount) []LayerSuggestion {
+	if len(reasons) == 0 {
+		return nil
+	}
+	out := make([]LayerSuggestion, 0, len(reasons))
+	for _, rc := range reasons {
+		layer, target := mapReasonToHarnessLayer(rc.Reason)
+		out = append(out, LayerSuggestion{Layer: layer, Reason: rc.Reason, Count: rc.Count, Target: target})
+	}
+	return out
+}
+
+func mapReasonToHarnessLayer(reason string) (layer, target string) {
+	up := strings.ToUpper(reason)
+	switch {
+	case strings.Contains(up, "SCHEMA") || strings.Contains(up, "INTENT_ECHO"):
+		return "skill", "templates/skills/rtam/steps/01-architect.md"
+	case strings.Contains(up, "AUDIT_REGRESSION") || strings.Contains(up, "CONVERGENCE") || strings.Contains(up, "STAGE5"):
+		return "wiki", "rtam run wiki add --cues high_convergence"
+	case strings.Contains(up, "POLICY") || strings.Contains(up, "PROTECTED") || strings.Contains(up, "SUPPRESSION") || strings.Contains(up, "SECRET") || strings.Contains(up, "SECURITY"):
+		return "audit", "templates/skills/rtam/steps/05-security-audit.md"
+	case strings.Contains(up, "RETRIES") || strings.Contains(up, "COVERAGE") || strings.Contains(up, "COMPLEXITY"):
+		return "gate", "templates/skills/rtam/steps/02-developer.md"
+	default:
+		return "wiki", "rtam run wiki add"
+	}
 }
 
 func collectSortedRunNames(entries []os.DirEntry, limit int) []string {
@@ -83,7 +199,10 @@ func collectSortedRunNames(entries []os.DirEntry, limit int) []string {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	if limit > 0 && len(names) > limit {
+	if limit <= 0 {
+		limit = 25
+	}
+	if len(names) > limit {
 		names = names[:limit]
 	}
 	return names
