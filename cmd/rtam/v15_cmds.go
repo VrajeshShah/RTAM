@@ -179,6 +179,13 @@ func cmdRetro(ctx context.Context, args []string) error {
 	for _, s := range rep.LayerSuggestions {
 		fmt.Printf("  layer hint [%s]: %s (%dx) -> %s\n", s.Layer, s.Reason, s.Count, s.Target)
 	}
+	for _, ts := range rep.TuningSuggestions {
+		fmt.Printf("  tuning hint: %s\n", ts)
+	}
+	for _, e := range rep.StepEstimates {
+		fmt.Printf("  step estimate [%s]: p50=%dms p50_tokens=%d out_tok_est=%d human=%t runs=%d\n",
+			e.Stage, e.P50MS, e.P50Tokens, e.P50OutputTokensEst, e.HumanRequired, e.Runs)
+	}
 	for _, g := range rep.SlowestGates {
 		fmt.Printf("  slowest gate: %s p50=%dms max=%dms (runs=%d)\n", g.Gate, g.P50MS, g.MaxMS, g.Runs)
 	}
@@ -241,6 +248,10 @@ func cmdContext(ctx context.Context, args []string) error {
 		dig.RunID, dig.Slug, dig.Status, dig.Tier, dig.CriteriaCount, strings.Join(dig.TargetFiles, ","))
 	if dig.Goal != "" {
 		fmt.Printf("goal: %s\n", dig.Goal)
+	}
+	for _, e := range dig.StepEstimates {
+		fmt.Printf("step_estimate [%s]: p50=%dms p50_tokens=%d out_tok_est=%d human=%t runs=%d\n",
+			e.Stage, e.P50MS, e.P50Tokens, e.P50OutputTokensEst, e.HumanRequired, e.Runs)
 	}
 	if dig.WikiIndex != "" {
 		fmt.Printf("wiki (%s):\n%s\n", dig.WikiID, dig.WikiIndex)

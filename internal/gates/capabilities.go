@@ -257,7 +257,7 @@ func perfGateDecision(caps CapabilityReport, flags diffFileFlags, cfg *config.Re
 	}
 	if cfg != nil && cfg.Perf.MaxBundleKB <= 0 && !flags.hasUI {
 		if cfg.Perf.RunBenchmarks {
-			return ConditionalGateDecision{Status: "SKIPPED", Reason: "perf.run_benchmarks is reserved; configure perf.load_enabled or perf.max_bundle_kb"}
+			return ConditionalGateDecision{Status: "SKIPPED", Reason: "DEPRECATED: perf.run_benchmarks is deprecated and will be removed in v2.0.0; configure perf.load_enabled or perf.max_bundle_kb"}
 		}
 		if !cfg.Perf.LoadEnabled {
 			return ConditionalGateDecision{Status: "SKIPPED", Reason: "no perf.max_bundle_kb or perf.load_enabled configured"}

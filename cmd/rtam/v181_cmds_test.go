@@ -193,6 +193,12 @@ func TestWikiScopeRetroContextAndResumeCommands(t *testing.T) {
 	if err := cmdTelemetry(ctx, []string{"--root", repo, "--stage", "developer", "--tokens", "8000"}); err != nil {
 		t.Fatalf("telemetry text failed: %v", err)
 	}
+	if err := cmdContext(ctx, []string{"--run-id", store.RunID, "--root", repo}); err != nil {
+		t.Fatalf("context text failed: %v", err)
+	}
+	if err := cmdRetro(ctx, []string{"--root", repo}); err != nil {
+		t.Fatalf("retro text failed: %v", err)
+	}
 	if err := cmdTelemetry(ctx, []string{"--root", repo}); err == nil {
 		t.Fatal("expected error for missing --stage in telemetry")
 	}

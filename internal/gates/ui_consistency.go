@@ -31,19 +31,27 @@ func CheckUIConsistency(repoRoot, serviceRelDir string, entries []state.ChangedE
 
 // CheckUIConsistencyDiff runs UI consistency checks scoped strictly to added diff lines when provided.
 func CheckUIConsistencyDiff(repoRoot, serviceRelDir string, entries []state.ChangedEntry, diffLines map[string]map[int]bool, cfg *config.RepoConfig) ([]string, error) {
-	if cfg == nil || !cfg.UI.EnforceConsistency {
+	if cfg == nil {
 		return nil, nil
 	}
-	svcDir := repoRoot
-	if serviceRelDir != "" && serviceRelDir != "." {
-		svcDir = filepath.Join(repoRoot, filepath.FromSlash(serviceRelDir))
-	}
-	if err := verifyUIConfigPaths(svcDir, cfg.UI); err != nil {
-		return nil, err
+	if cfg.UI.EnforceConsistency {
+		svcDir := repoRoot
+		if serviceRelDir != "" && serviceRelDir != "." {
+			svcDir = filepath.Join(repoRoot, filepath.FromSlash(serviceRelDir))
+		}
+		if err := verifyUIConfigPaths(svcDir, cfg.UI); err != nil {
+			return nil, err
+		}
 	}
 	var warnings []string
-	tokensRel := filepath.ToSlash(filepath.Clean(cfg.UI.DesignTokens))
-	primRel := filepath.ToSlash(filepath.Clean(cfg.UI.PrimitivesDir))
+	tokensRel := ""
+	if strings.TrimSpace(cfg.UI.DesignTokens) != "" {
+		tokensRel = filepath.ToSlash(filepath.Clean(cfg.UI.DesignTokens))
+	}
+	primRel := ""
+	if strings.TrimSpace(cfg.UI.PrimitivesDir) != "" {
+		primRel = filepath.ToSlash(filepath.Clean(cfg.UI.PrimitivesDir))
+	}
 	for _, e := range entries {
 		norm := filepath.ToSlash(filepath.Clean(e.Path))
 		warnings = append(warnings, checkSingleUIFile(uiCheckReq{
@@ -111,8 +119,8 @@ func filterAddedLinesContent(full string, added map[int]bool, scoped bool) strin
 
 func inspectUIContent(norm, rel, primRel, content string, ui config.UIConfig) []string {
 	var out []string
-	if reRawColorLiteral.MatchString(content) {
-		out = append(out, fmt.Sprintf("UI_TOKEN_DRIFT: %s contains raw color literal(s); prefer tokens from %s", norm, defaultLabel(ui.DesignTokens, "design_tokens")))
+	if ui.DesignTokens != "" && reRawColorLiteral.MatchString(content) {
+		out = append(out, fmt.Sprintf("UI_TOKEN_DRIFT: %s contains raw color literal(s); prefer tokens from %s", norm, ui.DesignTokens))
 	}
 	if ui.PrimitivesDir != "" && !strings.HasPrefix(rel, primRel+"/") && reBespokeControl.MatchString(content) {
 		out = append(out, fmt.Sprintf("UI_PRIMITIVE_REUSE: %s renders raw <button>/<input>/<dialog>; prefer shared primitive from %s", norm, ui.PrimitivesDir))
@@ -152,11 +160,4 @@ func verifyUIConfigPaths(svcDir string, ui config.UIConfig) error {
 func isThemeFile(rel string) bool {
 	low := strings.ToLower(rel)
 	return strings.Contains(low, "theme") || strings.Contains(low, "token") || strings.Contains(low, "tailwind.config")
-}
-
-func defaultLabel(v, fallback string) string {
-	if strings.TrimSpace(v) != "" {
-		return v
-	}
-	return fallback
 }

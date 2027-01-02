@@ -1095,7 +1095,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	fsFlags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	stackFlag := fsFlags.String("stack", "", "go|python|dotnet|java|typescript|all (or comma-separated; aliases: ts,js,node,bun,csharp)")
 	modeFlag := fsFlags.String("mode", "", "container|host")
-	skillTarget := fsFlags.String("skill-target", "all", "claude|antigravity|copilot|codex|all")
+	skillTarget := fsFlags.String("skill-target", "auto", "auto|claude|antigravity|copilot|codex|all")
 	skipSkill := fsFlags.Bool("skip-skill", false, "skip installing universal user-level AI skill")
 	autoYes := fsFlags.Bool("yes", false, "execute install commands after showing plan without prompting")
 	jsonOut := fsFlags.Bool("json", false, "emit JSON setup plan")

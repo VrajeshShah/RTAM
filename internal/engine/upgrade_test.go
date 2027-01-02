@@ -121,7 +121,10 @@ func TestInstallStateSelfHealsMissingSkillsAndDoctorDetectsDrift(t *testing.T) {
 		t.Fatalf("expected warning note when no skill targets exist, got updated=%v note=%q err=%v", updated, note, err)
 	}
 
-	// 2. Recorded target gets recreated even if its folder was deleted.
+	// 2. Only existing harness directories on disk are synced (missing ~/.claude is NOT force-created).
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := SaveInstallState(&InstallState{
 		RTAMVersion:  RTAMVersion,
 		Stacks:       []string{"go"},
@@ -137,12 +140,16 @@ func TestInstallStateSelfHealsMissingSkillsAndDoctorDetectsDrift(t *testing.T) {
 		t.Fatalf("expected doctor skills WARN for missing claude dir, got %+v", checks)
 	}
 
-	updated, note, err = SyncInstalledSkills("")
-	if err != nil || note != "" || len(updated) != 2 {
-		t.Fatalf("expected both targets restored cleanly, got updated=%v note=%q err=%v", updated, note, err)
+	autoTargets, err := ResolveSkillTargets("auto")
+	if err != nil || len(autoTargets) != 1 || autoTargets[0] != "antigravity" {
+		t.Fatalf("expected ResolveSkillTargets(auto) to return only [antigravity], got %v err=%v", autoTargets, err)
 	}
-	if _, err := os.Stat(filepath.Join(claudeDir, "SKILL.md")); err != nil {
-		t.Fatalf("expected claude SKILL.md restored: %v", err)
+	updated, note, err = SyncInstalledSkills("")
+	if err != nil || note != "" || len(updated) != 1 || !strings.Contains(updated[0], ".gemini") {
+		t.Fatalf("expected only existing antigravity target synced, got updated=%v note=%q err=%v", updated, note, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("expected missing ~/.claude NOT force-created, stat err=%v", err)
 	}
 	checks = checkInstallStateAndSkills()
 	if checks[0].Status != "OK" || checks[1].Status != "OK" {
@@ -150,11 +157,12 @@ func TestInstallStateSelfHealsMissingSkillsAndDoctorDetectsDrift(t *testing.T) {
 	}
 
 	// 3. Stale SKILL.md is detected via content hash drift.
-	if err := os.WriteFile(filepath.Join(claudeDir, "SKILL.md"), []byte("stale"), 0o644); err != nil {
+	agDir := filepath.Join(home, ".gemini", "config", "skills", "rtam")
+	if err := os.WriteFile(filepath.Join(agDir, "SKILL.md"), []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	checks = checkInstallStateAndSkills()
-	if checks[1].Status != "WARN" || !strings.Contains(checks[1].Detail, "claude:outdated") {
+	if checks[1].Status != "WARN" || !strings.Contains(checks[1].Detail, "antigravity:outdated") {
 		t.Fatalf("expected doctor skills WARN for outdated SKILL.md, got %+v", checks)
 	}
 }

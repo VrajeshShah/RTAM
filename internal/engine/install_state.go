@@ -82,14 +82,17 @@ func SaveInstallState(st *InstallState) error {
 	return nil
 }
 
-// ResolveSkillTargets expands ""/"all" or validates a single user-level harness key.
+// ResolveSkillTargets expands "auto" (existing harness dirs only), ""/"all", or validates a single harness key.
 func ResolveSkillTargets(target string) ([]string, error) {
 	norm := strings.ToLower(strings.TrimSpace(target))
+	if norm == "auto" {
+		return DetectExistingUserSkillTargets(), nil
+	}
 	if norm == "" || norm == "all" {
 		return append([]string(nil), canonicalSkillOrder...), nil
 	}
 	if _, ok := userSkillPaths(norm, ""); !ok {
-		return nil, fmt.Errorf("unknown --target %q (want claude|antigravity|copilot|codex|all)", target)
+		return nil, fmt.Errorf("unknown --target %q (want auto|claude|antigravity|copilot|codex|all)", target)
 	}
 	return []string{norm}, nil
 }
@@ -138,7 +141,11 @@ func DetectExistingUserSkillTargets() []string {
 			continue
 		}
 		parentDir := userHarnessParentDir(t, home)
-		if isDir(skillDir) || isDir(parentDir) {
+		exists := isDir(skillDir) || isDir(parentDir)
+		if t == "antigravity" && !exists {
+			exists = isDir(filepath.Join(home, ".gemini"))
+		}
+		if exists {
 			found = append(found, t)
 		}
 	}

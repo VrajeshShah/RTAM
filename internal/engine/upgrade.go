@@ -64,12 +64,9 @@ func SyncInstalledSkills(exePath string) ([]string, string, error) {
 	if stErr != nil {
 		st = &InstallState{SchemaVersion: 1}
 	}
-	targets := st.SkillTargets
+	targets := DetectExistingUserSkillTargets()
 	if len(targets) == 0 {
-		targets = DetectExistingUserSkillTargets()
-	}
-	if len(targets) == 0 {
-		return nil, "warning: no user-level AI skill targets recorded or detected; run `rtam setup` once to install skills", nil
+		return nil, "warning: no existing user-level AI harness directories detected; run `rtam setup --skill-target <name>` to install explicitly", nil
 	}
 	var updated []string
 	for _, t := range targets {

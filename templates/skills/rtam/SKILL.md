@@ -60,7 +60,7 @@ All per-project state lives under a single directory: `~/.rtam/projects/<project
 11. **Stage 6 — Commit & Verify (`rtam run commit`):**
     Stage and commit **only** `verified_files` from `rtam run audit`:
     `git add -- <verified_files> && git commit -m "<conventional-commit>"`
-    Then run `rtam run commit --run-id <id> --json` and report `evidence_file` and logged `nits`.
+    Then run `rtam run commit --run-id <id> --json` and report `evidence_file` and logged `nits`. Whenever `wiki_suggestion` is non-empty, run `rtam run wiki add ...` automatically with a concise 1–2 sentence root-cause lesson — never ask the human to run it manually.
 
 ## Additional Commands & Workflows
 
