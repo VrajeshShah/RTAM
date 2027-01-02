@@ -76,6 +76,7 @@ type Response struct {
 	BlockingAmbiguities []BlockingAmbiguity          `json:"blocking_ambiguities,omitempty"`
 	ExecutionStrategy   *ExecutionStrategy           `json:"execution_strategy,omitempty"`
 	StepEstimates       []StepEstimate               `json:"step_estimates,omitempty"`
+	ModelHint           *ModelHint                   `json:"model_hint,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -217,6 +218,7 @@ func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest st
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "start",
 		Status: "READY", Tier: st.Tier, Attempt: 1, MaxAttempts: 1, NextStep: "steps/01-architect.md",
 		Capabilities: caps.AsMap(), StepEstimates: LoadStepEstimates(ctx, e.Git.RepoRoot),
+		ModelHint: modelHintForState("architect", st, nil),
 	}, nil
 }
 
@@ -408,6 +410,9 @@ func (e *Engine) finalizeArchitectSuccess(store *state.Store, st *state.RunState
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-architect",
 		Status: respStatus, Tier: st.Tier, Attempt: 1, MaxAttempts: 3,
 		NextStep: nextStep, PendingInputFile: pendingFile, Capabilities: caps.AsMap(),
+	}
+	if respStatus == "READY" {
+		resp.ModelHint = modelHintForState("implement", st, im.TargetFiles)
 	}
 	if respStatus == "NEEDS_INTENT_CONFIRMATION" {
 		resp.IntentEcho = im.IntentEcho
@@ -1055,11 +1060,16 @@ func (e *Engine) finalizeVerifyFastPass(store *state.Store, st *state.RunState, 
 	if err != nil {
 		return nil, err
 	}
+	nextHintStage := "qa"
+	if nextStep == "rtam run full" {
+		nextHintStage = "audit"
+	}
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-fast",
 		Status: "PASS", Tier: st.Tier, Attempt: st.FastGateAttempts + 1, MaxAttempts: 3,
 		NeedsQARerun: st.NeedsQARerun, NextStep: nextStep, TreeHash: mEnd.CanonicalHash,
 		Capabilities: caps.AsMap(), ActiveGates: active, SkippedGates: skipped,
+		ModelHint: modelHintForState(nextHintStage, st, manifestEntryPaths(mEnd.Entries)),
 	}, nil
 }
 
@@ -1100,6 +1110,7 @@ func (e *Engine) handleVerifyFastFailure(store *state.Store, st *state.RunState,
 			NextStep:        "steps/02-developer.md",
 			TreeHash:        treeHash,
 			DistilledErrors: errs,
+			ModelHint:       modelHintForState("implement", st, nil),
 		}
 		if strat := ComputeExecutionStrategy(st, false, 0); strat.Mode == "probe" {
 			resp.ExecutionStrategy = &strat
@@ -1489,6 +1500,7 @@ func (e *Engine) finalizeVerifyFullPass(store *state.Store, mEnd *state.Manifest
 		Tier: st.Tier, Attempt: attempt, MaxAttempts: maxAttempts, NextStep: nextStep,
 		TreeHash: mEnd.CanonicalHash, VerifiedFiles: mEnd.VerifiedFiles,
 		Capabilities: caps.AsMap(), ActiveGates: active, SkippedGates: skipped,
+		ModelHint: modelHintForState("audit", st, manifestEntryPaths(mEnd.Entries)),
 	}, nil
 }
 
@@ -1740,6 +1752,7 @@ func (e *Engine) recordAuditGreen(store *state.Store, st *state.RunState, cur *s
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit", Status: "PASS",
 		Tier: st.Tier, TreeHash: st.GreenManifest, VerifiedFiles: st.VerifiedFiles,
 		NITs: nits, NextStep: "git add -- <verified_files> && git commit && rtam run commit",
+		ModelHint: modelHintForState("commit", st, st.VerifiedFiles),
 	}, nil
 }
 
@@ -1776,6 +1789,7 @@ func (e *Engine) handleAuditBlockers(store *state.Store, st *state.RunState, cur
 		OK: false, RunID: st.RunID, RunDir: store.RunDir, Stage: "check-audit",
 		Status: "CHANGES_REQUESTED", Tier: st.Tier, Attempt: nextRound, MaxAttempts: 3,
 		NeedsQARerun: needsQA, NextStep: "steps/02-developer.md", Blockers: blockers, NITs: nits,
+		ModelHint: modelHintForState("implement", st, manifestEntryPaths(cur.Entries)),
 	}, nil
 }
 
@@ -1821,6 +1835,7 @@ func (e *Engine) recordAuditRegression(store *state.Store, st *state.RunState, c
 		DistilledErrors: []string{regReason + " (reference snapshot: " + snapPath + ")"},
 	}
 	if runStatus != "ESCALATED" {
+		resp.ModelHint = modelHintForState("implement", st, manifestEntryPaths(cur.Entries))
 		probeView := *st
 		probeView.Status = "REGRESSION_ROLLED_BACK"
 		if strat := ComputeExecutionStrategy(&probeView, false, 0); strat.Mode == "probe" {
@@ -1900,12 +1915,18 @@ func (e *Engine) VerifyCommit(ctx context.Context, runID, commitRef string) (*Re
 		ConvergenceRounds: st.ConvergenceRound, BlockersCount: len(st.AcceptedFindings),
 		NITsCount: len(st.LoggedNITs), Outcome: "COMPLETED", QualityMetrics: st.QualityMetrics,
 	})
+	wikiSuggestion := buildWikiSuggestion(st)
+	var commitHint *ModelHint
+	if wikiSuggestion != "" {
+		commitHint = modelHintForState("wiki", st, net.VerifiedFiles)
+	}
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "verify-commit",
 		Status: "COMPLETED", Tier: st.Tier, TreeHash: net.CanonicalHash,
 		EvidenceFile:  filepath.Join(store.RunDir, "pr-evidence.md"),
 		VerifiedFiles: net.VerifiedFiles, NITs: st.LoggedNITs,
-		WikiSuggestion: buildWikiSuggestion(st),
+		WikiSuggestion: wikiSuggestion,
+		ModelHint:      commitHint,
 	}, nil
 }
 

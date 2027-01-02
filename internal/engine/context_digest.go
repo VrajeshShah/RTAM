@@ -34,6 +34,7 @@ type RunContextDigest struct {
 	MatchedLessons  []WikiMatch            `json:"matched_lessons,omitempty"`
 	SlowestGates    []string               `json:"slowest_gates,omitempty"`
 	StepEstimates   []StepEstimate         `json:"step_estimates,omitempty"`
+	Routing         map[string]ModelHint   `json:"routing,omitempty"`
 	BlastRadius     []gates.BlastRadiusHit `json:"blast_radius,omitempty"`
 }
 
@@ -90,6 +91,7 @@ func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDi
 	}
 	dig.MatchedLessons = MatchWikiEntries(ctx, repoRoot, kw, stack, 3)
 	dig.StepEstimates = LoadStepEstimates(ctx, repoRoot)
+	dig.Routing = buildContextRouting(ctx, repoRoot, st, dig)
 	if len(st.GateTimingsMS) > 0 {
 		stats := topSlowestGates(mapFromSingleRun(st.GateTimingsMS), 3)
 		for _, s := range stats {
@@ -97,6 +99,18 @@ func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDi
 		}
 	}
 	return dig, nil
+}
+
+func buildContextRouting(ctx context.Context, repoRoot string, st *state.RunState, dig *RunContextDigest) map[string]ModelHint {
+	routingFiles := make([]string, 0, len(dig.TargetFiles)+len(dig.VerifiedFiles))
+	routingFiles = append(routingFiles, dig.TargetFiles...)
+	routingFiles = append(routingFiles, dig.VerifiedFiles...)
+	if st.BaseSHA != "" {
+		if nsOut, nerr := exec.CommandContext(ctx, "git", "-C", repoRoot, "diff", "--name-status", "-M", st.BaseSHA).Output(); nerr == nil {
+			routingFiles = append(routingFiles, parseNameStatusPaths(string(nsOut))...)
+		}
+	}
+	return BuildStageRouting(st.Tier, st.ConvergenceRound, HasSensitiveRoutingPaths(routingFiles))
 }
 
 func mapFromSingleRun(m map[string]int64) map[string][]int64 {
