@@ -305,4 +305,11 @@ func TestApplyPlanPerfConfigAndBuildPlanForStoreAndContext(t *testing.T) {
 	if err != nil || !cssPlan.HasActiveLane("security_audit") || cssPlan.LaneReasons["security_audit"] != "architect_recommended" {
 		t.Fatalf("expected non-code diff with architect recommended_lanes to succeed without nil-map panic: plan=%+v err=%v", cssPlan, err)
 	}
+	// matchesAnyLower handles empty globs and uppercase globs against lowercased paths.
+	if matchesAnyLower(nil, "a.go") || !matchesAnyLower([]string{"*.LOCK", "API/**"}, "api/openapi.yaml") {
+		t.Fatalf("unexpected matchesAnyLower results")
+	}
+	if !isLockfileEntry("", "svc", "svc/go.mod", []string{"go.mod"}) || isLockfileEntry("", "svc", "svc/main.go", []string{"go.mod"}) {
+		t.Fatalf("unexpected isLockfileEntry results")
+	}
 }

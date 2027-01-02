@@ -73,7 +73,7 @@ rtam uninstall --remove-image
 **9 top-level commands** + one **`rtam run <step>`** namespace for AI agents & diagnostics:
 - **Setup & maintenance:** `setup`, `init`, `upgrade`, `uninstall`, `version`
 - **Daily checks (human / CI):** `scan` (whole repo, no diff; `--debt` for TODO/FIXME/HACK), `review` (PR diff + anti-downgrade check), `verify` (CI authoritative gate), `epic` (cross-repo milestone queue)
-- **AI agent & diagnostics:** `rtam run <step>` (`start`, `architect`, `answers`, `confirm`, `approve`, `scope-add`, `resume`, `fast`, `full`, `audit`, `commit`, `context`, `retro`, `wiki`, `evidence`, `clean`, `doctor`, `bootstrap`, `capture-rule`, `eval`)
+- **AI agent & diagnostics:** `rtam run <step>` (`start`, `architect`, `answers`, `confirm`, `approve`, `scope-add`, `resume`, `fast`, `full`, `audit`, `commit`, `context`, `probe-compare`, `retro`, `tune`, `telemetry`, `wiki`, `evidence`, `clean`, `doctor`, `bootstrap`, `capture-rule`, `eval`)
 
 ## Three Core Workflows
 

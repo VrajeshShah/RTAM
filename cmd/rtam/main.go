@@ -78,36 +78,29 @@ func cmdRun(ctx context.Context, args []string) error {
 		return nil
 	}
 	steps := map[string]func(context.Context, []string) error{
-		"start":           cmdStart,
-		"architect":       cmdCheckArchitect,
-		"check-architect": cmdCheckArchitect,
-		"answers":         cmdSaveAnswers,
-		"save-answers":    cmdSaveAnswers,
-		"confirm":         cmdConfirmIntent,
-		"confirm-intent":  cmdConfirmIntent,
-		"approve":         cmdApprove,
-		"fast":            cmdVerifyFast,
-		"verify-fast":     cmdVerifyFast,
-		"full":            cmdVerifyFull,
-		"verify-full":     cmdVerifyFull,
-		"audit":           cmdCheckAudit,
-		"check-audit":     cmdCheckAudit,
-		"commit":          cmdVerifyCommit,
-		"verify-commit":   cmdVerifyCommit,
-		"evidence":        cmdEvidence,
-		"clean":           cmdClean,
-		"resume":          cmdResume,
-		"doctor":          cmdDoctor,
-		"bootstrap":       cmdBootstrap,
-		"wiki":            cmdWiki,
-		"retro":           cmdRetro,
-		"scope-add":       cmdScopeAdd,
-		"context":         cmdContext,
-		"probe-compare":   cmdProbeCompare,
-		"tune":            cmdTune,
-		"telemetry":       cmdTelemetry,
-		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
-		"eval":            cmdEval,
+		"start":         cmdStart,
+		"architect":     cmdCheckArchitect,
+		"answers":       cmdSaveAnswers,
+		"confirm":       cmdConfirmIntent,
+		"approve":       cmdApprove,
+		"fast":          cmdVerifyFast,
+		"full":          cmdVerifyFull,
+		"audit":         cmdCheckAudit,
+		"commit":        cmdVerifyCommit,
+		"evidence":      cmdEvidence,
+		"clean":         cmdClean,
+		"resume":        cmdResume,
+		"doctor":        cmdDoctor,
+		"bootstrap":     cmdBootstrap,
+		"wiki":          cmdWiki,
+		"retro":         cmdRetro,
+		"scope-add":     cmdScopeAdd,
+		"context":       cmdContext,
+		"probe-compare": cmdProbeCompare,
+		"tune":          cmdTune,
+		"telemetry":     cmdTelemetry,
+		"capture-rule":  func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
+		"eval":          cmdEval,
 	}
 	if fn, ok := steps[args[0]]; ok {
 		return fn(ctx, args[1:])
@@ -1425,10 +1418,10 @@ func loadEngine(ctx context.Context, rootOverride string, ciMode bool) (*engine.
 }
 
 func applyDefaultGateImages(cfg *config.RepoConfig) {
-	if strings.TrimSpace(cfg.GateImages.Core) == "" || strings.Contains(cfg.GateImages.Core, "REPLACE_WITH_PINNED_DIGEST") {
+	if strings.TrimSpace(cfg.GateImages.Core) == "" {
 		cfg.GateImages.Core = engine.DefaultVersionedGateImage(gates.ImageRoleCore)
 	}
-	if strings.TrimSpace(cfg.GateImages.DAST) == "" || strings.Contains(cfg.GateImages.DAST, "REPLACE_WITH_PINNED_DIGEST") {
+	if strings.TrimSpace(cfg.GateImages.DAST) == "" {
 		cfg.GateImages.DAST = engine.DefaultVersionedGateImage(gates.ImageRoleDAST)
 	}
 	if strings.TrimSpace(cfg.GateImages.UI) == "" && strings.TrimSpace(cfg.UI.RunnerImage) == "" {

@@ -1025,9 +1025,12 @@ func diffCoversAllPaths(diffText string, paths []string) bool {
 	return true
 }
 
-func isLockfileEntry(repoRoot, serviceRelDir, relPath string, configured []string) bool {
-	_, changed, err := gates.ComputeLockfileDigest(repoRoot, serviceRelDir, []state.ChangedEntry{{Path: relPath, Status: "M"}}, configured)
-	return err == nil && changed
+func isLockfileEntry(_, serviceRelDir, relPath string, configured []string) bool {
+	rel := relPath
+	if stripped, ok := config.StripServiceRelDir(relPath, serviceRelDir); ok {
+		rel = stripped
+	}
+	return config.MatchesAny(configured, rel)
 }
 
 func (e *Engine) buildPlan(ctx context.Context, st *state.RunState, tier int, entries []state.ChangedEntry, records []state.FileRecord, archLanes []string) (*ExecutionPlan, error) {
@@ -1442,7 +1445,8 @@ func (e *Engine) verifyPostQAChanges(ctx context.Context, store *state.Store, st
 func (e *Engine) reverifyPostQAFastGates(ctx context.Context, store *state.Store, st *state.RunState, mQA *state.ManifestResult, tier int) (*Response, error) {
 	antiStart := time.Now()
 	if err := gates.CheckPolicyTamper(ctx, e.Git, st.ServiceRelDir, st.PolicyManifestDigest, mQA.Entries, st.AllowPolicyChange); err != nil {
-		if card := BuildPolicyApprovalRequest(e.Git.RepoRoot, st.ServiceRelDir, mQA.Entries, err); card != nil && IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
+		baseCfg := e.loadBaseRepoConfig(ctx, st)
+		if card := BuildPolicyApprovalRequestWithDiff(e.Git.RepoRoot, st.ServiceRelDir, mQA.Entries, err, baseCfg, &e.Loaded.Config); card != nil && IsApprovalCovered(st.ApprovedApprovals, card.Scope, card.Digest) {
 			// Approved config/pipeline digest remains valid across post-QA re-verification.
 		} else {
 			gates.RecordTiming(ctx, "qa_anti_cheat", antiStart)

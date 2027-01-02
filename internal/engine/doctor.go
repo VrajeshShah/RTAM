@@ -197,7 +197,7 @@ func checkGateImagePins(gateImgs config.GateImagesConfig) []DoctorCheck {
 		} else {
 			checks = append(checks, DoctorCheck{
 				Name: "gate_image:" + pair.role, Status: "WARN", TrustBoundary: "CONTAINER",
-				Detail: fmt.Sprintf("gate_images.%s %q lacks a pinned version tag (e.g. :1.8.1) or @sha256: digest (required in --ci mode)", pair.role, pair.img),
+				Detail: fmt.Sprintf("gate_images.%s %q lacks a pinned version tag (e.g. :2.0.0) or @sha256: digest (required in --ci mode)", pair.role, pair.img),
 			})
 		}
 	}

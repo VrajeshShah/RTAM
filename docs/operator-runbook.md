@@ -1,16 +1,16 @@
 # RTAM Operator Runbook
 
 ## Prerequisites & Diagnostics
-1. Run `rtam run doctor --json` in a service repository to verify `git`, container runtime (`podman` preferred, `docker` fallback), pinned `gate_images.{core,dast,ui}` (versioned tag like `:1.8.1` or optional `@sha256:` digest required in `--ci`; `:latest` and untagged refs rejected), per-tool resolution (`[HOST]` vs `[CONTAINER]`), stale labeled containers, config resolution/shadow warnings, legacy `~/.rtam/` directory cleanup warnings, and language SDKs.
+1. Run `rtam run doctor --json` in a service repository to verify `git`, container runtime (`podman` preferred, `docker` fallback), pinned `gate_images.{core,dast,ui}` (versioned tag like `:2.0.0` or optional `@sha256:` digest required in `--ci`; `:latest` and untagged refs rejected), per-tool resolution (`[HOST]` vs `[CONTAINER]`), stale labeled containers, config resolution/shadow warnings, legacy `~/.rtam/` directory cleanup warnings, and language SDKs.
 2. Optional native speedup: `rtam run bootstrap --manifest <pinned-manifest.json>` caches SHA-256-verified binaries under `~/.rtam/cache/tools/`.
 
 ## Building the Pinned Role Images
 ```bash
-docker build -f containers/gate-runner/Containerfile.core -t ghcr.io/vrajeshshah/rtam-gates-core:1.8.1 containers/gate-runner
-docker build -f containers/gate-runner/Containerfile.dast -t ghcr.io/vrajeshshah/rtam-gates-dast:1.8.1 containers/gate-runner
-docker build -f containers/gate-runner/Containerfile.ui   -t ghcr.io/vrajeshshah/rtam-gates-ui:1.8.1   containers/gate-runner
+docker build -f containers/gate-runner/Containerfile.core -t ghcr.io/vrajeshshah/rtam-gates-core:2.0.0 containers/gate-runner
+docker build -f containers/gate-runner/Containerfile.dast -t ghcr.io/vrajeshshah/rtam-gates-dast:2.0.0 containers/gate-runner
+docker build -f containers/gate-runner/Containerfile.ui   -t ghcr.io/vrajeshshah/rtam-gates-ui:2.0.0   containers/gate-runner
 ```
-Reference the versioned tags (e.g., `:1.8.1`) in `rtam.yaml` (`gate_images.{core,dast,ui}`) and `templates/ci/github-actions.yaml` (optional `@sha256:` digests are also supported).
+Reference the versioned tags (e.g., `:2.0.0`) in `rtam.yaml` (`gate_images.{core,dast,ui}`) and `templates/ci/github-actions.yaml` (optional `@sha256:` digests are also supported).
 
 ## Break-Glass SLA (P0 Hotfixes)
 1. Engineers commit normally with Git trailers:

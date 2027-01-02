@@ -9,7 +9,7 @@ on:
     inputs:
       rtam_version:
         type: string
-        default: "1.8.1"
+        default: "2.0.0"
       rtam_sha256:
         type: string
         default: "REPLACE_WITH_RELEASE_SHA256"
@@ -25,7 +25,7 @@ jobs:
     name: RTAM Deterministic Verification
     runs-on: ubuntu-latest
     env:
-      RTAM_VERSION: ${{ inputs.rtam_version || '1.8.1' }}
+      RTAM_VERSION: ${{ inputs.rtam_version || '2.0.0' }}
       RTAM_SHA256: ${{ inputs.rtam_sha256 || 'REPLACE_WITH_RELEASE_SHA256' }}
       SERVICE_ROOT: ${{ inputs.service_root || '.' }}
     steps:
@@ -91,7 +91,7 @@ jobs:
       - name: Generate CycloneDX SBOM
         run: |
           docker run --rm -v "${{ github.workspace }}:/workspace:ro" \
-            ghcr.io/vrajeshshah/rtam-gates-core:1.8.1 \
+            ghcr.io/vrajeshshah/rtam-gates-core:2.0.0 \
             osv-scanner scan --format cyclonedx-1-5 -r /workspace > sbom.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

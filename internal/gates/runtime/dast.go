@@ -172,7 +172,7 @@ func RunTieredDAST(ctx context.Context, dctx DASTContext) (*DASTOutcome, error) 
 	if dctx.CIMode && !gates.IsPinnedGateImage(dctx.Config.DASTImage()) {
 		return &DASTOutcome{Status: "FAIL"}, &gates.MissingToolError{
 			Tool: "dast",
-			Hint: fmt.Sprintf("gate_images.dast %q must use a pinned version tag (e.g. :1.8.1) or @sha256: digest in --ci mode", dctx.Config.DASTImage()),
+			Hint: fmt.Sprintf("gate_images.dast %q must use a pinned version tag (e.g. :2.0.0) or @sha256: digest in --ci mode", dctx.Config.DASTImage()),
 		}
 	}
 	env, err := DetectContainerEnv(ctx)

@@ -10,7 +10,7 @@ RTAM (`rtam`) is a passive, strictly read-only deterministic governance CLI writ
 2. **Plane 2 — Golden-Path Inner Loop:** Isolated `~/.rtam/` ledger + canonical SHA-256 source manifests ($M_{\text{start}} = M_{\text{before},i} = M_{\text{after},i} = M_{\text{audit}} = M_{\text{commit}}$), diff coverage, `jscpd`, `lizard -ENS`, dead code, and polyglot stack plugins.
 3. **Plane 3 — Policy & CI Parity:** OPA/Conftest policies (`sql_migrations.rego`, `k8s_terraform.rego`, `dockerfile.rego`, `licenses.rego`, plus `policies/incident-rules/*.rego`), `arch_fitness`, direction-aware async event schema compatibility, and authoritative branch-protected CI (`rtam verify --ci`).
 4. **Plane 4 — Delivery & Feedback:** N-1 expand-contract migration safety, `pr-evidence.md` / `evidence.json`, and `rtam run capture-rule` postmortem flywheel.
-5. **Plane 5 — Governance & Economics:** `rtam run eval` recall/false-positive benchmark, CI-verified `Rtam-Break-Glass` trailers, and `~/.rtam/projects/<project_id>/telemetry/telemetry.jsonl`.
+5. **Plane 5 — Governance & Economics:** `rtam run eval` recall/false-positive benchmark, CI-verified `Rtam-Break-Glass` trailers, unified Risk-Axis Planner (`internal/engine/planner.go`) with audited local `--skip-lane` / `--require-lane` autonomy, cue-indexed `wiki`, durable `epic` queue, and `~/.rtam/projects/<project_id>/telemetry/{telemetry.jsonl,steps.jsonl}`.
 
 ## 3-Tier Threat Model
 

@@ -189,7 +189,6 @@
       "properties": {
         "max_bundle_kb": { "type": "integer", "minimum": 0 },
         "bundle_dir": { "type": "string" },
-        "run_benchmarks": { "type": "boolean" },
         "load_enabled": { "type": "boolean" },
         "load_tool": { "type": "string", "enum": ["", "k6", "vegeta"] },
         "load_duration_seconds": { "type": "integer", "minimum": 1, "maximum": 120 },

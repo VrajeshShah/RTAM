@@ -215,33 +215,33 @@ func TestFullCLILifecycleAndVerifyCommands(t *testing.T) {
 
 	imPath := filepath.Join(stResp.RunDir, "impact-map.json")
 	writeCLIFile(t, imPath, `{"schema_version":1,"target_files":["add.go"],"contracts_touched":[],"downstream_callers":[],"n1_deploy_invariants":[],"non_functional_budgets":{"max_query_count":1},"behavioral_acceptance_criteria":[{"given":"a","when":"b","then":"c"},{"given":"d","when":"e","then":"f"},{"given":"g","when":"h","then":"i"}],"blocking_ambiguities":[{"id":"q1","question":"keep?"}]}`)
-	if err := dispatchSubcommand(ctx, "run", []string{"check-architect", "--run-id", runID, "--root", repo, "--json"}); err != nil {
-		t.Fatalf("check-architect failed: %v", err)
+	if err := dispatchSubcommand(ctx, "run", []string{"architect", "--run-id", runID, "--root", repo, "--json"}); err != nil {
+		t.Fatalf("architect failed: %v", err)
 	}
 	ansPath := filepath.Join(t.TempDir(), "answers.json")
 	writeCLIFile(t, ansPath, `{"schema_version":1,"answers":[{"id":"q1","answer":"yes"}]}`)
-	if err := dispatchSubcommand(ctx, "run", []string{"save-answers", "--run-id", runID, "--file", ansPath, "--root", repo, "--json"}); err != nil {
-		t.Fatalf("save-answers failed: %v", err)
+	if err := dispatchSubcommand(ctx, "run", []string{"answers", "--run-id", runID, "--file", ansPath, "--root", repo, "--json"}); err != nil {
+		t.Fatalf("answers failed: %v", err)
 	}
 
 	writeCLIFile(t, filepath.Join(repo, "add.go"), "package demo\nfunc Add(a, b int) int { return a + b + 0 }\n")
 	// approve-deps removed in v1.8.0 in favor of unified `rtam run approve`.
-	if err := dispatchSubcommand(ctx, "run", []string{"verify-fast", "--run-id", runID, "--root", repo, "--json"}); err != nil {
-		t.Fatalf("verify-fast failed: %v", err)
+	if err := dispatchSubcommand(ctx, "run", []string{"fast", "--run-id", runID, "--root", repo, "--json"}); err != nil {
+		t.Fatalf("fast failed: %v", err)
 	}
-	if err := dispatchSubcommand(ctx, "run", []string{"verify-full", "--run-id", runID, "--tier", "1", "--root", repo, "--json"}); err != nil {
-		t.Fatalf("verify-full failed: %v", err)
+	if err := dispatchSubcommand(ctx, "run", []string{"full", "--run-id", runID, "--tier", "1", "--root", repo, "--json"}); err != nil {
+		t.Fatalf("full failed: %v", err)
 	}
 	writeCLIFile(t, filepath.Join(stResp.RunDir, "spec-verdict.json"), `{"schema_version":1,"auditor":"spec-auditor","status":"APPROVED","findings":[]}`)
 	writeCLIFile(t, filepath.Join(stResp.RunDir, "security-verdict.json"), `{"schema_version":1,"auditor":"security-redteamer","status":"APPROVED","findings":[]}`)
-	if err := dispatchSubcommand(ctx, "run", []string{"check-audit", "--run-id", runID, "--root", repo, "--json"}); err != nil {
-		t.Fatalf("check-audit failed: %v", err)
+	if err := dispatchSubcommand(ctx, "run", []string{"audit", "--run-id", runID, "--root", repo, "--json"}); err != nil {
+		t.Fatalf("audit failed: %v", err)
 	}
 
 	runGitCmd(t, repo, "add", "add.go")
 	runGitCmd(t, repo, "commit", "-m", "feat: add change")
-	if err := dispatchSubcommand(ctx, "run", []string{"verify-commit", "--run-id", runID, "--root", repo, "--json"}); err != nil {
-		t.Fatalf("verify-commit failed: %v", err)
+	if err := dispatchSubcommand(ctx, "run", []string{"commit", "--run-id", runID, "--root", repo, "--json"}); err != nil {
+		t.Fatalf("commit failed: %v", err)
 	}
 
 	evOut := filepath.Join(t.TempDir(), "ev.md")
@@ -400,8 +400,8 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 		t.Fatal("expected cleanRuns error on missing run")
 	}
 	for _, tc := range [][]string{
-		{"approve-deps"}, {"check-architect"}, {"save-answers"}, {"verify-fast"},
-		{"verify-full"}, {"check-audit"}, {"verify-commit"},
+		{"approve-deps"}, {"architect"}, {"answers"}, {"fast"},
+		{"full"}, {"audit"}, {"commit"},
 		{"evidence", "export", "--run-id", "r1", "--output", "/tmp/x", "--format", "xml"},
 	} {
 		if err := dispatchSubcommand(ctx, tc[0], tc[1:]); err == nil {
@@ -592,13 +592,17 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	covOn := true
 	cfgCov.Quality.DiffCoverage.Enabled = &covOn
 	cfgCov.Quality.DiffCoverage.MinLinePercent = 80
-	if err := runDiffCoverageGate(ctx, optsH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{HasCoverage: false}); err == nil {
+	diffLinesH, err := computeDiffAddedLines(ctx, optsH, optsH.StaticEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runDiffCoverageGate(ctx, optsH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{HasCoverage: false}, diffLinesH); err == nil {
 		t.Fatal("expected COVERAGE_REPORT_MISSING")
 	}
 	if err := runDiffCoverageGate(ctx, optsH, &cfgCov, optsH.StaticEntries, gateStacks.UnitOutcome{
 		HasCoverage: true,
 		Coverage:    map[string]*gates.FileCoverage{"add.go": {Lines: map[int]bool{2: false}}},
-	}); err == nil {
+	}, diffLinesH); err == nil {
 		t.Fatal("expected DIFF_COVERAGE_BELOW_THRESHOLD")
 	}
 	warnRec := gates.NewWarningRecorder()
@@ -608,10 +612,14 @@ func TestTier2VerifyAndErrorBranches(t *testing.T) {
 	optsSkip := optsH
 	optsSkip.StaticEntries = []state.ChangedEntry{{Path: "frontend/app.go", Status: "U"}, {Path: "add.go", Status: "U"}}
 	writeCLIFile(t, filepath.Join(repo, "frontend", "app.go"), "package frontend\nfunc X() {}\n")
+	diffLinesSkip, err := computeDiffAddedLines(ctxWarn, optsSkip, optsSkip.StaticEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := runDiffCoverageGate(ctxWarn, optsSkip, &cfgCov, optsSkip.StaticEntries, gateStacks.UnitOutcome{
 		HasCoverage: true,
 		Coverage:    map[string]*gates.FileCoverage{"add.go": {Lines: map[int]bool{2: false}}},
-	}); err == nil || !strings.Contains(err.Error(), "DIFF_COVERAGE_BELOW_THRESHOLD") {
+	}, diffLinesSkip); err == nil || !strings.Contains(err.Error(), "DIFF_COVERAGE_BELOW_THRESHOLD") {
 		t.Fatalf("expected DIFF_COVERAGE_BELOW_THRESHOLD with skipped warning, got %v", err)
 	}
 	if ws := warnRec.Snapshot(); len(ws) != 1 || !strings.Contains(ws[0], "frontend") {

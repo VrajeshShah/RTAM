@@ -134,11 +134,6 @@ func hasUncheckedSecurityConfigChange(baseCfg, headCfg *config.RepoConfig) bool 
 	return hasPathOrToolConfigChange(baseCfg, headCfg) || hasGatePolicyConfigChange(baseCfg, headCfg)
 }
 
-// BuildPolicyApprovalRequest constructs a structured approval card covering every tampered file.
-func BuildPolicyApprovalRequest(repoRoot, serviceRelDir string, entries []state.ChangedEntry, reasonErr error) *state.ApprovalRequest {
-	return BuildPolicyApprovalRequestWithDiff(repoRoot, serviceRelDir, entries, reasonErr, nil, nil)
-}
-
 // BuildPolicyApprovalRequestWithDiff constructs a policy approval card enriched with downgrade analysis when baseCfg and headCfg are available.
 func BuildPolicyApprovalRequestWithDiff(repoRoot, serviceRelDir string, entries []state.ChangedEntry, reasonErr error, baseCfg, headCfg *config.RepoConfig) *state.ApprovalRequest {
 	scope, matched := ClassifyPolicyPaths(serviceRelDir, entries)
@@ -430,21 +425,24 @@ var (
 )
 
 // IsDepScanSummaryClean returns true only when scanErr is nil and the scan summary explicitly
-// attests both OSV and license checks passed ("osv_ok=true" and "license_ok=true") with no errors.
+// attests exact structured tokens "osv_ok=true" and "license_ok=true" (avoiding false human prompts
+// when unrelated package names happen to contain substrings like "error" or "fail").
 func IsDepScanSummaryClean(summary string, scanErr error) bool {
 	if scanErr != nil {
 		return false
 	}
-	low := strings.ToLower(strings.TrimSpace(summary))
-	if low == "" || !strings.Contains(low, "osv_ok=true") || !strings.Contains(low, "license_ok=true") {
-		return false
-	}
-	for _, tok := range []string{"osv_ok=false", "license_ok=false", "cve-", "ghsa-", "vuln", "vulnerabilit", "critical", "high", "denied", "policy_violation", "fail", "error", "warning:"} {
-		if strings.Contains(low, tok) {
+	osvOK, licOK := false, false
+	for _, field := range strings.Fields(strings.ToLower(strings.TrimSpace(summary))) {
+		switch field {
+		case "osv_ok=true":
+			osvOK = true
+		case "license_ok=true":
+			licOK = true
+		default:
 			return false
 		}
 	}
-	return true
+	return osvOK && licOK
 }
 
 func isDiffHeaderOrMeta(line string) bool {

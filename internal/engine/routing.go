@@ -79,45 +79,29 @@ func containsAnyToken(s string, tokens []string) bool {
 }
 
 // StepRoutingHint deterministically recommends a vendor-neutral tier and effort level for a stage.
+// Core design, coding, and code-review roles receive strong/high; QA and clean security checks use balanced/high;
+// mechanical stages (wiki, commit, summary) use fast/low.
 func StepRoutingHint(stage string, tier, convergenceRound int, sensitive bool) ModelHint {
 	switch strings.ToLower(strings.TrimSpace(stage)) {
 	case "commit", "wiki", "summary":
 		return ModelHint{Tier: "fast", Effort: "low", Reason: "mechanical_stage"}
 	case "architect":
-		return architectRoutingHint(tier, sensitive)
+		return ModelHint{Tier: "strong", Effort: "high", Reason: "architect_design_and_blast_radius"}
+	case "spec_audit", "audit":
+		return ModelHint{Tier: "strong", Effort: "high", Reason: "code_review_and_spec_rigor"}
+	case "security_audit":
+		if tier >= 2 || sensitive || convergenceRound >= 1 {
+			return ModelHint{Tier: "strong", Effort: "high", Reason: "trust_boundary_or_tier2_security"}
+		}
+		return ModelHint{Tier: "balanced", Effort: "high", Reason: "standard_security_specialist"}
 	case "qa":
 		if tier <= 0 && !sensitive {
-			return ModelHint{Tier: "fast", Effort: "low", Reason: "tier0_qa"}
+			return ModelHint{Tier: "fast", Effort: "medium", Reason: "clean_tier0_qa"}
 		}
-		return ModelHint{Tier: "balanced", Effort: "medium", Reason: "standard_qa"}
-	case "audit", "spec_audit", "security_audit":
-		if tier >= 2 || sensitive || convergenceRound >= 1 {
-			return ModelHint{Tier: "strong", Effort: "high", Reason: "high_risk_or_tier2_audit"}
-		}
-		return ModelHint{Tier: "balanced", Effort: "medium", Reason: "standard_tier01_audit"}
+		return ModelHint{Tier: "balanced", Effort: "high", Reason: "adversarial_qa"}
 	default:
-		return implementRoutingHint(tier, convergenceRound, sensitive)
+		return ModelHint{Tier: "strong", Effort: "high", Reason: "developer_first_pass_quality"}
 	}
-}
-
-func architectRoutingHint(tier int, sensitive bool) ModelHint {
-	if tier >= 2 || sensitive {
-		return ModelHint{Tier: "strong", Effort: "high", Reason: "tier2_or_sensitive_architecture"}
-	}
-	return ModelHint{Tier: "balanced", Effort: "medium", Reason: "tier01_architecture"}
-}
-
-func implementRoutingHint(tier, convergenceRound int, sensitive bool) ModelHint {
-	if convergenceRound >= 2 {
-		return ModelHint{Tier: "strong", Effort: "high", Reason: "convergence_escalation"}
-	}
-	if tier <= 0 && !sensitive {
-		return ModelHint{Tier: "fast", Effort: "low", Reason: "tier0_simple_change"}
-	}
-	if tier >= 2 && sensitive {
-		return ModelHint{Tier: "strong", Effort: "high", Reason: "tier2_sensitive_change"}
-	}
-	return ModelHint{Tier: "balanced", Effort: "medium", Reason: "standard_implementation"}
 }
 
 // BuildStageRouting returns the vendor-neutral tier and effort plan across every workflow stage.

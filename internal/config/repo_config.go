@@ -97,7 +97,7 @@ type RepoConfig struct {
 	Perf           PerfConfig         `yaml:"perf,omitempty" json:"perf,omitempty"`
 }
 
-// GateImagesConfig holds optional per-role pinned version tags (e.g. :1.8.1) or @sha256 digests for --ci.
+// GateImagesConfig holds optional per-role pinned version tags (e.g. :2.0.0) or @sha256 digests for --ci.
 // When omitted, RTAM resolves ghcr.io/vrajeshshah/rtam-gates-<role>:<rtam version>.
 type GateImagesConfig struct {
 	Core string `yaml:"core,omitempty" json:"core,omitempty"`
@@ -149,7 +149,6 @@ type UIConfig struct {
 type PerfConfig struct {
 	MaxBundleKB         int    `yaml:"max_bundle_kb,omitempty" json:"max_bundle_kb,omitempty"`
 	BundleDir           string `yaml:"bundle_dir,omitempty" json:"bundle_dir,omitempty"`
-	RunBenchmarks       bool   `yaml:"run_benchmarks,omitempty" json:"run_benchmarks,omitempty"`
 	LoadEnabled         bool   `yaml:"load_enabled,omitempty" json:"load_enabled,omitempty"`
 	LoadTool            string `yaml:"load_tool,omitempty" json:"load_tool,omitempty"`
 	LoadDurationSeconds int    `yaml:"load_duration_seconds,omitempty" json:"load_duration_seconds,omitempty"`

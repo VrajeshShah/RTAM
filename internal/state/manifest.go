@@ -82,13 +82,20 @@ func BuildSourceManifest(ctx context.Context, req ManifestReq) (*ManifestResult,
 		sort.Strings(outOfScope)
 		return nil, &ManifestError{Code: "OUT_OF_SCOPE_EDIT", Details: outOfScope}
 	}
-	if err := checkProtectedTracked(ctx, req.Git, req.ServiceRelDir, req.ProtectedPaths, exposedProtected); err != nil {
+	var ignored []string
+	if len(req.ProtectedPaths) > 0 || len(req.AllowedRepoGlobs) > 0 {
+		ignored, err = req.Git.LsFiles(ctx, "--others", "--ignored", "--exclude-standard")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := checkProtectedTracked(ctx, req.Git, req.ServiceRelDir, req.ProtectedPaths, exposedProtected, ignored); err != nil {
 		return nil, err
 	}
 	if err := checkSubmodulesAndLFS(ctx, req.Git, entries, req.AllowedRepoGlobs); err != nil {
 		return nil, err
 	}
-	if err := checkIgnoredSources(ctx, req.Git, req.ServiceRelDir, req.AllowedRepoGlobs, req.ProtectedPaths, req.ExcludedBuildDirs); err != nil {
+	if err := checkIgnoredSources(ignored, req.ServiceRelDir, req.AllowedRepoGlobs, req.ProtectedPaths, req.ExcludedBuildDirs); err != nil {
 		return nil, err
 	}
 	records, verifiedFiles, err := hashWorkingEntries(req.Git.RepoRoot, entries)
@@ -376,7 +383,7 @@ func hashWorkingFileOrSymlink(repoRoot, full string, info os.FileInfo) (string, 
 	return mode, sha256Hex(data), nil
 }
 
-func checkProtectedTracked(ctx context.Context, git *GitClient, serviceRelDir string, protectedPaths, alreadyExposed []string) error {
+func checkProtectedTracked(ctx context.Context, git *GitClient, serviceRelDir string, protectedPaths, alreadyExposed, ignored []string) error {
 	exposed := append([]string(nil), alreadyExposed...)
 	if len(protectedPaths) > 0 {
 		tracked, err := git.LsFiles(ctx)
@@ -387,11 +394,6 @@ func checkProtectedTracked(ctx context.Context, git *GitClient, serviceRelDir st
 			if isProtectedPath(t, serviceRelDir, protectedPaths) {
 				exposed = append(exposed, t)
 			}
-		}
-		// Check if any existing protected file on disk is NOT ignored by Git.
-		ignored, err := git.LsFiles(ctx, "--others", "--ignored", "--exclude-standard")
-		if err != nil {
-			return err
 		}
 		ignoredSet := make(map[string]struct{}, len(ignored))
 		for _, ig := range ignored {
@@ -471,17 +473,12 @@ func isLFSPointerFile(path string) bool {
 }
 
 func checkIgnoredSources(
-	ctx context.Context,
-	git *GitClient,
+	ignored []string,
 	serviceRelDir string,
 	allowedRepoGlobs []string,
 	protectedPaths []string,
 	excludedBuildDirs []string,
 ) error {
-	ignored, err := git.LsFiles(ctx, "--others", "--ignored", "--exclude-standard")
-	if err != nil {
-		return err
-	}
 	var bad []string
 	for _, ig := range ignored {
 		p := filepath.ToSlash(ig)

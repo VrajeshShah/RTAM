@@ -5,12 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/rtam-dev/rtam/internal/config"
 	"github.com/rtam-dev/rtam/internal/state"
@@ -199,15 +197,6 @@ func WaiverCoversFindings(waivers []state.BreakingWaiver, findings []state.Break
 	return true
 }
 
-// LoadCommittedWaivers reads optional committed .rtam/breaking-waivers.json from the working tree.
-func LoadCommittedWaivers(repoRoot string) []state.BreakingWaiver {
-	raw, err := os.ReadFile(filepath.Join(repoRoot, ".rtam", "breaking-waivers.json"))
-	if err != nil {
-		return nil
-	}
-	return parseCommittedWaivers(raw)
-}
-
 // LoadCommittedWaiversFromRef reads .rtam/breaking-waivers.json strictly from a trusted git ref (e.g. BASE_SHA)
 // so pull requests cannot self-waive breaking changes during CI verification.
 func LoadCommittedWaiversFromRef(ctx context.Context, g *state.GitClient, ref string) []state.BreakingWaiver {
@@ -246,80 +235,6 @@ func EffectiveBreakingPolicy(cfg *config.RepoConfig, ciMode bool) string {
 		return "deny"
 	}
 	return "approve"
-}
-
-// ApproveBreaking records an interactive human waiver for pending breaking SQL/OpenAPI findings.
-// It refuses empty reasons, binds waivers to exact (file_path, fingerprint, diff_digest),
-// logs a tamper-evident BREAKING_CHANGE_APPROVED event, and does not burn retry budgets.
-func (e *Engine) ApproveBreaking(ctx context.Context, runID, scope, reason, actor string) (*Response, error) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return nil, errors.New("BREAKING_REASON_REQUIRED: non-empty --reason is required")
-	}
-	scope = strings.ToLower(strings.TrimSpace(scope))
-	if scope != "sql_migrations" && scope != "contract_diffs" && scope != "both" {
-		return nil, fmt.Errorf("invalid --scope %q (want sql_migrations|contract_diffs|both)", scope)
-	}
-	store, st, unlock, err := e.openLockedRun(ctx, runID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	policy := EffectiveBreakingPolicy(&e.Loaded.Config, e.CIMode)
-	if policy != "approve" {
-		return nil, fmt.Errorf("BREAKING_POLICY_DENY: contracts.breaking_policy is %q. Set contracts.breaking_policy: \"approve\" in rtam.yaml (or ~/.rtam/projects/<project_id>/config/rtam.yaml) to allow interactive breaking-change waivers, then re-run `rtam run full --run-id %s`", policy, runID)
-	}
-	if len(st.PendingBreakingFindings) == 0 {
-		return nil, errors.New("NO_PENDING_BREAKING_CHANGES: no pending breaking findings awaiting approval (run `rtam run full` first)")
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	approvedNow, remainingPending, merged := partitionBreakingWaivers(st.PendingBreakingFindings, st.ApprovedBreakingWaivers, scope, reason, actor, now)
-	if len(approvedNow) == 0 {
-		return nil, fmt.Errorf("no pending breaking findings match --scope %s", scope)
-	}
-	pendingApprovals := st.PendingApprovals
-	if len(remainingPending) == 0 {
-		pendingApprovals = dropPendingByScope(st.PendingApprovals, "breaking")
-	}
-	if _, err := store.AppendEvent("BREAKING_CHANGE_APPROVED", map[string]any{
-		"scope":   scope,
-		"reason":  reason,
-		"actor":   actor,
-		"waivers": approvedNow,
-	}); err != nil {
-		return nil, err
-	}
-	updated, err := store.AppendEvent("STATE_PATCH", map[string]any{
-		"approved_breaking_waivers": merged,
-		"pending_breaking_findings": remainingPending,
-		"pending_approvals":         pendingApprovals,
-		"status":                    "RUNNING",
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &Response{
-		OK: true, RunID: updated.RunID, RunDir: store.RunDir,
-		Stage: "approve", Status: "APPROVED", Tier: updated.Tier,
-		NextStep: "rtam run full --run-id " + updated.RunID,
-	}, nil
-}
-
-func partitionBreakingWaivers(pending, existing []state.BreakingWaiver, scope, reason, actor, now string) (approvedNow, remaining, merged []state.BreakingWaiver) {
-	merged = append([]state.BreakingWaiver(nil), existing...)
-	for _, f := range pending {
-		if scope != "both" && f.Scope != scope {
-			remaining = append(remaining, f)
-			continue
-		}
-		w := f
-		w.Reason = reason
-		w.Actor = actor
-		w.ApprovedAt = now
-		approvedNow = append(approvedNow, w)
-		merged = append(merged, w)
-	}
-	return approvedNow, remaining, merged
 }
 
 func (e *Engine) breakingPolicyDenyHint(ferr error) string {

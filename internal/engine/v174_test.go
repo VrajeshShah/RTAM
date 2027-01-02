@@ -34,7 +34,7 @@ func TestMultiFilePolicyApprovalCoversAllTamperedFiles(t *testing.T) {
 		{Path: ".golangci.yml", Status: "M"},
 		{Path: ".claude/settings.json", Status: "M"},
 	}
-	card := BuildPolicyApprovalRequest(repo, "", entries, errors.New("POLICY_TAMPER_DETECTED"))
+	card := BuildPolicyApprovalRequestWithDiff(repo, "", entries, errors.New("POLICY_TAMPER_DETECTED"), nil, nil)
 	if card == nil {
 		t.Fatal("expected approval card")
 	}
@@ -100,7 +100,10 @@ func TestIntentHashVerificationAndTestFloorZeroFailClosed(t *testing.T) {
 	}
 	// Direct tampering of impact-map.json after confirm is caught.
 	imPath := filepath.Join(s.RunDir, "impact-map.json")
-	raw, _ := os.ReadFile(imPath)
+	raw, err := os.ReadFile(imPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(imPath, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -34,15 +34,8 @@ func TestRunUsageAndSkillParity(t *testing.T) {
 		knownSteps[m[1]] = true
 	}
 
-	// Every canonical (non-alias) step must appear in printRunUsage().
-	aliasSkip := map[string]bool{
-		"check-architect": true, "save-answers": true, "confirm-intent": true,
-		"verify-fast": true, "verify-full": true, "check-audit": true, "verify-commit": true,
-	}
+	// Every canonical step must appear in printRunUsage().
 	for step := range knownSteps {
-		if aliasSkip[step] {
-			continue
-		}
 		if !strings.Contains(usageBlock, step) {
 			t.Errorf("cmdRun step %q is missing from printRunUsage()", step)
 		}

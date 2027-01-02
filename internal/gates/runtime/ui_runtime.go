@@ -89,7 +89,7 @@ func RunUIRuntimeAudit(ctx context.Context, req UIRuntimeReq) (UIRuntimeOutcome,
 	if req.CIMode && !gates.IsPinnedGateImage(runnerImg) {
 		err := &gates.MissingToolError{
 			Tool: "ui-audit",
-			Hint: fmt.Sprintf("gate_images.ui / ui.runner_image %q must use a pinned version tag (e.g. :1.8.1) or @sha256: digest in --ci mode", runnerImg),
+			Hint: fmt.Sprintf("gate_images.ui / ui.runner_image %q must use a pinned version tag (e.g. :2.0.0) or @sha256: digest in --ci mode", runnerImg),
 		}
 		return UIRuntimeOutcome{Status: "FAIL", Reason: err.Error()}, err
 	}

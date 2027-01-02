@@ -119,7 +119,12 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 		mu            sync.Mutex
 		errs          []error
 		executedTests int
+		diffLines     map[string]map[int]bool
+		diffErr       error
 	)
+	if len(entries) > 0 && !postQATestOnly {
+		diffLines, diffErr = computeDiffAddedLines(ctx, opts, entries)
+	}
 	recordErr := func(lane string, e error) {
 		if e == nil {
 			return
@@ -151,9 +156,9 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 			recordErr("unit", e)
 			return
 		}
-		if len(entries) > 0 && !postQATestOnly {
+		if len(entries) > 0 && !postQATestOnly && diffErr == nil {
 			covStart := time.Now()
-			cerr := runDiffCoverageGate(ctx, opts, cfg, entries, unitOut)
+			cerr := runDiffCoverageGate(ctx, opts, cfg, entries, unitOut, diffLines)
 			gates.RecordTiming(ctx, "diff_coverage", covStart)
 			recordErr("diff_coverage", cerr)
 		}
@@ -186,10 +191,14 @@ func executeFastStack(ctx context.Context, opts liveHooksOptions, svcDir, report
 	}
 
 	if len(entries) > 0 && !postQATestOnly {
-		launchCraftsmanshipLanes(craftLaneReq{
-			Ctx: ctx, Opts: opts, ReportsDir: reportsDir, Config: cfg,
-			Entries: entries, WG: &wg, RecordErr: recordErr,
-		})
+		if diffErr != nil {
+			recordErr("diff", diffErr)
+		} else {
+			launchCraftsmanshipLanes(craftLaneReq{
+				Ctx: ctx, Opts: opts, ReportsDir: reportsDir, Config: cfg,
+				Entries: entries, DiffLines: diffLines, WG: &wg, RecordErr: recordErr,
+			})
+		}
 	}
 
 	wg.Wait()
@@ -209,13 +218,9 @@ func computeDiffAddedLines(ctx context.Context, opts liveHooksOptions, entries [
 	return diffLines, nil
 }
 
-func runDiffCoverageGate(ctx context.Context, opts liveHooksOptions, cfg *config.RepoConfig, entries []state.ChangedEntry, unitOut stacks.UnitOutcome) error {
+func runDiffCoverageGate(ctx context.Context, opts liveHooksOptions, cfg *config.RepoConfig, entries []state.ChangedEntry, unitOut stacks.UnitOutcome, diffLines map[string]map[int]bool) error {
 	if cfg.Quality.DiffCoverage.Enabled == nil || !*cfg.Quality.DiffCoverage.Enabled {
 		return nil
-	}
-	diffLines, err := computeDiffAddedLines(ctx, opts, entries)
-	if err != nil {
-		return err
 	}
 	covRes, cerr := gates.EvaluateDiffCoverage(gates.DiffCoverageInput{
 		Stack:          cfg.Stack,
@@ -246,16 +251,13 @@ type craftLaneReq struct {
 	ReportsDir string
 	Config     *config.RepoConfig
 	Entries    []state.ChangedEntry
+	DiffLines  map[string]map[int]bool
 	WG         *sync.WaitGroup
 	RecordErr  func(string, error)
 }
 
 func launchCraftsmanshipLanes(req craftLaneReq) {
-	diffLines, err := computeDiffAddedLines(req.Ctx, req.Opts, req.Entries)
-	if err != nil {
-		req.RecordErr("diff", err)
-		return
-	}
+	diffLines := req.DiffLines
 	totalNonTest := countAddedNonTestLines(req.Config.Stack, req.Opts.Loaded.ServiceRelDir, req.Config.TestPaths, req.Entries, diffLines)
 	scCtx := gates.ScannerContext{
 		RepoRoot:      req.Opts.Git.RepoRoot,

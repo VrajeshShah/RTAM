@@ -58,12 +58,12 @@ func TestApproveBreakingWaiverLifecycleAndDigestInvalidation(t *testing.T) {
 	}
 
 	// Empty reason is rejected.
-	if _, err := eng.ApproveBreaking(ctx, s.RunID, "sql_migrations", "   ", "dev"); err == nil {
+	if _, err := eng.ApproveUnified(ctx, s.RunID, r1.PendingApprovals[0].ApprovalID, "   ", "dev"); err == nil {
 		t.Fatal("expected empty reason rejection")
 	}
 
 	// Valid waiver approves exact file digest and emits BREAKING_CHANGE_APPROVED.
-	if _, err := eng.ApproveBreaking(ctx, s.RunID, "sql_migrations", "table unused since v1.0", "dev"); err != nil {
+	if _, err := eng.ApproveUnified(ctx, s.RunID, r1.PendingApprovals[0].ApprovalID, "table unused since v1.0", "dev"); err != nil {
 		t.Fatal(err)
 	}
 	r2, err := eng.VerifyFull(ctx, s.RunID, nil)
@@ -153,7 +153,7 @@ func TestBreakingPolicyDenyHintAndOpenAPIApproveFlow(t *testing.T) {
 	if !strings.Contains(strings.Join(rDeny.DistilledErrors, "\n"), "contracts.breaking_policy") {
 		t.Fatalf("expected breaking_policy hint in distilled errors, got %v", rDeny.DistilledErrors)
 	}
-	if _, err := eng.ApproveBreaking(ctx, s.RunID, "contract_diffs", "intentional", "dev"); err == nil || !strings.Contains(err.Error(), "BREAKING_POLICY_DENY") {
+	if err := validateBreakingApproval(eng.Git.RepoRoot, &eng.Loaded.Config, false, nil, state.ApprovalRequest{Scope: "breaking"}); err == nil || !strings.Contains(err.Error(), "BREAKING_POLICY_DENY") {
 		t.Fatalf("expected BREAKING_POLICY_DENY, got %v", err)
 	}
 	// Unset breaking_policy defaults to "approve" locally and "deny" in CI.
@@ -171,8 +171,8 @@ func TestBreakingPolicyDenyHintAndOpenAPIApproveFlow(t *testing.T) {
 	if err != nil || rNeed.Status != "NEEDS_BREAKING_APPROVAL" || len(rNeed.PendingApprovals) != 1 {
 		t.Fatalf("expected NEEDS_BREAKING_APPROVAL with approval card, got resp=%+v err=%v", rNeed, err)
 	}
-	if _, err := eng.ApproveBreaking(ctx, s.RunID, "contract_diffs", "intentional property removal", "dev"); err != nil {
-		t.Fatalf("ApproveBreaking failed: %v", err)
+	if _, err := eng.ApproveUnified(ctx, s.RunID, rNeed.PendingApprovals[0].ApprovalID, "intentional property removal", "dev"); err != nil {
+		t.Fatalf("ApproveUnified failed: %v", err)
 	}
 	rPass, err := eng.VerifyFull(ctx, s.RunID, nil)
 	if err != nil || !rPass.OK {

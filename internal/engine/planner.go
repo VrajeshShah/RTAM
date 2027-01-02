@@ -234,7 +234,18 @@ func isRuntimeOrDepPath(serviceRelDir, rel string, cfg *config.RepoConfig) bool 
 	if stripped, ok := config.StripServiceRelDir(rel, strings.ToLower(serviceRelDir)); ok {
 		svcRel = stripped
 	}
-	return config.MatchesAny(cfg.RiskTriggers.Lockfiles, svcRel) || config.MatchesAny(cfg.RiskTriggers.Tier2Paths, svcRel)
+	return matchesAnyLower(cfg.RiskTriggers.Lockfiles, svcRel) || matchesAnyLower(cfg.RiskTriggers.Tier2Paths, svcRel)
+}
+
+func matchesAnyLower(globs []string, rel string) bool {
+	if len(globs) == 0 {
+		return false
+	}
+	lowGlobs := make([]string, len(globs))
+	for i, g := range globs {
+		lowGlobs[i] = strings.ToLower(g)
+	}
+	return config.MatchesAny(lowGlobs, strings.ToLower(rel))
 }
 
 func assignLaneReason(plan *ExecutionPlan, lane string, active bool, activeReason, skipReason string) {

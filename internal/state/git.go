@@ -147,9 +147,9 @@ func (g *GitClient) DiffNumStat(ctx context.Context, baseSHA, targetSHA string) 
 	return added, deleted, nil
 }
 
-// DiffUnifiedZero returns `git diff -U0 <baseSHA> [-- <paths...>]`.
+// DiffUnifiedZero returns `git diff -U0` with normalized prefixes, unquoted UTF-8 paths, and no external diff/textconv.
 func (g *GitClient) DiffUnifiedZero(ctx context.Context, baseSHA string, paths ...string) (string, error) {
-	args := []string{"diff", "-U0", baseSHA}
+	args := []string{"-c", "core.quotepath=false", "diff", "-U0", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", baseSHA}
 	if len(paths) > 0 {
 		args = append(args, "--")
 		args = append(args, paths...)

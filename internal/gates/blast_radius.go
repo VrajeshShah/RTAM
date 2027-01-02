@@ -53,7 +53,7 @@ func ExtractChangedExportedSymbols(diff string) []string {
 func FindBlastRadiusCallers(ctx context.Context, repoRoot string, symbols []string) []BlastRadiusHit {
 	var hits []BlastRadiusHit
 	for _, sym := range symbols {
-		cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "grep", "-n", "-w", sym)
+		cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "grep", "-n", "-w", "--", sym)
 		out, err := cmd.Output()
 		if err != nil && len(out) == 0 {
 			continue
@@ -75,23 +75,37 @@ func FindBlastRadiusCallers(ctx context.Context, repoRoot string, symbols []stri
 	return hits
 }
 
-// FindAllBlastRadiusCallerFiles returns every unique file referencing any symbol using `git grep -l -w`
-// so trust-boundary detection is never truncated by maxBlastRadiusSamples.
+// FindAllBlastRadiusCallerFiles returns every unique file referencing any symbol using one batched
+// `git grep -l -F -z -e ... --` call so trust-boundary detection is untruncated, literal, and unquoted.
 func FindAllBlastRadiusCallerFiles(ctx context.Context, repoRoot string, symbols []string) []string {
-	seen := map[string]bool{}
-	var out []string
+	args := []string{"-C", repoRoot, "grep", "-l", "-F", "-w", "-z"}
+	count := 0
 	for _, sym := range symbols {
-		cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "grep", "-l", "-w", "--", sym)
-		outBytes, err := cmd.Output()
-		if err != nil && len(outBytes) == 0 {
+		s := strings.TrimSpace(sym)
+		if s == "" {
 			continue
 		}
-		for _, f := range splitNonEmptyTrimmed(outBytes) {
-			norm := filepath.ToSlash(f)
-			if !seen[norm] {
-				seen[norm] = true
-				out = append(out, norm)
-			}
+		args = append(args, "-e", s)
+		count++
+	}
+	if count == 0 {
+		return nil
+	}
+	args = append(args, "--")
+	outBytes, err := exec.CommandContext(ctx, "git", args...).Output()
+	if err != nil && len(outBytes) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range bytes.Split(outBytes, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		norm := filepath.ToSlash(string(raw))
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
 		}
 	}
 	sort.Strings(out)

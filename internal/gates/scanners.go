@@ -418,7 +418,7 @@ func runLizardOnFiles(ctx context.Context, resolved *ResolvedTool, rootDir strin
 
 // RunOSVAndLicenses runs osv-scanner (vulnerabilities + CycloneDX SBOM) and conftest licenses.rego.
 func RunOSVAndLicenses(ctx context.Context, sc ScannerContext, tmpPolicyDir, reportsDir string, lockfileGlobs []string, onlyWhenLockfilesChanged bool) (string, error) {
-	changedLocks := matchingLockfiles(sc.Entries, sc.ServiceRelDir, lockfileGlobs)
+	changedLocks := matchingChangedFiles(sc.Entries, sc.ServiceRelDir, lockfileGlobs)
 	if onlyWhenLockfilesChanged && len(changedLocks) == 0 {
 		return "", nil
 	}
@@ -470,10 +470,6 @@ func matchingChangedFiles(entries []state.ChangedEntry, serviceRelDir string, gl
 		}
 	}
 	return out
-}
-
-func matchingLockfiles(entries []state.ChangedEntry, serviceRelDir string, globs []string) []string {
-	return matchingChangedFiles(entries, serviceRelDir, globs)
 }
 
 func buildOSVScopeArgs(repoRoot, serviceRelDir string, changedLocks []string) ([]string, []string) {

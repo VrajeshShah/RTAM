@@ -88,10 +88,4 @@ func TestCheckUIConsistencyDiffScopingAndA11yRules(t *testing.T) {
 	if !strings.Contains(baseJoined, "UI_A11Y_IMG_ALT") || strings.Contains(baseJoined, "UI_TOKEN_DRIFT") {
 		t.Fatalf("expected baseline a11y without UI_TOKEN_DRIFT, got:\n%s", baseJoined)
 	}
-
-	// Deprecated perf.run_benchmarks reports v2.0.0 removal clearly.
-	decs := EvaluateConditionalGates(CapabilityReport{HasPerfSurface: true}, ".", []state.ChangedEntry{{Path: "main.go", Status: "M"}}, &config.RepoConfig{Perf: config.PerfConfig{RunBenchmarks: true}})
-	if d := decs["perf_deterministic"]; d.Status != "SKIPPED" || !strings.Contains(d.Reason, "DEPRECATED") || !strings.Contains(d.Reason, "v2.0.0") {
-		t.Fatalf("expected DEPRECATED v2.0.0 perf warning, got %+v", d)
-	}
 }

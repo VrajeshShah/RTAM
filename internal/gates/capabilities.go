@@ -104,7 +104,7 @@ func applyPerfCapability(cfg *config.RepoConfig, rep *CapabilityReport) {
 		rep.PerfReason = "service.type=" + cfg.Service.Type
 		return
 	}
-	if cfg != nil && (cfg.Perf.MaxBundleKB > 0 || cfg.Perf.RunBenchmarks) {
+	if cfg != nil && cfg.Perf.MaxBundleKB > 0 {
 		rep.HasPerfSurface = true
 		rep.PerfReason = "configured via rtam.yaml perf section"
 		return
@@ -256,9 +256,6 @@ func perfGateDecision(caps CapabilityReport, flags diffFileFlags, cfg *config.Re
 		return ConditionalGateDecision{Status: "SKIPPED", Reason: "no code/UI/SQL files changed in diff"}
 	}
 	if cfg != nil && cfg.Perf.MaxBundleKB <= 0 && !flags.hasUI {
-		if cfg.Perf.RunBenchmarks {
-			return ConditionalGateDecision{Status: "SKIPPED", Reason: "DEPRECATED: perf.run_benchmarks is deprecated and will be removed in v2.0.0; configure perf.load_enabled or perf.max_bundle_kb"}
-		}
 		if !cfg.Perf.LoadEnabled {
 			return ConditionalGateDecision{Status: "SKIPPED", Reason: "no perf.max_bundle_kb or perf.load_enabled configured"}
 		}

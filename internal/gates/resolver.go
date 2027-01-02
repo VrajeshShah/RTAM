@@ -83,7 +83,7 @@ func ResolveTool(ctx context.Context, spec ToolSpec, gateImage string, ciMode bo
 		if ciMode && !IsPinnedGateImage(gateImage) {
 			return nil, &MissingToolError{
 				Tool: spec.Name,
-				Hint: fmt.Sprintf("gate_images.%s %q must use a pinned version tag (e.g. :1.8.1) or @sha256: digest in --ci mode (never :latest or untagged)", RoleForTool(spec.Name), gateImage),
+				Hint: fmt.Sprintf("gate_images.%s %q must use a pinned version tag (e.g. :2.0.0) or @sha256: digest in --ci mode (never :latest or untagged)", RoleForTool(spec.Name), gateImage),
 			}
 		}
 		if rt, err := DetectContainerRuntimeForImage(ctx, gateImage); err == nil {
@@ -112,7 +112,7 @@ var (
 // IsPinnedGateImage reports whether ref is pinned via an immutable 64-hex @sha256: digest
 // or a strict versioned tag (rejecting empty, untagged, whitespace, placeholder, and mutable tags).
 func IsPinnedGateImage(ref string) bool {
-	if ref == "" || strings.TrimSpace(ref) != ref || strings.Contains(ref, "REPLACE_WITH_PINNED_DIGEST") {
+	if ref == "" || strings.TrimSpace(ref) != ref {
 		return false
 	}
 	for _, r := range ref {

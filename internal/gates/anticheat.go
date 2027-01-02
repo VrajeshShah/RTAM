@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/rtam-dev/rtam/internal/config"
@@ -167,13 +168,26 @@ func CheckSuppressionTokens(
 	}
 
 	var hits []string
+	var diffByFile map[string][]string
+	if needsTrackedDiff(entries) {
+		if strings.TrimSpace(baseSHA) == "" {
+			return fmt.Errorf("SUPPRESSION_BASE_SHA_MISSING: baseSHA is required for tracked entries")
+		}
+		rawDiff, derr := git.DiffUnifiedZero(ctx, baseSHA)
+		if derr != nil {
+			return derr
+		}
+		diffByFile = parseAddedLinesByFile(rawDiff)
+	}
 	for _, e := range entries {
 		if e.Status == "D" || isDocumentationPath(e.Path) || isEvalFixturePath(git.RepoRoot, e.Path) {
 			continue
 		}
-		addedLines, err := collectAddedSourceLines(ctx, git, baseSHA, e)
-		if err != nil {
-			return err
+		addedLines := diffByFile[filepath.ToSlash(e.Path)]
+		if e.Status == "U" {
+			if raw, rerr := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path))); rerr == nil {
+				addedLines = strings.Split(string(raw), "\n")
+			}
 		}
 		hits = append(hits, matchCompiledPatterns(e.Path, addedLines, compiled)...)
 	}
@@ -184,25 +198,86 @@ func CheckSuppressionTokens(
 	return nil
 }
 
-func collectAddedSourceLines(ctx context.Context, git *state.GitClient, baseSHA string, e state.ChangedEntry) ([]string, error) {
-	if e.Status == "U" {
-		raw, err := os.ReadFile(filepath.Join(git.RepoRoot, filepath.FromSlash(e.Path)))
-		if err != nil {
-			return nil, nil
+func needsTrackedDiff(entries []state.ChangedEntry) bool {
+	for _, e := range entries {
+		if e.Status != "D" && e.Status != "U" && !isDocumentationPath(e.Path) {
+			return true
 		}
-		return strings.Split(string(raw), "\n"), nil
 	}
-	diff, err := git.DiffUnifiedZero(ctx, baseSHA, e.Path)
-	if err != nil {
-		return nil, err
-	}
-	var added []string
+	return false
+}
+
+func parseAddedLinesByFile(diff string) map[string][]string {
+	out := map[string][]string{}
+	cur, oldRem, newRem := "", 0, 0
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-			added = append(added, line[1:])
+		if oldRem > 0 || newRem > 0 {
+			oldRem, newRem = consumeHunkLine(out, cur, line, oldRem, newRem)
+			continue
+		}
+		hdr := strings.TrimSuffix(line, "\r")
+		switch {
+		case strings.HasPrefix(hdr, "diff --git "):
+			cur = ""
+		case strings.HasPrefix(hdr, "+++ "):
+			cur = parseDiffPlusHeader(hdr)
+		case strings.HasPrefix(hdr, "@@ "):
+			oldRem, newRem = parseHunkCounts(hdr)
 		}
 	}
-	return added, nil
+	return out
+}
+
+func consumeHunkLine(out map[string][]string, cur, line string, oldRem, newRem int) (int, int) {
+	switch {
+	case strings.HasPrefix(line, "+"):
+		if cur != "" {
+			out[cur] = append(out[cur], line[1:])
+		}
+		return oldRem, newRem - 1
+	case strings.HasPrefix(line, "-"):
+		return oldRem - 1, newRem
+	case strings.HasPrefix(line, " "):
+		return oldRem - 1, newRem - 1
+	default:
+		return oldRem, newRem
+	}
+}
+
+func parseDiffPlusHeader(line string) string {
+	p := strings.TrimPrefix(line, "+++ ")
+	if i := strings.IndexByte(p, '\t'); i >= 0 {
+		p = p[:i]
+	}
+	if p == "/dev/null" {
+		return ""
+	}
+	if strings.HasPrefix(p, "\"") && strings.HasSuffix(p, "\"") {
+		if unq, err := strconv.Unquote(p); err == nil {
+			p = unq
+		}
+	}
+	return filepath.ToSlash(strings.TrimPrefix(p, "b/"))
+}
+
+func parseHunkCounts(line string) (int, int) {
+	fields := strings.Fields(strings.TrimPrefix(line, "@@ "))
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "-") || !strings.HasPrefix(fields[1], "+") {
+		return 0, 0
+	}
+	return parseHunkSpan(fields[0][1:]), parseHunkSpan(fields[1][1:])
+}
+
+func parseHunkSpan(spec string) int {
+	_, countStr, hasComma := strings.Cut(spec, ",")
+	if !hasComma {
+		return 1
+	}
+	n, err := strconv.Atoi(countStr)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func matchCompiledPatterns(filePath string, lines []string, compiled []*regexp.Regexp) []string {
