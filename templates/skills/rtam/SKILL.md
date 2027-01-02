@@ -8,7 +8,7 @@ description: Deterministic AI SDLC governance workflow using the read-only rtam 
 You are orchestrating a deterministic software engineering pipeline using the read-only `rtam` CLI.
 Never edit `.claude/`, `.agents/`, `.github/workflows/`, `policies/`, `rtam.yaml`, or add suppression tokens (`nosemgrep`, `nolint`, `noqa`, `.skip`). Never run `git commit` until `rtam run audit` passes.
 
-All per-project state lives under a single directory: `~/.rtam/projects/<project_id>/{config,wiki,runs,telemetry}/` (keyed by stable `ComputeWikiID`: normalized `remote.origin.url` → root commit SHA → canonical path). Cross-repo epics live under `~/.rtam/epics/<epic_id>/`.
+All per-project state lives under a single directory: `~/.rtam/projects/<project_id>/{config,wiki,runs,telemetry}/` (keyed by stable `ComputeWikiID`: normalized `remote.origin.url` → root commit SHA → canonical path). Agents are permitted to write only agent-authored artifacts (`impact-map.json`, `answers.json`, verdict files, wiki notes via `rtam run wiki add`) inside `~/.rtam/projects/<project_id>/` and use `rtam epic` for `~/.rtam/epics/`; never hand-edit `config/rtam.yaml`, `tuning.yaml`, `intent-confirmation.json`, `events.jsonl`, or `state.json`. Cross-repo and multi-run single-repo epics live under `~/.rtam/epics/<epic_id>/`.
 
 ## Stage Workflow
 
@@ -67,13 +67,14 @@ All per-project state lives under a single directory: `~/.rtam/projects/<project
 * **CI authoritative verification:** `rtam verify --ci [--base <sha>]` (uses trusted `$BASE_SHA` config, never reuses cached full lanes).
 * **Review a PR (`rtam review`):** `rtam review --base <base-sha> [--head <ref>] [--full] [--output <path>] [--json]`; if `AWAITING_AUDITS`, write blind verdicts to a temp dir and re-run with `--verdicts-dir <dir>`.
 * **Zero-diff repo scan (`rtam scan`):** `rtam scan [--root <dir>] [--stack go|python|dotnet|java|typescript] [--strict-complexity] [--include-tests] [--debt] [--json]`. (`--debt` scans `TODO`/`FIXME`/`HACK` with no Docker.)
-* **Cross-repo epics (`rtam epic`):**
-  1. `rtam epic start --slug <slug> --title "<title>" --repos <r1,r2,...> --json`
-  2. `rtam epic plan --epic-id <eid> --id M1 --title "<step>" --repo <repo> [--depends-on M0] [--contracts api/openapi.yaml]`
-  3. `rtam epic check --epic-id <eid>`
-  4. Loop `rtam epic next --epic-id <eid> --json` → run normal single-repo `rtam run` → `rtam epic complete --epic-id <eid> --id <mid> --run-id <rid> --commit <sha> --evidence <path>` (verified against real `COMPLETED` run; pass `--force` only if explicitly requested)
-  5. `rtam epic evidence --epic-id <eid> --output <path>`
-* **Diagnostics & maintenance:** `rtam run context --run-id <id> --json` (goal, targets, capabilities, wiki index, matched lessons, blast radius, slowest gates), `rtam run probe-compare --a <dirA> --b <dirB> --json`, `rtam run retro [--compare-harness]`, `rtam run wiki show|add [--cues ... --run-id ... --outcome ...]|lint`, `rtam run evidence export --run-id <id> --output <path> [--format json|md]`, `rtam run doctor`, `rtam run clean`, `rtam run bootstrap`, `rtam run capture-rule`, `rtam run eval [--cases <dir>] [--compare baseline.json] [--json]`, `rtam upgrade [--sync-skills-only]`, `rtam uninstall`.
+* **Single-repo & cross-repo epics (`rtam epic`):**
+  When a feature splits into `>= 2` runs, auto-create (or resume) a durable epic so progress survives restarts across any AI harness. When a user asks to find or resume pending work/epics, always run `rtam epic list --json` first and let them pick by friendly `slug`/`title` or `epic_id`.
+  1. `rtam epic start --slug <slug> --title "<title>" [--repos <r1,r2,...>] --json` (defaults `--repos` to the current repo)
+  2. `rtam epic plan --epic-id <id-or-slug> --id M1 --title "<step>" --repo <repo> [--depends-on M0] [--contracts api/openapi.yaml]`
+  3. `rtam epic check --epic-id <id-or-slug>`
+  4. Loop `rtam epic next --epic-id <id-or-slug> --json` → start normal `rtam run` → `rtam epic bind --epic-id <id-or-slug> --id <mid> --run-id <rid>` → finish & commit → `rtam epic complete --epic-id <id-or-slug> --id <mid> --run-id <rid> --commit <sha> --evidence <path>` (verified against real `COMPLETED` run; pass `--force` only if explicitly requested)
+  5. `rtam epic evidence --epic-id <id-or-slug> --output <path>`
+* **Diagnostics & maintenance:** `rtam run context --run-id <id> --json` (goal, targets, capabilities, wiki index, matched lessons, blast radius, slowest gates, `step_estimates`), `rtam run tune [--dast-timeout N --startup-timeout N --dast-memory 2g --mutation-timeout N --show --reset --json]` (bounded local non-weakening headroom; ignored in `--ci`), `rtam run probe-compare --a <dirA> --b <dirB> --json`, `rtam run retro [--compare-harness]`, `rtam run wiki show|add [--cues ... --run-id ... --outcome ...]|lint`, `rtam run evidence export --run-id <id> --output <path> [--format json|md]`, `rtam run doctor`, `rtam run clean`, `rtam run bootstrap`, `rtam run capture-rule`, `rtam run eval [--cases <dir>] [--compare baseline.json] [--json]`, `rtam upgrade [--sync-skills-only]`, `rtam uninstall`.
 
 ## Optional Runtime Checks (auto-skip when N/A or disabled)
 * `contracts.sql_fixture_db`: replays ordered SQLite table rebuilds against a temp fixture copy (asserts row-count parity + empty `PRAGMA foreign_key_check`; 0 ms when unset).

@@ -104,6 +104,7 @@ func cmdRun(ctx context.Context, args []string) error {
 		"scope-add":       cmdScopeAdd,
 		"context":         cmdContext,
 		"probe-compare":   cmdProbeCompare,
+		"tune":            cmdTune,
 		"capture-rule":    func(_ context.Context, a []string) error { return cmdCaptureRule(a) },
 		"eval":            cmdEval,
 	}
@@ -125,6 +126,7 @@ func printRunUsage() {
   scope-add         Add extra files to impact-map target_files (Stage 3 surgical diff)
   context           Print compact run context digest (goal, wiki, blast radius, timings)
   probe-compare     Compare two read-only probe directories against fast-oracle metrics
+  tune              View/set bounded local headroom in tuning.yaml (ignored in --ci)
   fast              Run fast verification gates (Stage 3)
   full              Run full verification gates + DAST (Stage 3.8)
   audit             Validate blind spec/security verdicts (Stage 4)
@@ -149,7 +151,7 @@ Commands:
   rtam scan       Scan an entire repository (no config, no diff)
   rtam review     Review a PR or branch diff (includes anti-downgrade check)
   rtam verify     Run authoritative CI gate (rtam verify --ci)
-  rtam epic       Manage cross-repo milestone queue (start|plan|next|check|status|complete|evidence)
+  rtam epic       Manage single-repo & cross-repo milestone queue (start|list|plan|next|bind|check|status|complete|evidence)
   rtam upgrade    Upgrade binary (SHA-256 verified), sync skills, pull gate image
   rtam uninstall  Remove ~/.rtam/, user skills, and cached rtam-gates-{core,dast,ui} images
   rtam version    Print installed version

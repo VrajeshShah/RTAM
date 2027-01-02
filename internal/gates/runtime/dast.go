@@ -448,8 +448,11 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 		}
 	}()
 	spec := specFromLegacyRunArgs("zap", env, dctx, netName, zapArgs, append([]string{zapScript, "-t", zapTarget}, extraZAPFlags...))
+	applyZAPDefaults(&spec)
 	res, execErr := gates.ExecContainer(ctx, spec)
 	if execErr != nil && gates.IsContainerInfraFailure(res) {
+		res.DiagLog = scrubSecrets(res.DiagLog, authSeed)
+		res.StateError = scrubSecrets(res.StateError, authSeed)
 		return gates.FormatContainerInfraError(spec, res, scrubSecrets(string(res.Combined()), authSeed))
 	}
 	scrubbed := scrubSecrets(string(res.Combined()), authSeed)
@@ -461,6 +464,27 @@ func runZAPScan(ctx context.Context, env *ContainerEnv, dctx DASTContext, netNam
 		outcome.Notes = append(outcome.Notes, "ZAP exited with code 2 (warnings logged)")
 	}
 	return nil
+}
+
+// applyZAPDefaults caps container RAM and JVM heap to prevent opaque cgroupv2/Colima SIGKILL (exit 137)
+// and captures /home/zap/.ZAP/zap.log before container removal on non-zero exits.
+func applyZAPDefaults(spec *gates.ContainerExecSpec) {
+	if strings.TrimSpace(spec.Memory) == "" {
+		spec.Memory = "2g"
+	}
+	hasJavaOpts := false
+	for _, kv := range spec.EnvVars {
+		if strings.HasPrefix(kv, "JAVA_TOOL_OPTIONS=") {
+			hasJavaOpts = true
+			break
+		}
+	}
+	if !hasJavaOpts {
+		spec.EnvVars = append(spec.EnvVars, "JAVA_TOOL_OPTIONS=-Xmx1024m")
+	}
+	if spec.DiagLogPath == "" {
+		spec.DiagLogPath = "/home/zap/.ZAP/zap.log"
+	}
 }
 
 func specFromLegacyRunArgs(tool string, env *ContainerEnv, dctx DASTContext, netName string, rawArgs, toolArgs []string) gates.ContainerExecSpec {

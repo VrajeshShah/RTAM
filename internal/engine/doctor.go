@@ -139,6 +139,9 @@ func collectDoctorPostChecks(ctx context.Context, repoRoot string, env *gateRunt
 		}
 	}
 	if wikiRoot != "" {
+		if sc := checkStateDirSandbox(ctx, wikiRoot); sc != nil {
+			checks = append(checks, *sc)
+		}
 		if wc := checkWikiHealth(ctx, wikiRoot); wc != nil {
 			checks = append(checks, *wc)
 		}
@@ -147,6 +150,19 @@ func collectDoctorPostChecks(ctx context.Context, repoRoot string, env *gateRunt
 		checks = append(checks, checkCachedImageParity(ctx, env)...)
 	}
 	return checks
+}
+
+func checkStateDirSandbox(ctx context.Context, repoRoot string) *DoctorCheck {
+	id, projDir, err := config.ProjectDir(ctx, repoRoot)
+	if err != nil {
+		return nil
+	}
+	return &DoctorCheck{
+		Name:          "state_dir",
+		Status:        "OK",
+		TrustBoundary: "HOST",
+		Detail:        fmt.Sprintf("project=%s dir=%s (allowlist %s and ~/.rtam/epics in agent sandboxes to avoid repeated write prompts)", id, projDir, projDir),
+	}
 }
 
 func checkWikiHealth(ctx context.Context, repoRoot string) *DoctorCheck {

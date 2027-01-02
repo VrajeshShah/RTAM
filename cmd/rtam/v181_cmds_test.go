@@ -25,6 +25,15 @@ func TestEpicCommandLifecycle(t *testing.T) {
 	if err := cmdEpic(ctx, []string{"help"}); err != nil {
 		t.Fatalf("epic help failed: %v", err)
 	}
+	if err := cmdEpic(ctx, []string{"list"}); err != nil {
+		t.Fatalf("epic list empty failed: %v", err)
+	}
+	if err := cmdEpic(ctx, []string{"start", "--slug", "cwd-default", "--title", "CWD Default", "--json"}); err != nil {
+		t.Fatalf("epic start default repo failed: %v", err)
+	}
+	if err := cmdEpic(ctx, []string{"start", "--slug", "cwd-text", "--title", "CWD Text"}); err != nil {
+		t.Fatalf("epic start text failed: %v", err)
+	}
 	if err := cmdEpic(ctx, []string{"bogus"}); err == nil {
 		t.Fatal("expected error for unknown epic step")
 	}
@@ -35,6 +44,21 @@ func TestEpicCommandLifecycle(t *testing.T) {
 	}
 	if err := cmdEpic(ctx, []string{"plan", "--epic-id", ep.EpicID, "--id", "M1", "--title", "Step 1", "--repo", repoA}); err != nil {
 		t.Fatalf("epic plan failed: %v", err)
+	}
+	if err := cmdEpic(ctx, []string{"list", "--json"}); err != nil {
+		t.Fatalf("epic list failed: %v", err)
+	}
+	if err := cmdEpic(ctx, []string{"bind", "--epic-id", "rollout-test", "--id", "M1", "--run-id", "20261229-abcdef123456"}); err != nil {
+		t.Fatalf("epic bind by slug failed: %v", err)
+	}
+	if err := cmdEpic(ctx, []string{"list"}); err != nil {
+		t.Fatalf("epic list text failed: %v", err)
+	}
+	if err := cmdEpic(ctx, []string{"bind", "--epic-id", "missing-slug", "--id", "M1", "--run-id", "r1"}); err == nil {
+		t.Fatal("expected bind error for missing epic")
+	}
+	if err := cmdEpic(ctx, []string{"bind", "--epic-id", "rollout-test", "--id", "NOPE", "--run-id", "r1"}); err == nil {
+		t.Fatal("expected bind error for missing milestone")
 	}
 	if err := cmdEpic(ctx, []string{"next", "--epic-id", ep.EpicID, "--json"}); err != nil {
 		t.Fatalf("epic next failed: %v", err)
@@ -147,6 +171,21 @@ func TestWikiScopeRetroContextAndResumeCommands(t *testing.T) {
 	}
 	if err := cmdProbeCompare(ctx, []string{}); err == nil {
 		t.Fatal("expected error for missing --a/--b in probe-compare")
+	}
+	if err := cmdTune(ctx, []string{"--dast-timeout", "600", "--startup-timeout", "120", "--dast-memory", "2g", "--mutation-timeout", "900", "--json"}); err != nil {
+		t.Fatalf("tune set failed: %v", err)
+	}
+	if err := cmdTune(ctx, []string{"--show"}); err != nil {
+		t.Fatalf("tune show failed: %v", err)
+	}
+	if err := cmdTune(ctx, []string{"--reset", "--json"}); err != nil {
+		t.Fatalf("tune reset failed: %v", err)
+	}
+	if err := cmdTune(ctx, []string{"--reset"}); err != nil {
+		t.Fatalf("tune reset text failed: %v", err)
+	}
+	if err := cmdTune(ctx, []string{"--dast-timeout", "9999"}); err == nil {
+		t.Fatal("expected tune error on out-of-range dast-timeout")
 	}
 	// Non-escalated resume returns RUN_NOT_ESCALATED cleanly.
 	if err := cmdResume(ctx, []string{"--run-id", store.RunID, "--root", repo, "--json"}); err == nil || !strings.Contains(err.Error(), "RUN_NOT_ESCALATED") {

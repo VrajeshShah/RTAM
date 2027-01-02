@@ -60,6 +60,7 @@ type RetroReport struct {
 	TotalLockfilesChanged   int               `json:"total_lockfiles_changed,omitempty"`
 	TopReasons              []ReasonCount     `json:"top_reasons,omitempty"`
 	SlowestGates            []GateTimingStat  `json:"slowest_gates,omitempty"`
+	StepEstimates           []StepEstimate    `json:"step_estimates,omitempty"`
 	LayerSuggestions        []LayerSuggestion `json:"layer_suggestions,omitempty"`
 	HarnessComparison       []HarnessMetrics  `json:"harness_comparison,omitempty"`
 }
@@ -115,6 +116,7 @@ func BuildRetroReport(repoRoot string, limit int) (*RetroReport, error) {
 	}
 	rep.TopReasons = topReasonsSorted(reasons)
 	rep.SlowestGates = topSlowestGates(timings, 5)
+	rep.StepEstimates = LoadStepEstimates(context.Background(), repoRoot)
 	rep.LayerSuggestions = buildLayerSuggestions(rep.TopReasons)
 	rep.HarnessComparison = finalizeHarnessComparison(byHarness)
 	return rep, nil

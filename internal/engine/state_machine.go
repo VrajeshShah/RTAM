@@ -75,6 +75,7 @@ type Response struct {
 	IntentEcho          *IntentEcho                  `json:"intent_echo,omitempty"`
 	BlockingAmbiguities []BlockingAmbiguity          `json:"blocking_ambiguities,omitempty"`
 	ExecutionStrategy   *ExecutionStrategy           `json:"execution_strategy,omitempty"`
+	StepEstimates       []StepEstimate               `json:"step_estimates,omitempty"`
 }
 
 // StartOptions configures Stage 0 `rtam start`.
@@ -215,7 +216,7 @@ func (e *Engine) createInitialRun(ctx context.Context, baseSHA, dirtyManifest st
 	return &Response{
 		OK: true, RunID: st.RunID, RunDir: store.RunDir, Stage: "start",
 		Status: "READY", Tier: st.Tier, Attempt: 1, MaxAttempts: 1, NextStep: "steps/01-architect.md",
-		Capabilities: caps.AsMap(),
+		Capabilities: caps.AsMap(), StepEstimates: LoadStepEstimates(ctx, e.Git.RepoRoot),
 	}, nil
 }
 
@@ -584,7 +585,18 @@ func (e *Engine) VerifyFast(ctx context.Context, runID string) (resp *Response, 
 		return nil, err
 	}
 	defer unlock()
-	defer func() { persistGateTimings(store, st, rec.Snapshot()) }()
+	defer func() {
+		snap := rec.Snapshot()
+		persistGateTimings(store, st, snap)
+		if resp != nil {
+			RecordStepTelemetry(ctx, e.Git.RepoRoot, StepRecord{
+				RunID: st.RunID, Stage: "verify-fast", Tier: st.Tier,
+				DurationMS:    snap["fast_gates"],
+				HumanRequired: resp.Status == "NEEDS_APPROVAL" || resp.Status == "ESCALATED",
+				Outcome:       resp.Status,
+			})
+		}
+	}()
 	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
 	}
@@ -1008,9 +1020,29 @@ func (e *Engine) VerifyFull(ctx context.Context, runID string, minTierOverride *
 		return nil, err
 	}
 	defer unlock()
-	defer func() { persistGateTimings(store, st, rec.Snapshot()) }()
+	defer func() {
+		snap := rec.Snapshot()
+		persistGateTimings(store, st, snap)
+		if resp != nil {
+			RecordStepTelemetry(ctx, e.Git.RepoRoot, StepRecord{
+				RunID: st.RunID, Stage: "verify-full", Tier: st.Tier,
+				DurationMS:    snap["full_gates"],
+				HumanRequired: resp.Status == "NEEDS_APPROVAL" || resp.Status == "NEEDS_BREAKING_APPROVAL" || resp.Status == "ESCALATED",
+				Outcome:       resp.Status,
+			})
+		}
+	}()
 	if err := assertArchitectAndIntent(store, st); err != nil {
 		return nil, err
+	}
+	if !e.CIMode {
+		if applied := config.ApplyLocalTuning(ctx, &e.Loaded.Config, e.Git.RepoRoot, e.CIMode); len(applied) > 0 {
+			defer func() {
+				if resp != nil {
+					resp.Warnings = append(resp.Warnings, "local tuning applied: "+strings.Join(applied, ", "))
+				}
+			}()
+		}
 	}
 	if st.VerifyFast != "GREEN" {
 		return nil, errors.New("FAST_GATE_STALE: verify-fast must be GREEN before running verify-full")

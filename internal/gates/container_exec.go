@@ -43,6 +43,7 @@ type ContainerExecSpec struct {
 	Stdin         []byte
 	Timeout       time.Duration
 	Memory        string
+	DiagLogPath   string
 }
 
 // ContainerExecResult captures normalized execution output and container termination metadata.
@@ -53,6 +54,8 @@ type ContainerExecResult struct {
 	ExitCode      int
 	OOMKilled     bool
 	TimedOut      bool
+	StateError    string
+	DiagLog       string
 	Elapsed       time.Duration
 }
 
@@ -106,10 +109,14 @@ func ExecContainer(ctx context.Context, spec ContainerExecSpec) (ContainerExecRe
 	}
 	defer removeContainer(spec.Runtime, spec.Env, cname)
 	if err != nil {
-		oom, stateExit := inspectContainerExit(spec.Runtime, spec.Env, cname)
+		oom, stateExit, stateErr := inspectContainerExit(spec.Runtime, spec.Env, cname)
 		res.OOMKilled = oom
+		res.StateError = stateErr
 		if stateExit != 0 {
 			res.ExitCode = stateExit
+		}
+		if strings.TrimSpace(spec.DiagLogPath) != "" {
+			res.DiagLog = dumpContainerDiagLog(spec.Runtime, spec.Env, cname, spec.DiagLogPath)
 		}
 		return res, err
 	}
@@ -164,10 +171,16 @@ func FormatContainerInfraError(spec ContainerExecSpec, res ContainerExecResult, 
 	}
 	tool := sanitizeContainerLabel(spec.Tool)
 	cmdLine := formatRedactedContainerCmd(spec)
-	base := fmt.Errorf("DAST_INFRA_ERROR (%s): exit=%d oom_killed=%t timed_out=%t elapsed=%s timeout=%s memory=%s — increase Docker/Colima RAM or configure dast.scanner_memory / dast.scanner_timeout_seconds in rtam.yaml",
+	base := fmt.Errorf("DAST_INFRA_ERROR (%s): exit=%d oom_killed=%t timed_out=%t elapsed=%s timeout=%s memory=%s — increase Docker/Colima RAM or configure dast.scanner_memory / dast.scanner_timeout_seconds in rtam.yaml (or locally via `rtam run tune`)",
 		tool, res.ExitCode, res.OOMKilled, res.TimedOut, res.Elapsed.Round(time.Millisecond), timeout, memLabel)
+	if strings.TrimSpace(res.StateError) != "" {
+		base = fmt.Errorf("%w\nstate_error: %s", base, strings.TrimSpace(res.StateError))
+	}
 	if cmdLine != "" {
 		base = fmt.Errorf("%w\ncmd: %s", base, cmdLine)
+	}
+	if strings.TrimSpace(res.DiagLog) != "" {
+		base = fmt.Errorf("%w\ndiag_log:\n%s", base, strings.TrimSpace(res.DiagLog))
 	}
 	if strings.TrimSpace(detail) != "" {
 		return &InfraError{Err: fmt.Errorf("%w\n%s", base, strings.TrimSpace(detail))}
@@ -275,24 +288,84 @@ func containerExitCode(err error) int {
 	return 1
 }
 
-func inspectContainerExit(runtime string, env []string, cname string) (bool, int) {
+func inspectContainerExit(runtime string, env []string, cname string) (bool, int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, runtime, "inspect", "--format", "{{.State.OOMKilled}} {{.State.ExitCode}}", cname)
+	cmd := exec.CommandContext(ctx, runtime, "inspect", "--format", "{{.State.OOMKilled}}|{{.State.ExitCode}}|{{.State.Error}}", cname)
 	if len(env) > 0 {
 		cmd.Env = env
 	}
 	raw, err := cmd.Output()
 	if err != nil {
-		return false, 0
+		return false, 0, ""
 	}
-	fields := strings.Fields(strings.TrimSpace(string(raw)))
-	oom := len(fields) >= 1 && fields[0] == "true"
-	exitCode := 0
-	if len(fields) >= 2 {
-		_, _ = fmt.Sscanf(fields[1], "%d", &exitCode)
+	return parseInspectOutput(string(raw))
+}
+
+func parseInspectOutput(raw string) (oom bool, exitCode int, stateErr string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false, 0, ""
 	}
-	return oom, exitCode
+	var parts []string
+	if strings.Contains(s, "|") {
+		parts = strings.SplitN(s, "|", 3)
+	} else {
+		parts = strings.SplitN(s, " ", 3)
+	}
+	oom = len(parts) >= 1 && strings.TrimSpace(parts[0]) == "true"
+	if len(parts) >= 2 {
+		_, _ = fmt.Sscanf(strings.TrimSpace(parts[1]), "%d", &exitCode)
+	}
+	if len(parts) >= 3 {
+		stateErr = strings.TrimSpace(parts[2])
+	}
+	return oom, exitCode, stateErr
+}
+
+const maxDiagLogBytes = 16 * 1024
+
+type tailBuffer struct {
+	buf       []byte
+	max       int
+	truncated bool
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= t.max {
+		t.buf = append(t.buf[:0], p[n-t.max:]...)
+		t.truncated = true
+		return n, nil
+	}
+	if len(t.buf)+n > t.max {
+		drop := len(t.buf) + n - t.max
+		copy(t.buf, t.buf[drop:])
+		t.buf = t.buf[:len(t.buf)-drop]
+		t.truncated = true
+	}
+	t.buf = append(t.buf, p...)
+	return n, nil
+}
+
+func dumpContainerDiagLog(runtime string, env []string, cname, containerPath string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, runtime, "cp", cname+":"+containerPath, "-")
+	if len(env) > 0 {
+		cmd.Env = env
+	}
+	tb := &tailBuffer{max: maxDiagLogBytes}
+	cmd.Stdout = tb
+	if err := cmd.Run(); err != nil || len(tb.buf) == 0 {
+		return ""
+	}
+	trimmed := bytes.TrimRight(tb.buf, "\x00")
+	// Skip the 512-byte tar header only when the stream was not already tail-truncated past offset 0.
+	if !tb.truncated && len(trimmed) > 512 {
+		trimmed = trimmed[512:]
+	}
+	return strings.TrimSpace(string(trimmed))
 }
 
 func removeContainer(runtime string, env []string, cname string) {

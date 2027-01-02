@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -212,6 +213,118 @@ func (ep *Epic) NextRunnable() *Milestone {
 		}
 	}
 	return nil
+}
+
+// Summary is a compact restart-friendly overview of one epic for `rtam epic list`.
+type Summary struct {
+	EpicID      string   `json:"epic_id"`
+	Slug        string   `json:"slug"`
+	Title       string   `json:"title,omitempty"`
+	Repos       []string `json:"repos"`
+	Done        int      `json:"done"`
+	Total       int      `json:"total"`
+	ActiveRunID string   `json:"active_run_id,omitempty"`
+	NextID      string   `json:"next_id,omitempty"`
+	NextTitle   string   `json:"next_title,omitempty"`
+	UpdatedAt   string   `json:"updated_at"`
+}
+
+// List returns summaries of all persisted epics sorted newest-first.
+func List() ([]Summary, error) {
+	root, err := EpicsRoot()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Summary
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		ep, lerr := Load(e.Name())
+		if lerr != nil {
+			continue
+		}
+		out = append(out, summarizeEpic(ep))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].EpicID > out[j].EpicID
+	})
+	return out, nil
+}
+
+func summarizeEpic(ep *Epic) Summary {
+	s := Summary{
+		EpicID:    ep.EpicID,
+		Slug:      ep.Slug,
+		Title:     ep.Title,
+		Repos:     ep.Repos,
+		Total:     len(ep.Milestones),
+		UpdatedAt: ep.UpdatedAt,
+	}
+	for _, m := range ep.Milestones {
+		if m.Status == "COMPLETED" {
+			s.Done++
+		}
+		if s.ActiveRunID == "" && (m.Status == "RUNNING" || m.Status == "NEEDS_APPROVAL") && m.RunID != "" {
+			s.ActiveRunID = m.RunID
+		}
+	}
+	if next := ep.NextRunnable(); next != nil {
+		s.NextID = next.ID
+		s.NextTitle = next.Title
+	}
+	return s
+}
+
+// Resolve loads an epic by exact epic_id first, falling back to exact human-friendly slug (newest match).
+func Resolve(idOrSlug string) (*Epic, error) {
+	key := strings.TrimSpace(idOrSlug)
+	if key == "" {
+		return nil, errors.New("epic id or slug is required")
+	}
+	if ep, err := Load(key); err == nil {
+		return ep, nil
+	}
+	list, err := List()
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range list {
+		if strings.EqualFold(s.Slug, key) {
+			return Load(s.EpicID)
+		}
+	}
+	return nil, fmt.Errorf("epic %q not found (run `rtam epic list`)", idOrSlug)
+}
+
+// SetActiveRun binds an active RTAM run_id to a milestone so restarts can resume it cleanly.
+func (ep *Epic) SetActiveRun(id, runID string) error {
+	rid := strings.TrimSpace(runID)
+	if rid == "" {
+		return errors.New("active run_id is required")
+	}
+	for i := range ep.Milestones {
+		if ep.Milestones[i].ID == id {
+			if ep.Milestones[i].Status == "COMPLETED" {
+				return fmt.Errorf("milestone %q is already COMPLETED", id)
+			}
+			ep.Milestones[i].Status = "RUNNING"
+			ep.Milestones[i].RunID = rid
+			ep.Milestones[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			return nil
+		}
+	}
+	return fmt.Errorf("milestone %q not found in epic %s", id, ep.EpicID)
 }
 
 // Complete marks a milestone COMPLETED with its verified run ID, commit SHA, and evidence path.

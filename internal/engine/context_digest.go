@@ -33,6 +33,7 @@ type RunContextDigest struct {
 	WikiIndex       string                 `json:"wiki_index,omitempty"`
 	MatchedLessons  []WikiMatch            `json:"matched_lessons,omitempty"`
 	SlowestGates    []string               `json:"slowest_gates,omitempty"`
+	StepEstimates   []StepEstimate         `json:"step_estimates,omitempty"`
 	BlastRadius     []gates.BlastRadiusHit `json:"blast_radius,omitempty"`
 }
 
@@ -88,6 +89,7 @@ func BuildRunContext(ctx context.Context, repoRoot, runID string) (*RunContextDi
 		stack = loaded.Config.Stack
 	}
 	dig.MatchedLessons = MatchWikiEntries(ctx, repoRoot, kw, stack, 3)
+	dig.StepEstimates = LoadStepEstimates(ctx, repoRoot)
 	if len(st.GateTimingsMS) > 0 {
 		stats := topSlowestGates(mapFromSingleRun(st.GateTimingsMS), 3)
 		for _, s := range stats {

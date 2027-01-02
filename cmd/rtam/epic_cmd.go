@@ -20,8 +20,10 @@ func cmdEpic(_ context.Context, args []string) error {
 	}
 	steps := map[string]func([]string) error{
 		"start":    cmdEpicStart,
+		"list":     cmdEpicList,
 		"plan":     cmdEpicPlan,
 		"next":     cmdEpicNext,
+		"bind":     cmdEpicBind,
 		"check":    cmdEpicCheck,
 		"status":   cmdEpicStatus,
 		"complete": cmdEpicComplete,
@@ -34,34 +36,97 @@ func cmdEpic(_ context.Context, args []string) error {
 }
 
 func printEpicUsage() {
-	fmt.Fprintln(os.Stderr, `rtam epic <step> [flags] — durable cross-repo milestone queue
+	fmt.Fprintln(os.Stderr, `rtam epic <step> [flags] — durable single-repo & cross-repo milestone queue
 
-  start     Create an epic under ~/.rtam/epics/<epic_id>/epic.json
-  plan      Add a milestone to an epic
+  start     Create an epic under ~/.rtam/epics/<epic_id>/epic.json (defaults --repos to cwd)
+  list      List all epics with slug, title, progress, and active run_id
+  plan      Add a milestone to an epic (accepts epic_id or slug)
   next      Print the next runnable PENDING milestone
+  bind      Bind an active run_id to a milestone for restart recovery
   check     Validate dependency graph, cycles, repo paths, and contracts
   status    Show epic progress as text or JSON
   complete  Mark a milestone COMPLETED with run ID, commit SHA, and evidence
-  evidence  Export combined cross-repo rollout markdown`)
+  evidence  Export combined rollout markdown`)
 }
 
 func cmdEpicStart(args []string) error {
 	fs := flag.NewFlagSet("epic start", flag.ContinueOnError)
 	slug := fs.String("slug", "", "kebab-case epic slug")
 	title := fs.String("title", "", "short human-readable epic title")
-	repos := fs.String("repos", "", "comma-separated repo names or absolute paths")
+	repos := fs.String("repos", "", "comma-separated repo names or absolute paths (defaults to current repo)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, path, err := epic.Create(*slug, *title, splitCSV(*repos))
+	repoList := splitCSV(*repos)
+	if len(repoList) == 0 {
+		if cwd, err := os.Getwd(); err == nil && cwd != "" {
+			repoList = []string{cwd}
+		}
+	}
+	ep, path, err := epic.Create(*slug, *title, repoList)
 	if err != nil {
 		return err
 	}
 	if *jsonOut {
 		return printJSON(map[string]any{"ok": true, "epic_id": ep.EpicID, "path": path, "epic": ep})
 	}
-	fmt.Printf("Created epic %s at %s\n", ep.EpicID, path)
+	fmt.Printf("Created epic %s (slug=%s) at %s\n", ep.EpicID, ep.Slug, path)
+	return nil
+}
+
+func cmdEpicList(args []string) error {
+	fs := flag.NewFlagSet("epic list", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	items, err := epic.List()
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return printJSON(map[string]any{"ok": true, "epics": items})
+	}
+	if len(items) == 0 {
+		fmt.Println("No epics found.")
+		return nil
+	}
+	for _, it := range items {
+		line := fmt.Sprintf("%s  slug=%s  progress=%d/%d", it.EpicID, it.Slug, it.Done, it.Total)
+		if it.Title != "" {
+			line += fmt.Sprintf("  title=%q", it.Title)
+		}
+		if it.ActiveRunID != "" {
+			line += "  active_run=" + it.ActiveRunID
+		}
+		if it.NextID != "" {
+			line += "  next=" + it.NextID
+		}
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func cmdEpicBind(args []string) error {
+	fs := flag.NewFlagSet("epic bind", flag.ContinueOnError)
+	epicID := fs.String("epic-id", "", "epic id or slug")
+	id := fs.String("id", "", "milestone id")
+	runID := fs.String("run-id", "", "active RTAM run id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
+	if err != nil {
+		return err
+	}
+	if err := ep.SetActiveRun(strings.TrimSpace(*id), strings.TrimSpace(*runID)); err != nil {
+		return err
+	}
+	if _, err := epic.Save(ep); err != nil {
+		return err
+	}
+	fmt.Printf("Bound run %s to milestone %s in epic %s\n", strings.TrimSpace(*runID), strings.TrimSpace(*id), ep.EpicID)
 	return nil
 }
 
@@ -77,7 +142,7 @@ func cmdEpicPlan(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, err := epic.Load(strings.TrimSpace(*epicID))
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
 	if err != nil {
 		return err
 	}
@@ -106,7 +171,7 @@ func cmdEpicNext(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, err := epic.Load(strings.TrimSpace(*epicID))
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
 	if err != nil {
 		return err
 	}
@@ -129,7 +194,7 @@ func cmdEpicCheck(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, err := epic.Load(strings.TrimSpace(*epicID))
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
 	if err != nil {
 		return err
 	}
@@ -165,7 +230,7 @@ func cmdEpicStatus(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, err := epic.Load(strings.TrimSpace(*epicID))
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
 	if err != nil {
 		return err
 	}
@@ -192,7 +257,7 @@ func cmdEpicComplete(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, err := epic.Load(strings.TrimSpace(*epicID))
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
 	if err != nil {
 		return err
 	}
@@ -268,7 +333,7 @@ func cmdEpicEvidence(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ep, err := epic.Load(strings.TrimSpace(*epicID))
+	ep, err := epic.Resolve(strings.TrimSpace(*epicID))
 	if err != nil {
 		return err
 	}
